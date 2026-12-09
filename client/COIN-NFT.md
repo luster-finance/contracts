@@ -2,6 +2,10 @@
 
 The LUS-34 program ID is `8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2`. The inventory PDA is `2uE861gibwcccLExb7mqLtuiBfkqQu36bRrvTdj9ep8g`. [The generated IDL](idl/coin_draw.json) and [Web client](coin-nft.mjs) describe the same program. V1 serials and V2 serials refer to separate editions. Enable V2 only after verifying the Devnet executable and inventory. Switching the UI back to V1 leaves both histories available.
 
+## Verified Devnet draw
+
+[Luster Demo Coin V2 #06](https://explorer.solana.com/address/7VUs66CaeVZn1NDrSjRqgZzVNhSD1mX62zRKxEJzygo9?cluster=devnet) was issued to `CWqHuxG7FNE7DjkTSXjn2LehstxXxiNu3megFB1znzBF` at finalized slot 531130858. The [draw transaction](https://explorer.solana.com/tx/5VYPXcewPVPML5BH6ZKBybeYjcKr7Hb913sNbp5FC6krmckjqTtJwTbwu68wMTkhg3MqSpUt4uX5U9pERvatQMxM?cluster=devnet) invoked Metaplex Core. The [deployment and draw receipt](nft-devnet.json) records the program, inventory, request ID, asset and owner at verification. Replaying that request returned the same asset with 31 of 32 serials remaining.
+
 ## Request, reveal and hold
 
 The wallet pays network fees and rent in test SOL. Each accepted draw yields one transferable [Metaplex Core](https://developers.metaplex.com/core/create-asset) asset. The original recipient remains on the receipt after transfer. The asset records its current owner, name and a self-contained JSON metadata URI. The metadata links to the [coin artwork from Twemoji](https://github.com/jdecked/twemoji/blob/50c7abfe6813680455781862f7b34305cd1eb9f5/assets/72x72/1fa99.png), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Its update authority is the inventory PDA. The program provides no metadata update instruction. The flow draws on [Collector Crypt's product guide](https://docs.collectorcrypt.com/product-info) and [Doom's Core mint](https://github.com/doom-protocol/doom-nft-program/tree/67d4e1b3df42f18b0d65d46977ab3dca5499d14d).
