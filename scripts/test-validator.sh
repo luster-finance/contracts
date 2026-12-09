@@ -28,5 +28,5 @@ for ((i=0; i<60; i++)); do
   sleep 1
 done
 if [[ "$ready" != true ]]; then cat "$scratch/validator.log"; exit 1; fi
-bun scripts/draw.mjs local "$scratch/payer.json"
+DEMO_PAYER="$scratch/payer.json" just draw local
 bun scripts/check-inventory.mjs "$scratch/payer.json"

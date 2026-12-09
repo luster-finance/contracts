@@ -4,12 +4,15 @@ import { Connection, Keypair, PublicKey, SystemProgram, Transaction, sendAndConf
 import { decodeInventory, drawInstruction, initializeInstruction, inventoryAddress } from '../client/gacha.mjs';
 import clusters from '../client/clusters.json' with { type: 'json' };
 
-const [cluster, keyFile] = process.argv.slice(2);
+const [cluster = 'devnet', explicitKeyFile] = process.argv.slice(2);
+const keyFile = explicitKeyFile ?? (cluster === 'testnet' ? undefined : process.env.DEMO_PAYER);
 const localPort = Number(process.env.DEMO_LOCAL_PORT ?? 18899);
 const config = cluster === 'local'
   ? { rpc: `http://127.0.0.1:${localPort}`, programId: clusters.devnet.programId }
   : clusters[cluster];
-if (!config || !keyFile) throw new Error('Usage: bun scripts/draw.mjs local|devnet|testnet TEST_KEYPAIR');
+if (!keyFile || !['local', 'devnet', 'testnet'].includes(cluster)) {
+  throw new Error('Set DEMO_PAYER in .env or pass a dedicated keypair: bun scripts/draw.mjs [cluster] [keypair]');
+}
 const connection = new Connection(config.rpc, 'confirmed');
 if (cluster !== 'local') assert.equal(await connection.getGenesisHash(), config.genesisHash);
 const payer = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(await readFile(keyFile, 'utf8'))));

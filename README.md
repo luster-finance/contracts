@@ -7,15 +7,12 @@ Solana program for Luster's free whole-coin draw. A signing wallet draws one of 
 
 Install Agave 4.4.2, Rust, Bun and just. Run `just check` to build the sBPF v3 program, start an isolated local validator, and exercise assignment, exhaustion and stale requests. The validator uses loopback ports 18899–18901. Set `DEMO_LOCAL_PORT` to choose a different range of three ports.
 
-## Run one public demo draw
+## Run one Devnet demo draw
 
-Use a dedicated test key and either `testnet` or `devnet`. From the repository root, run `bun install --frozen-lockfile` and `just draw devnet /absolute/path/to/test-payer.json`. The script checks the genesis hash and executable account, initializes an empty deployment once and prints the confirmed signature and assigned serial. Running it again explicitly requests another draw.
+The sales demo uses Solana Devnet. Copy `.env.example` to `.env` and set the absolute paths to dedicated Devnet keypair files outside the checkout. Set the key directory to mode `700` and the key files and `.env` to `600`. Git ignores `.env`. Keep these operator settings on the machine that signs transactions.
 
-Operators deploy the artifact from `just build` with a dedicated program key that matches the selected cluster configuration:
+From the repository root, run `bun install --frozen-lockfile`. Run `just draw` to request one allocation with `DEMO_PAYER`. The script checks the Devnet genesis hash and executable account, initializes the inventory if necessary and prints the confirmed signature and assigned serial. Each invocation requests another draw.
 
-```sh
-solana -u testnet -k "$DEMO_PAYER" program deploy target/deploy/luster_gacha.so \
-  --program-id "$DEMO_PROGRAM_KEY" --upgrade-authority "$DEMO_PAYER" --buffer "$DEMO_BUFFER" --use-rpc
-```
+## Deploy to Devnet
 
-`DEMO_BUFFER` is a separate test key generated before deployment so an interrupted upload can be resumed. The demo charges no draw price. Test SOL covers network fees and account rent. Public cluster resets can invalidate old examples.
+For a deployment, run `just build` and `just deploy-devnet`. The recipe checks the program key against the public address in `client/clusters.json`. `DEMO_BUFFER` points to a separate test key so an interrupted upload can be resumed. Test SOL covers network fees and account rent.
