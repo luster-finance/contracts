@@ -7,6 +7,7 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
+coin_nft = "4DKuZt1wUe9Y3scQh5MiC21jbk546FzGmfcJAAcPTkh8"
 inventory_draw = "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf"
 coin_draw = "8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2"
 
@@ -19,4 +20,4 @@ cluster = "localnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]
-test = "bun tests/draw.mjs && bun tests/paid.mjs && bun tests/inventory.mjs"
+test = "bun tests/draw.ts && bun tests/paid.ts && bun tests/inventory.ts"

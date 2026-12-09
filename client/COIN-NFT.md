@@ -40,4 +40,4 @@ The program chooses from the remaining serials using a hash of the public slot, 
 1. Configure `DEMO_PAYER`, `DEMO_NFT_PROGRAM_KEY` and `DEMO_NFT_BUFFER` in the ignored local `.env`. Use the dedicated Devnet signing files outside the repository. The program key must match the IDL. Use a separate buffer for the new program.
 2. Run `just build-nft` and `just deploy-devnet-nft`. The deploy recipe checks the Devnet genesis hash and program key before signing.
 3. Generate and save a 32-digit hex request ID, e.g. with `openssl rand -hex 16`. Run `just draw-devnet-nft <saved-id>`. A fresh deployment initializes the fixed inventory on the first call. The CLI waits for finalization, verifies the Core account and prints the signatures and asset. Repeating the same ID returns the existing receipt.
-4. After editing the program interface, regenerate the Web IDL from `nft/target/idl/coin_draw.json` using `anchor build` in the workspace. CI compares the committed copy byte for byte.
+4. After editing the program interface, regenerate the Web IDL from `target/idl/coin_draw.json` using `anchor build` in the workspace. CI compares the committed copy byte for byte.

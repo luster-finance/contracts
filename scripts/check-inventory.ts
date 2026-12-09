@@ -1,3 +1,4 @@
+import type { TransactionInstruction } from '@solana/web3.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { ComputeBudgetProgram, Connection, Keypair, PublicKey, Transaction, TransactionMessage,
@@ -9,10 +10,10 @@ import { INVENTORY_SIZE, decodeInventory, drawInstruction, initializeInstruction
 const connection = new Connection(`http://127.0.0.1:${Number(process.env.DEMO_LOCAL_PORT ?? 18899)}`, 'confirmed');
 const payer = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(await readFile(process.argv[2], 'utf8'))));
 const program = new PublicKey(clusters.devnet.programId);
-const send = (...ix) => sendAndConfirmTransaction(connection, new Transaction().add(...ix), [payer], { commitment: 'confirmed' });
-const draw = count => drawInstruction(program, payer.publicKey, count);
+const send = (...ix: TransactionInstruction[]) => sendAndConfirmTransaction(connection, new Transaction().add(...ix), [payer], { commitment: 'confirmed' });
+const draw = (count: number) => drawInstruction(program, payer.publicKey, count);
 const inventory = async () => decodeInventory(program, await connection.getAccountInfo(inventoryAddress(program)));
-async function rejectedInstruction(ix) {
+async function rejectedInstruction(ix: TransactionInstruction) {
   // A distinct message reaches the program even when the validator is still on the original blockhash.
   const { blockhash } = await connection.getLatestBlockhash('confirmed');
   const message = new TransactionMessage({ payerKey: payer.publicKey, recentBlockhash: blockhash,

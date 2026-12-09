@@ -3,15 +3,12 @@ use anchor_spl::{
     associated_token::get_associated_token_address_with_program_id,
     token_interface::{self, Mint, TokenAccount, TokenInterface, TransferChecked},
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
-use mpl_core::instructions::CreateV1CpiBuilder;
+use coin_nft::Edition;
 use solana_instructions_sysvar::{load_current_index_checked, load_instruction_at_checked};
 use solana_sdk_ids::{ed25519_program, sysvar::instructions as instructions_sysvar};
 use solana_sha256_hasher::hashv;
 
 declare_id!("8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2");
-
-const COIN_IMAGE: &str = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@50c7abfe6813680455781862f7b34305cd1eb9f5/assets/72x72/1fa99.png";
 
 #[program]
 pub mod coin_draw {
@@ -34,7 +31,10 @@ pub mod coin_draw {
             &a.core_program,
             &a.system_program,
             &request_id,
-            FREE_EDITION,
+            Edition::Free,
+            ctx.remaining_accounts
+                .iter()
+                .any(|a| a.key == &coin_nft::ID),
         )?;
         a.receipt.set_inner(DrawReceipt {
             recipient: a.recipient.key(),
@@ -105,7 +105,10 @@ pub mod coin_draw {
             &a.core_program,
             &a.system_program,
             &request_id,
-            PAID_EDITION,
+            Edition::Paid,
+            ctx.remaining_accounts
+                .iter()
+                .any(|a| a.key == &coin_nft::ID),
         )?;
         a.receipt.set_inner(PaidReceipt {
             buyer: a.buyer.key(),
@@ -119,20 +122,6 @@ pub mod coin_draw {
     }
 }
 
-struct Edition {
-    name: &'static str,
-    series: &'static str,
-}
-
-const FREE_EDITION: Edition = Edition {
-    name: "Luster Demo Coin V2",
-    series: "Demo V2",
-};
-const PAID_EDITION: Edition = Edition {
-    name: "Luster Demo Coin V2 Paid",
-    series: "Demo V2 Paid",
-};
-
 /// Assigns one remaining serial from `inventory` and creates its Core NFT owned by `recipient`.
 #[allow(clippy::too_many_arguments)]
 fn issue_coin<'info>(
@@ -145,6 +134,7 @@ fn issue_coin<'info>(
     system_program: &Program<'info, System>,
     request_id: &[u8; 16],
     edition: Edition,
+    via_nft_program: bool,
 ) -> Result<(Pubkey, u8)> {
     let available = inventory.available;
     require!(available != 0, DrawError::SoldOut);
@@ -163,22 +153,33 @@ fn issue_coin<'info>(
         .nth(rank as usize)
         .ok_or(DrawError::SoldOut)?;
     let serial = index + 1;
-    let Edition { name, series } = edition;
-    let name = format!("{name} #{serial:02}");
-    let metadata = format!(
-        r#"{{"name":"{name}","symbol":"LDEMO","description":"Fictional Devnet collectible. Coin artwork by Twemoji (CC BY 4.0).","image":"{COIN_IMAGE}","category":"image","properties":{{"category":"image"}},"attributes":[{{"trait_type":"Series","value":"{series}"}},{{"trait_type":"Serial","value":{serial}}}]}}"#
-    );
-    let uri = format!("data:application/json;base64,{}", STANDARD.encode(metadata));
-    CreateV1CpiBuilder::new(&core_program.to_account_info())
-        .asset(&asset.to_account_info())
-        .payer(&recipient.to_account_info())
-        .owner(Some(&recipient.to_account_info()))
-        .update_authority(Some(&inventory.to_account_info()))
-        .system_program(&system_program.to_account_info())
-        .name(name)
-        .uri(uri)
-        .invoke_signed(&[&[b"asset", receipt.as_ref(), &[asset_bump]]])?;
-
+    let signer: &[&[&[u8]]] = &[&[b"asset", receipt.as_ref(), &[asset_bump]]];
+    if via_nft_program {
+        let accounts = coin_nft::cpi::accounts::Issue {
+            recipient: recipient.to_account_info(),
+            asset: asset.to_account_info(),
+            inventory: inventory.to_account_info(),
+            core_program: core_program.to_account_info(),
+            system_program: system_program.to_account_info(),
+        };
+        coin_nft::cpi::issue(
+            CpiContext::new_with_signer(coin_nft::ID, accounts, signer),
+            edition,
+            serial as u8,
+            *request_id,
+        )?;
+    } else {
+        coin_nft::create_core_coin(
+            asset.as_ref(),
+            recipient.as_ref(),
+            inventory.as_ref(),
+            core_program.as_ref(),
+            system_program.as_ref(),
+            edition,
+            serial as u8,
+            signer,
+        )?;
+    }
     inventory.available &= !(1u32 << index);
     Ok((asset.key(), serial as u8))
 }

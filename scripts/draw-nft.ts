@@ -1,3 +1,4 @@
+import type { TransactionInstruction } from '@solana/web3.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Connection, Keypair, Transaction, sendAndConfirmTransaction } from '@solana/web3.js';
@@ -14,9 +15,9 @@ assert.equal(await conn.getGenesisHash(), clusters.devnet.genesisHash);
 for (const id of [programId, coreProgram]) {
   assert.ok((await conn.getAccountInfo(id))?.executable, 'Missing Devnet executable ' + id);
 }
-const payer = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.DEMO_PAYER))));
+const payer = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.DEMO_PAYER!, 'utf8'))));
 const recipient = payer.publicKey;
-const send = instruction => sendAndConfirmTransaction(conn, new Transaction().add(instruction), [payer], {
+const send = (instruction: TransactionInstruction) => sendAndConfirmTransaction(conn, new Transaction().add(instruction), [payer], {
   commitment: 'finalized', preflightCommitment: 'confirmed',
 });
 let initializeSignature, drawSignature;

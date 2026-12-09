@@ -1,20 +1,13 @@
+// Generated from inventory-draw.mts by bun run generate:clients.
 import { Program } from '@anchor-lang/core';
 import { sha256 } from '@noble/hashes/sha256';
 import { Buffer } from 'buffer';
 import { Ed25519Program, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY } from '@solana/web3.js';
-import {
-  associatedTokenAddress,
-  coreProgram,
-  decodeQuote,
-  encodeQuote,
-  nativeMint,
-  paidConfigAddress,
-} from './coin-nft.mjs';
+import { associatedTokenAddress, coreProgram, decodeQuote, encodeQuote, nativeMint, paidConfigAddress, } from './coin-nft.mjs';
 import idl from './idl/inventory_draw.json' with { type: 'json' };
-
 export const inventoryProgram = new PublicKey(idl.address);
 export const oraoProgram = new PublicKey('VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y');
-const bytes = (value) => Buffer.from(value);
+const bytes = (value) => typeof value === "string" ? Buffer.from(value) : Buffer.from(value);
 const pda = (program, ...seeds) => PublicKey.findProgramAddressSync(seeds, program)[0];
 export const poolAddress = pda(inventoryProgram, bytes('pool'));
 export const collectionAddress = pda(inventoryProgram, bytes('collection'));
@@ -22,119 +15,107 @@ export const oracleNetwork = pda(oraoProgram, bytes('orao-vrf-network-configurat
 export const inventorySize = 100;
 const program = (connection) => new Program(idl, { connection });
 export const digest = (...parts) => Buffer.from(sha256(Buffer.concat(parts.map(bytes))));
-
 export function assetAddress(serial) {
-  if (!Number.isInteger(serial) || serial < 1 || serial > inventorySize)
-    throw new RangeError('Invalid inventory serial');
-  return pda(inventoryProgram, bytes('coin'), bytes([serial]));
+    if (!Number.isInteger(serial) || serial < 1 || serial > inventorySize)
+        throw new RangeError('Invalid inventory serial');
+    return pda(inventoryProgram, bytes('coin'), bytes([serial]));
 }
-
 export function receiptAddress(buyer, requestId) {
-  if (!(requestId instanceof Uint8Array) || requestId.length !== 16)
-    throw new RangeError('Expected 16 request bytes');
-  return pda(inventoryProgram, bytes('request'), buyer.toBuffer(), requestId);
+    if (!(requestId instanceof Uint8Array) || requestId.length !== 16)
+        throw new RangeError('Expected 16 request bytes');
+    return pda(inventoryProgram, bytes('request'), buyer.toBuffer(), requestId);
 }
-
 export function oracleAddress(root, receipt) {
-  const seed = digest('luster-v3/request', root, receipt.toBuffer());
-  return { seed, randomness: pda(oraoProgram, bytes('orao-vrf-randomness-request'), seed) };
+    const seed = digest('luster-v3/request', root, receipt.toBuffer());
+    return { seed, randomness: pda(oraoProgram, bytes('orao-vrf-randomness-request'), seed) };
 }
-
 export function appendInventoryHash(root, serial, metadataHash) {
-  return digest('luster-v3/inventory', root, [serial], assetAddress(serial).toBytes(), metadataHash);
+    return digest('luster-v3/inventory', root, [serial], assetAddress(serial).toBytes(), metadataHash);
 }
-
 export function selectSerial(output, available) {
-  const mask = BigInt(available.toString());
-  const live = Array.from({ length: inventorySize }, (_, i) => i + 1).filter(
-    (i) => (mask & (1n << BigInt(i - 1))) !== 0n,
-  );
-  if (!live.length) throw new RangeError('No available inventory');
-  const threshold = 2 ** 32 % live.length;
-  for (let round = 0; ; round++) {
-    const counter = Buffer.alloc(4);
-    counter.writeUInt32LE(round);
-    const hash = digest('luster-v3/select', output, counter);
-    for (let i = 0; i < 32; i += 4) {
-      const value = hash.readUInt32LE(i);
-      if (value >= threshold) return live[value % live.length];
+    const mask = BigInt(available.toString());
+    const live = Array.from({ length: inventorySize }, (_, i) => i + 1).filter((i) => (mask & (1n << BigInt(i - 1))) !== 0n);
+    if (!live.length)
+        throw new RangeError('No available inventory');
+    const threshold = 2 ** 32 % live.length;
+    for (let round = 0;; round++) {
+        const counter = Buffer.alloc(4);
+        counter.writeUInt32LE(round);
+        const hash = digest('luster-v3/select', output, counter);
+        for (let i = 0; i < 32; i += 4) {
+            const value = hash.readUInt32LE(i);
+            if (value >= threshold)
+                return live[value % live.length];
+        }
     }
-  }
 }
-
 export function encodeInventoryQuote(fields) {
-  const quote = encodeQuote(fields);
-  inventoryProgram.toBuffer().copy(quote, 8);
-  return quote;
+    const quote = encodeQuote(fields);
+    inventoryProgram.toBuffer().copy(quote, 8);
+    return quote;
 }
-
 export function readPool(connection) {
-  return program(connection).account.pool.fetchNullable(poolAddress);
+    return program(connection).account.pool.fetchNullable(poolAddress);
 }
 export function readReceipt(connection, receipt) {
-  return program(connection).account.receipt.fetchNullable(receipt);
+    return program(connection).account.receipt.fetchNullable(receipt);
 }
-
 export function initializeInventory(connection, admin) {
-  const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
-  return program(connection)
-    .methods.initialize()
-    .accountsStrict({
-      admin,
-      pool: poolAddress,
-      collection: collectionAddress,
-      program: inventoryProgram,
-      programData: pda(loader, inventoryProgram.toBuffer()),
-      coreProgram,
-      systemProgram: SystemProgram.programId,
+    const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
+    return program(connection)
+        .methods.initialize()
+        .accountsStrict({
+        admin,
+        pool: poolAddress,
+        collection: collectionAddress,
+        program: inventoryProgram,
+        programData: pda(loader, inventoryProgram.toBuffer()),
+        coreProgram,
+        systemProgram: SystemProgram.programId,
     })
-    .instruction();
+        .instruction();
 }
-
 export function seedInstruction(connection, admin, serial, name, metadataHash) {
-  return program(connection)
-    .methods.seed(serial, name, Array.from(metadataHash))
-    .accountsStrict({
-      admin,
-      pool: poolAddress,
-      asset: assetAddress(serial),
-      collection: collectionAddress,
-      coreProgram,
-      systemProgram: SystemProgram.programId,
+    return program(connection)
+        .methods.seed(serial, name, Array.from(metadataHash))
+        .accountsStrict({
+        admin,
+        pool: poolAddress,
+        asset: assetAddress(serial),
+        collection: collectionAddress,
+        coreProgram,
+        systemProgram: SystemProgram.programId,
     })
-    .instruction();
+        .instruction();
 }
-
 /** Omit paid for a free draw. Paid is {quote, signature, quoteSigner, tokenProgram?}. */
 export async function requestInstructions(connection, buyer, requestId, paid) {
-  const [pool, network] = await Promise.all([readPool(connection), connection.getAccountInfo(oracleNetwork)]);
-  if (pool?.seeded !== inventorySize || !network?.owner.equals(oraoProgram))
-    throw new Error('Inventory or ORAO unavailable');
-  const receipt = receiptAddress(buyer, requestId);
-  const { randomness } = oracleAddress(pool.root, receipt);
-  const quote = paid && decodeQuote(paid.quote);
-  if (
-    quote &&
-    (!quote.program.equals(inventoryProgram) ||
-      !quote.buyer.equals(buyer) ||
-      !bytes(quote.requestId).equals(bytes(requestId)))
-  )
-    throw new Error('Quote belongs to another draw');
-  const spl = quote && !quote.mint.equals(nativeMint);
-  if (spl && !paid.tokenProgram) throw new Error('SPL quote requires mint token program');
-  const instructions = paid
-    ? [
-        Ed25519Program.createInstructionWithPublicKey({
-          publicKey: paid.quoteSigner.toBytes(),
-          message: bytes(paid.quote),
-          signature: bytes(paid.signature),
-        }),
-      ]
-    : [];
-  instructions.push(
-    await program(connection)
-      .methods.request(Array.from(requestId), paid ? bytes(paid.quote) : null)
-      .accountsStrict({
+    const [pool, network] = await Promise.all([readPool(connection), connection.getAccountInfo(oracleNetwork)]);
+    if (pool?.seeded !== inventorySize || !network?.owner.equals(oraoProgram))
+        throw new Error('Inventory or ORAO unavailable');
+    const receipt = receiptAddress(buyer, requestId);
+    const { randomness } = oracleAddress(pool.root, receipt);
+    const quote = paid && decodeQuote(paid.quote);
+    if (quote &&
+        (!quote.program.equals(inventoryProgram) ||
+            !quote.buyer.equals(buyer) ||
+            !bytes(quote.requestId).equals(bytes(requestId))))
+        throw new Error('Quote belongs to another draw');
+    const spl = quote && !quote.mint.equals(nativeMint);
+    if (spl && !paid?.tokenProgram)
+        throw new Error('SPL quote requires mint token program');
+    const instructions = paid
+        ? [
+            Ed25519Program.createInstructionWithPublicKey({
+                publicKey: paid.quoteSigner.toBytes(),
+                message: bytes(paid.quote),
+                signature: bytes(paid.signature),
+            }),
+        ]
+        : [];
+    instructions.push(await program(connection)
+        .methods.request(Array.from(requestId), paid ? bytes(paid.quote) : null)
+        .accountsStrict({
         buyer,
         pool: poolAddress,
         receipt,
@@ -150,50 +131,51 @@ export async function requestInstructions(connection, buyer, requestId, paid) {
         tokenProgram: spl ? paid.tokenProgram : null,
         buyerToken: spl ? associatedTokenAddress(buyer, quote.mint, paid.tokenProgram) : null,
         treasuryToken: spl ? associatedTokenAddress(quote.treasury, quote.mint, paid.tokenProgram) : null,
-      })
-      .instruction(),
-  );
-  return instructions;
+    })
+        .instruction());
+    return instructions;
 }
-
 /** Read and validate ORAO RandomnessV2. Null while validators are still collecting signatures. */
 export async function readOracleOutput(connection, receipt) {
-  const info = await connection.getAccountInfo(receipt.randomness);
-  if (
-    !info?.owner.equals(oraoProgram) ||
-    !info.data.subarray(0, 8).equals(digest('account:RandomnessV2').subarray(0, 8)) ||
-    !info.data.subarray(9, 41).equals(receipt.buyer.toBuffer()) ||
-    !info.data.subarray(41, 73).equals(bytes(receipt.seed))
-  )
-    throw new Error('Unexpected ORAO account');
-  if (info.data[8] === 0) return null;
-  if (info.data[8] !== 1 || info.data.length < 137) throw new Error('Invalid ORAO fulfillment');
-  return info.data.subarray(73, 137);
+    const info = await connection.getAccountInfo(receipt.randomness);
+    if (!info?.owner.equals(oraoProgram) ||
+        !info.data.subarray(0, 8).equals(digest('account:RandomnessV2').subarray(0, 8)) ||
+        !info.data.subarray(9, 41).equals(receipt.buyer.toBuffer()) ||
+        !info.data.subarray(41, 73).equals(bytes(receipt.seed)))
+        throw new Error('Unexpected ORAO account');
+    if (info.data[8] === 0)
+        return null;
+    if (info.data[8] !== 1 || info.data.length < 137)
+        throw new Error('Invalid ORAO fulfillment');
+    return info.data.subarray(73, 137);
 }
-
 /** Help the oldest pending request regardless of who bought it. Null means wait or queue empty. */
 export async function nextSettlement(connection, payer) {
-  const pool = await readPool(connection);
-  const address = pool?.queue[pool.settled];
-  if (!address) return null;
-  const receipt = await readReceipt(connection, address);
-  const output = await readOracleOutput(connection, receipt);
-  if (!output) return null;
-  const serial = selectSerial(output, pool.available);
-  const asset = assetAddress(serial);
-  const instruction = await program(connection)
-    .methods.settle()
-    .accountsStrict({
-      payer,
-      pool: poolAddress,
-      receipt: address,
-      buyer: receipt.buyer,
-      randomness: receipt.randomness,
-      asset,
-      collection: collectionAddress,
-      coreProgram,
-      systemProgram: SystemProgram.programId,
+    const pool = await readPool(connection);
+    const address = pool?.queue[pool.settled];
+    if (!address)
+        return null;
+    const receipt = await readReceipt(connection, address);
+    if (!receipt)
+        throw new Error('Queued receipt is unavailable');
+    const output = await readOracleOutput(connection, receipt);
+    if (!output)
+        return null;
+    const serial = selectSerial(output, pool.available);
+    const asset = assetAddress(serial);
+    const instruction = await program(connection)
+        .methods.settle()
+        .accountsStrict({
+        payer,
+        pool: poolAddress,
+        receipt: address,
+        buyer: receipt.buyer,
+        randomness: receipt.randomness,
+        asset,
+        collection: collectionAddress,
+        coreProgram,
+        systemProgram: SystemProgram.programId,
     })
-    .instruction();
-  return { receipt: address, serial, asset, instruction };
+        .instruction();
+    return { receipt: address, serial, asset, instruction };
 }

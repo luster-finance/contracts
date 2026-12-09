@@ -13,14 +13,13 @@ import {
   Ed25519Program,
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
-import { updatePaidConfigInstruction, nativeMint } from '../../client/coin-nft.mjs';
+import { updatePaidConfigInstruction, nativeMint } from '../client/coin-nft.mjs';
 import {
   inventorySize,
   oracleNetwork,
   oraoProgram,
   initializeInventory,
   seedInstruction,
-  receiptAddress,
   requestInstructions,
   readPool,
   readReceipt,
@@ -32,25 +31,26 @@ import {
   poolAddress,
   assetAddress,
   collectionAddress,
-} from '../../client/inventory-draw.mjs';
+} from '../client/inventory-draw.mjs';
 import { deserializeAssetV1, MPL_CORE_PROGRAM_ID } from '@metaplex-foundation/mpl-core';
 import { publicKey, lamports } from '@metaplex-foundation/umi';
 
 const rpc = process.env.ANCHOR_PROVIDER_URL;
+assert.ok(rpc);
 assert.equal(new URL(rpc).hostname, '127.0.0.1');
 const c = new Connection(rpc, 'confirmed');
-const admin = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.ANCHOR_WALLET))));
+const admin = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.ANCHOR_WALLET!, 'utf8'))));
 const buyer = Keypair.generate(),
   oracle = Keypair.generate(),
   treasury = Keypair.generate();
-const send = (payer, ...ix) =>
+const send = (payer: Keypair, ...ix: TransactionInstruction[]) =>
   sendAndConfirmTransaction(
     c,
     new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ...ix),
     [payer],
     { commitment: 'confirmed' },
   );
-const signBytes = (key, data) =>
+const signBytes = (key: Keypair, data: Uint8Array) =>
   sign(
     null,
     data,
@@ -63,8 +63,8 @@ const signBytes = (key, data) =>
       ]),
     }),
   );
-const meta = (pubkey, isWritable = false, isSigner = false) => ({ pubkey, isWritable, isSigner });
-const oracleIx = (name, keys, args = Buffer.alloc(0)) =>
+const meta = (pubkey: PublicKey, isWritable = false, isSigner = false) => ({ pubkey, isWritable, isSigner });
+const oracleIx = (name: string, keys: ReturnType<typeof meta>[], args = Buffer.alloc(0)) =>
   new TransactionInstruction({
     programId: oraoProgram,
     keys,
@@ -109,10 +109,11 @@ for (let i = 1; i <= inventorySize; i += 5) {
     )),
   );
 }
-assert.equal((await readPool(c)).available.toString(), ((1n << 100n) - 1n).toString());
-async function readAsset(serial) {
+assert.equal((await readPool(c))?.available.toString(), ((1n << 100n) - 1n).toString());
+async function readAsset(serial: number) {
   const asset = assetAddress(serial),
     info = await c.getAccountInfo(asset);
+  assert.ok(info);
   return deserializeAssetV1({
     publicKey: publicKey(asset.toString()),
     owner: MPL_CORE_PROGRAM_ID,
@@ -137,6 +138,7 @@ const requests = await Promise.all(
 const baseline = await c.getBalance(treasury.publicKey);
 await Promise.all(requests.map((ix) => send(buyer, ...ix)));
 const pool = await readPool(c);
+assert.ok(pool);
 assert.equal(pool.queue.length, 2);
 assert.equal(await c.getBalance(treasury.publicKey), baseline + 615000);
 assert.equal(await nextSettlement(c, admin.publicKey), null);
@@ -146,6 +148,7 @@ await assert.rejects(
 assert.equal(await c.getBalance(treasury.publicKey), baseline + 615000);
 for (const address of pool.queue.toReversed()) {
   const receipt = await readReceipt(c, address);
+  assert.ok(receipt);
   const sig = signBytes(oracle, Buffer.from(receipt.seed));
   await send(
     admin,
@@ -168,7 +171,9 @@ for (const address of pool.queue.toReversed()) {
 }
 const winners = new Set();
 for (const address of pool.queue) {
-  const { receipt, serial, asset, instruction } = await nextSettlement(c, admin.publicKey);
+  const settlement = await nextSettlement(c, admin.publicKey);
+  assert.ok(settlement);
+  const { receipt, serial, asset, instruction } = settlement;
   assert.ok(receipt.equals(address));
   const before = await readAsset(serial);
   assert.equal(before.owner, poolAddress.toString());
@@ -178,7 +183,10 @@ for (const address of pool.queue) {
   assert.equal(after.owner, buyer.publicKey.toString());
   assert.equal(after.name, before.name);
   const saved = await readReceipt(c, address);
-  assert.equal(selectSerial(await readOracleOutput(c, saved), saved.before), serial);
+  assert.ok(saved);
+  const output = await readOracleOutput(c, saved);
+  assert.ok(output);
+  assert.equal(selectSerial(output, saved.before), serial);
   await assert.rejects(
     send(admin, ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 2 }), instruction),
   );
@@ -199,7 +207,7 @@ const before = await c.getBalance(treasury.publicKey);
 await assert.rejects(
   send(buyer, ...(await requestInstructions(c, buyer.publicKey, crypto.getRandomValues(new Uint8Array(16))))),
 );
-assert.equal((await readPool(c)).queue.length, 100);
+assert.equal((await readPool(c))?.queue.length, 100);
 assert.equal(await c.getBalance(treasury.publicKey), before);
 console.log(
   'V3 minted 100, validated concurrent free/paid reservations, reverse oracle fulfillment, FIFO transfer, retry and exhaustion.',

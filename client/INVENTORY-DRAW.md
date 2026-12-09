@@ -39,7 +39,7 @@ The browser uses SHA-256 from noble-hashes 1.8.0. Cure53 reviewed the hashing li
 ## Reproduction
 
 - `just check-nft` runs the legacy tests plus the 100-asset flow. The local validator loads a hash-pinned copy of the Devnet ORAO executable with a local signing authority. It exercises paid and free requests, reverse fulfillment, retries, FIFO transfer and exhausted reservations.
-- `bun scripts/inventory-devnet.mjs metadata` checks all live JSON documents and image bytes without a wallet.
+- `bun scripts/inventory-devnet.ts metadata` checks all live JSON documents and image bytes without a wallet.
 - `just deploy-devnet-inventory` verifies the cluster genesis and V3 program key before deployment. `just seed-devnet-inventory` resumes from the sealed prefix and checks each confirmed creation against finalized Core accounts. Use dedicated test keys listed in the environment example.
 - `just verify-devnet-inventory` reads the finalized collection, inventory, current asset accounts and published media. Use the before-draw snapshot to distinguish initial escrow ownership from later transfers.
 - `bun scripts/verify-inventory-draw.mjs <receipt>` reconstructs the selected serial, checks the preceding Core mint and escrow transfer, verifies every individual Ed25519 contribution against the captured Devnet provider authorities, and recombines them. Historical transactions must be available on the RPC. For later provider key rotations use the authority set in force at fulfillment.

@@ -15,7 +15,7 @@ trap cleanup EXIT
 solana-keygen new --no-bip39-passphrase --silent -o "$scratch/payer.json" >/dev/null
 program=$(bun -p "(await Bun.file('client/clusters.json').json()).devnet.programId")
 solana-test-validator --quiet --gossip-port "$((DEMO_LOCAL_PORT + 3))" --dynamic-port-range "$((DEMO_LOCAL_PORT + 4))-$((DEMO_LOCAL_PORT + 54))" --ledger "$scratch/ledger" --rpc-port "$DEMO_LOCAL_PORT" --faucet-port "$((DEMO_LOCAL_PORT + 2))" \
-  --mint "$(solana-keygen pubkey "$scratch/payer.json")" --bpf-program "$program" target/deploy/luster_gacha.so \
+  --mint "$(solana-keygen pubkey "$scratch/payer.json")" --bpf-program "$program" legacy/gacha-v1/target/deploy/luster_gacha.so \
   >"$scratch/validator.log" 2>&1 &
 validator_pid=$!
 ready=false
@@ -31,4 +31,4 @@ for ((i=0; i<60; i++)); do
 done
 if [[ "$ready" != true ]]; then cat "$scratch/validator.log"; exit 1; fi
 DEMO_PAYER="$scratch/payer.json" just draw local
-bun scripts/check-inventory.mjs "$scratch/payer.json"
+bun scripts/check-inventory.ts "$scratch/payer.json"

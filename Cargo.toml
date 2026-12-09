@@ -1,21 +1,13 @@
-[package]
-name = "luster-gacha"
-version = "0.1.0"
-edition = "2021"
-publish = false
-
-[lib]
-crate-type = ["cdylib"]
-
-[dependencies]
-pinocchio = "=0.9.3"
-pinocchio-system = "=0.3.0"
+[workspace]
+members = ["programs/*"]
+exclude = ["legacy/gacha-v1"]
+resolver = "2"
 
 [profile.release]
+overflow-checks = true
 lto = "fat"
 codegen-units = 1
-overflow-checks = true
 opt-level = "z"
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+[profile.release.package.mpl-core]
+opt-level = 3

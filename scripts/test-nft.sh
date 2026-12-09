@@ -28,8 +28,9 @@ solana-keygen new --no-bip39-passphrase --silent -o "$scratch/payer.json" >/dev/
 payer=$(solana-keygen pubkey "$scratch/payer.json")
 program=$(bun -p "(await Bun.file('client/idl/coin_draw.json').json()).address")
 solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" \
-  --mint "$payer" --upgradeable-program "$program" nft/target/deploy/coin_draw.so "$payer" \
-  --upgradeable-program 23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf nft/target/deploy/inventory_draw.so "$payer" \
+  --mint "$payer" --upgradeable-program "$program" target/deploy/coin_draw.so "$payer" \
+  --bpf-program "$(bun -p "(await Bun.file('client/idl/coin_nft.json').json()).address")" target/deploy/coin_nft.so \
+  --upgradeable-program 23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf target/deploy/inventory_draw.so "$payer" \
   --bpf-program VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y "$orao" \
   --bpf-program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d "$core" >"$scratch/validator.log" 2>&1 &
 pid=$!
@@ -41,5 +42,4 @@ for ((i=0; i<60; i++)); do
   sleep 1
 done
 if [[ "$ready" != true ]]; then tail -50 "$scratch/ledger/validator.log"; exit 1; fi
-cd nft
 anchor test --provider.cluster "$rpc" --provider.wallet "$scratch/payer.json" --skip-build --skip-local-validator --skip-deploy
