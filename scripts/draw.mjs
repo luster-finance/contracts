@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { Connection, Keypair, PublicKey, Transaction, sendAndConfirmTransaction } from '@solana/web3.js';
+import { Connection, Keypair, PublicKey, SystemProgram, Transaction, sendAndConfirmTransaction } from '@solana/web3.js';
 import { decodeInventory, drawInstruction, initializeInstruction, inventoryAddress } from '../client/gacha.mjs';
 import clusters from '../client/clusters.json' with { type: 'json' };
 
@@ -19,7 +19,8 @@ const submit = (...instructions) => sendAndConfirmTransaction(connection,
   new Transaction().add(...instructions), [payer], { commitment: 'confirmed', preflightCommitment: 'confirmed' });
 const read = () => connection.getAccountInfo(inventory);
 let initializeSignature = null;
-if (!(await read())) {
+const existing = await read();
+if (!existing || (existing.owner.equals(SystemProgram.programId) && existing.data.length === 0)) {
   initializeSignature = await submit(initializeInstruction(program, payer.publicKey));
   console.error('Initialized inventory', initializeSignature);
 }
