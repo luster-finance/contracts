@@ -22,7 +22,7 @@ solana-keygen new --no-bip39-passphrase --silent -o "$scratch/payer.json" >/dev/
 payer=$(solana-keygen pubkey "$scratch/payer.json")
 program=$(bun -p "(await Bun.file('client/idl/coin_draw.json').json()).address")
 solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" \
-  --mint "$payer" --bpf-program "$program" nft/target/deploy/coin_draw.so \
+  --mint "$payer" --upgradeable-program "$program" nft/target/deploy/coin_draw.so "$payer" \
   --bpf-program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d "$core" >"$scratch/validator.log" 2>&1 &
 pid=$!
 ready=false
