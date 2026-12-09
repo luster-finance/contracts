@@ -48,6 +48,8 @@ const race = await Promise.all([draw(payer, duplicate), draw(payer, duplicate)])
 assert.equal(race.filter(tx => tx.err === null).length, 1);
 const first = await readDraw(connection, payer.publicKey, duplicate);
 assert.equal(first.owner, payer.publicKey.toBase58());
+assert.equal(first.metadata.category, 'image');
+assert.ok(new URL(first.metadata.image).pathname.endsWith('.png'));
 assert.equal(first.metadata.attributes.find(a => a.trait_type === 'Serial').value, first.serial);
 assert.equal(await remaining(), 31);
 assert.ok((await draw(payer, duplicate)).err);

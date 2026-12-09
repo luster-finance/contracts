@@ -5,6 +5,8 @@ use solana_sha256_hasher::hashv;
 
 declare_id!("8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2");
 
+const COIN_IMAGE: &str = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@50c7abfe6813680455781862f7b34305cd1eb9f5/assets/72x72/1fa99.png";
+
 #[program]
 pub mod coin_draw {
     use super::*;
@@ -36,7 +38,7 @@ pub mod coin_draw {
         let serial = index + 1;
         let name = format!("Luster Demo Coin V2 #{serial:02}");
         let metadata = format!(
-            r#"{{"name":"{name}","symbol":"LDEMO","description":"Fictional Devnet coin","attributes":[{{"trait_type":"Series","value":"Demo V2"}},{{"trait_type":"Serial","value":{serial}}}]}}"#
+            r#"{{"name":"{name}","symbol":"LDEMO","description":"Fictional Devnet collectible. Coin artwork by Twemoji (CC BY 4.0).","image":"{COIN_IMAGE}","category":"image","properties":{{"category":"image"}},"attributes":[{{"trait_type":"Series","value":"Demo V2"}},{{"trait_type":"Serial","value":{serial}}}]}}"#
         );
         let uri = format!("data:application/json;base64,{}", STANDARD.encode(metadata));
         let receipt = ctx.accounts.receipt.key();
