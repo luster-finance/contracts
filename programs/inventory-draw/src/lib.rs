@@ -182,8 +182,8 @@ fn select(output: &[u8; 64], mask: u128) -> Result<u8> {
     let threshold = n.wrapping_neg() % n;
     for round in 0u32.. {
         let hash = hashv(&[b"luster-v3/select", output, &round.to_le_bytes()]).to_bytes();
-        for bytes in hash.chunks_exact(4) {
-            let value = u32::from_le_bytes(bytes.try_into().unwrap());
+        for &bytes in hash.as_chunks::<4>().0 {
+            let value = u32::from_le_bytes(bytes);
             if value >= threshold {
                 return (1..=SIZE)
                     .filter(|i| mask & (1u128 << (i - 1)) != 0)
