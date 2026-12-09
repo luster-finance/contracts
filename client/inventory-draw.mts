@@ -54,7 +54,10 @@ export function appendInventoryHash(root: Uint8Array | number[], serial: number,
   return digest('luster-v3/inventory', root, [serial], assetAddress(serial).toBytes(), metadataHash);
 }
 
-export function selectSerial(output: Uint8Array, available: bigint | { toString(): string }) {
+export function selectSerial(
+  output: Uint8Array,
+  available: bigint | IdlAccounts<InventoryDraw>['pool']['available'],
+) {
   const mask = BigInt(available.toString());
   const live = Array.from({ length: inventorySize }, (_, i) => i + 1).filter(
     (i) => (mask & (1n << BigInt(i - 1))) !== 0n,

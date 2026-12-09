@@ -360,6 +360,21 @@ assert.ok(reuse.err);
 assert.equal(await tokenBalance(treasury.publicKey, usdc), 2_500_000n);
 assert.deepEqual(await readPaidDraw(connection, buyer.publicKey, requestId), coin);
 
+// SPL opt-in supplies the issuer after the token accounts.
+const splQuote = quoteFor();
+const splBefore = await tokenBalance(treasury.publicKey, usdc);
+const splIssued = await ok(
+  [buyer],
+  ...(await drawPaidInstructions(connection, {
+    issuance: 'nft-program',
+    quote: splQuote,
+    signature: signQuote(splQuote, quoteKey),
+    quoteSigner: quoteKey.publicKey,
+    tokenProgram: TOKEN_PROGRAM_ID,
+  })),
+);
+assert.equal(await tokenBalance(treasury.publicKey, usdc), splBefore + 2_500_000n);
+
 // SOL payment goes straight to the treasury wallet.
 const solQuote = quoteFor({ mint: nativeMint, amount: 12_345_678n });
 const solBefore = await connection.getBalance(treasury.publicKey);
@@ -375,12 +390,14 @@ const issued = await ok(
 assert.equal(await connection.getBalance(treasury.publicKey), solBefore + 12_345_678);
 const solCoin = await readPaidDraw(connection, buyer.publicKey, solQuote.subarray(152, 168));
 assert.ok(solCoin);
-const details = await connection.getTransaction(issued.signature, { maxSupportedTransactionVersion: 0 });
-assert.ok(details?.meta?.logMessages?.includes(`Program ${nftIssuer} invoke [2]`));
-assert.ok(details?.meta?.logMessages?.includes(`Program ${coreProgram} invoke [3]`));
+for (const { signature } of [splIssued, issued]) {
+  const details = await connection.getTransaction(signature, { maxSupportedTransactionVersion: 0 });
+  assert.ok(details?.meta?.logMessages?.includes(`Program ${nftIssuer} invoke [2]`));
+  assert.ok(details?.meta?.logMessages?.includes(`Program ${coreProgram} invoke [3]`));
+}
 assert.equal(solCoin.paymentMint, nativeMint.toBase58());
 assert.notEqual(solCoin.serial, coin.serial);
-assert.deepEqual(await readInventory(connection, paidInventoryAddress), { remaining: 30, total: 32 });
+assert.deepEqual(await readInventory(connection, paidInventoryAddress), { remaining: 29, total: 32 });
 console.log(
-  'Paid draw: signature, expiry, amount, treasury, mint, buyer, request and reuse checks passed; SPL and SOL payments each issued one coin.',
+  'Paid draw verified quote checks, SPL replay protection, and treasury payments with SPL and SOL through the NFT issuer.',
 );
