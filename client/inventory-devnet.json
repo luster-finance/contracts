@@ -1023,5 +1023,17 @@
     "signature": "37semwRKUWJhN6xPveiZpNL6ziBWvH1sR483mhPYDc6jGEGch7z12fyuZkpx5Va8dxdYA45XuSw6Ztbb1xpCZ8rX",
     "slot": 531159468,
     "binarySha256": "52a34c45388beb032fdc2320e3f85d8665b89513537ff29eabbf5a3a575ae8cb"
+  },
+  "oracleNetwork": {
+    "slot": 531160135,
+    "address": "5ER1oENnV4srxYdAynUfRzWeQCPQaqMiAp4VqyMbSqnK",
+    "program": "VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y",
+    "requestFeeLamports": "300000",
+    "authorities": [
+      "9ZTHWWZDpB36UFe1vszf2KEpt83vwi27jDqtHQ7NSXyR",
+      "2VYNr8yMma4KkJLFNiipUxQYbg1fsyao2H6YQfZ1H2Xi",
+      "A9iZdgYabRLeAFEwss72eQr8wWQfZ6hLRmDLtWyxKvKj",
+      "HSCqQaDHGNc2kdPD2NTUKi3S953WZEJCnbrF4RHoxGjz"
+    ]
   }
 }

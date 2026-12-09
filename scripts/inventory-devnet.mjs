@@ -17,6 +17,8 @@ import { publicKey, lamports } from '@metaplex-foundation/umi';
 import clusters from '../client/clusters.json' with { type: 'json' };
 import {
   inventoryProgram,
+  oracleNetwork,
+  oraoProgram,
   poolAddress,
   collectionAddress,
   assetAddress,
@@ -212,7 +214,20 @@ if (command === 'seed' && !manifest) {
     return sig;
   };
   for (const row of rows) row.mintSignature = journal[row.serial] ?? (await first(new PublicKey(row.asset)));
+  const network = await finalized.getAccountInfoAndContext(oracleNetwork);
+  assert.ok(network.value.owner.equals(oraoProgram));
+  const networkData = network.value.data;
+  const authorities = Array.from({ length: networkData.readUInt32LE(80) }, (_, i) =>
+    new PublicKey(networkData.subarray(84 + i * 32, 116 + i * 32)).toString(),
+  );
   const result = {
+    oracleNetwork: {
+      address: oracleNetwork.toString(),
+      program: oraoProgram.toString(),
+      slot: network.context.slot,
+      requestFeeLamports: networkData.readBigUInt64LE(72).toString(),
+      authorities,
+    },
     cluster: 'devnet',
     genesisHash: clusters.devnet.genesisHash,
     program: inventoryProgram.toString(),
