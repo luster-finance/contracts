@@ -5,8 +5,9 @@ import { decodeInventory, drawInstruction, initializeInstruction, inventoryAddre
 import clusters from '../client/clusters.json' with { type: 'json' };
 
 const [cluster, keyFile] = process.argv.slice(2);
+const localPort = Number(process.env.DEMO_LOCAL_PORT ?? 18899);
 const config = cluster === 'local'
-  ? { rpc: 'http://127.0.0.1:18899', programId: clusters.devnet.programId }
+  ? { rpc: `http://127.0.0.1:${localPort}`, programId: clusters.devnet.programId }
   : clusters[cluster];
 if (!config || !keyFile) throw new Error('Usage: bun scripts/draw.mjs local|devnet|testnet TEST_KEYPAIR');
 const connection = new Connection(config.rpc, 'confirmed');

@@ -5,7 +5,7 @@ Solana program for Luster's free whole-coin draw. A signing wallet draws one of 
 
 ## Run locally
 
-Install Agave 4.4.2, Rust, Bun and just. Run `just check` to build the sBPF v3 program, start an isolated local validator, and exercise assignment, exhaustion and stale requests. The validator uses loopback ports 18899–18901.
+Install Agave 4.4.2, Rust, Bun and just. Run `just check` to build the sBPF v3 program, start an isolated local validator, and exercise assignment, exhaustion and stale requests. The validator uses loopback ports 18899–18901. Set `DEMO_LOCAL_PORT` to choose a different range of three ports.
 
 ## Run one public demo draw
 
