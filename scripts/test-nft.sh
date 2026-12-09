@@ -25,10 +25,12 @@ solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "
   --mint "$payer" --bpf-program "$program" nft/target/deploy/coin_draw.so \
   --bpf-program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d "$core" >"$scratch/validator.log" 2>&1 &
 pid=$!
+ready=false
 for ((i=0; i<60; i++)); do
   if ! kill -0 "$pid" 2>/dev/null; then cat "$scratch/validator.log"; tail -50 "$scratch/ledger/validator.log"; exit 1; fi
-  if solana -u "$rpc" balance "$payer" 2>/dev/null | grep -Eq '^[1-9]'; then break; fi
+  if solana -u "$rpc" balance "$payer" 2>/dev/null | grep -Eq '^[1-9]'; then ready=true; break; fi
   sleep 1
 done
+if [[ "$ready" != true ]]; then tail -50 "$scratch/ledger/validator.log"; exit 1; fi
 cd nft
 anchor test --provider.cluster "$rpc" --provider.wallet "$scratch/payer.json" --skip-build --skip-local-validator --skip-deploy

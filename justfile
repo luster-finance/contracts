@@ -32,4 +32,4 @@ deploy-devnet-nft:
     solana -u devnet -k "${DEMO_PAYER:?Set DEMO_PAYER in .env}" program deploy nft/target/deploy/coin_draw.so --program-id "$DEMO_NFT_PROGRAM_KEY" --upgrade-authority "$DEMO_PAYER" --buffer "${DEMO_NFT_BUFFER:?Set DEMO_NFT_BUFFER in .env}" --use-rpc
 
 draw-devnet-nft request_id:
-    bun scripts/draw-nft.mjs "{{request_id}}"
+    bun scripts/draw-nft.mjs "$1"
