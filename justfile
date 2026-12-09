@@ -20,6 +20,7 @@ deploy-devnet:
 build-nft:
     cd nft && anchor build --ignore-keys --arch v3 --tools-version v1.57
     cmp nft/target/idl/coin_draw.json client/idl/coin_draw.json
+    cmp nft/target/idl/inventory_draw.json client/idl/inventory_draw.json
 
 check-nft: build-nft
     cd nft && cargo fmt --check
@@ -36,3 +37,14 @@ draw-devnet-nft request_id:
 
 setup-paid-devnet quote_signer treasury:
     bun scripts/paid-devnet.mjs setup "$1" "$2"
+
+deploy-devnet-inventory:
+    test "$(solana -u devnet genesis-hash)" = "$(bun -p "(await Bun.file('client/clusters.json').json()).devnet.genesisHash")"
+    test "$(solana-keygen pubkey "${INVENTORY_PROGRAM_KEY:?Set INVENTORY_PROGRAM_KEY}")" = "$(bun -p "(await Bun.file('client/idl/inventory_draw.json').json()).address")"
+    solana -u devnet -k "${DEMO_PAYER:?Set DEMO_PAYER}" program deploy nft/target/deploy/inventory_draw.so --program-id "$INVENTORY_PROGRAM_KEY" --upgrade-authority "$DEMO_PAYER" --buffer "${INVENTORY_BUFFER:?Set INVENTORY_BUFFER}" --with-compute-unit-price 20000 --max-sign-attempts 30 --output json
+
+seed-devnet-inventory:
+    bun scripts/inventory-devnet.mjs seed
+
+verify-devnet-inventory:
+    bun scripts/inventory-devnet.mjs verify

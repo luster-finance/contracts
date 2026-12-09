@@ -30,3 +30,5 @@ For Web integration, Devnet deployment and the demo randomness model, see [the N
 `draw_paid` sells coins from a separate 32-serial paid inventory in the same Anchor program. The Web server prices a draw from CoinGecko rates and signs a 168-byte quote with Ed25519. In one instruction the program checks the signature against the registered quote key, the buyer, mint, amount, treasury, expiry and request ID, pays the treasury in SOL or an SPL token (Token or Token-2022) and issues the NFT. A per-request receipt prevents double charges. `just check-nft` also runs `nft/tests/paid.mjs`, which rejects missing or foreign signatures, tampered, expired and underpaid quotes, wrong treasuries and mints and quote reuse.
 
 Program ID `8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2`, [IDL](client/idl/coin_draw.json), quote byte layout, accounts and Devnet addresses: [the paid draw guide](client/PAID-DRAW.md).
+
+The [V3 escrow draw](client/INVENTORY-DRAW.md) uses a separate Devnet program, a 100-coin Metaplex Core collection and ORAO randomness. The legacy V2 paid quote and draw remain available.

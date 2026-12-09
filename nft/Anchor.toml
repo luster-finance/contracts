@@ -7,9 +7,11 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
+inventory_draw = "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf"
 coin_draw = "8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2"
 
 [programs.devnet]
+inventory_draw = "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf"
 coin_draw = "8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2"
 
 [provider]
@@ -17,4 +19,4 @@ cluster = "localnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]
-test = "bun tests/draw.mjs && bun tests/paid.mjs"
+test = "bun tests/draw.mjs && bun tests/paid.mjs && bun tests/inventory.mjs"
