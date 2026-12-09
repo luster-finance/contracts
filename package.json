@@ -1,9 +1,9 @@
 {
-  "name": "@luster-finance/demo-vault",
+  "name": "@luster-finance/demo-coin-gacha",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@solana/spl-token": "0.4.14",
+    "buffer": "6.0.3",
     "@solana/web3.js": "1.98.4"
   }
 }
