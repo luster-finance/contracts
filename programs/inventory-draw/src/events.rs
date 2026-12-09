@@ -94,6 +94,7 @@ pub struct DrawFulfilled {
     pub asset: Pubkey,
     pub declared_value: u64,
     pub buyback_amount: u64,
+    pub available_before: [u128; 4],
 }
 
 #[event]

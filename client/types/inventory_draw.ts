@@ -88,12 +88,20 @@ export type InventoryDraw = {
               "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
             }
           ]
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
         }
       ],
       "args": [
         {
           "name": "position",
           "type": "u8"
+        },
+        {
+          "name": "expiresSlot",
+          "type": "u64"
         }
       ]
     },
@@ -1624,6 +1632,15 @@ export type InventoryDraw = {
           {
             "name": "buybackAmount",
             "type": "u64"
+          },
+          {
+            "name": "availableBefore",
+            "type": {
+              "array": [
+                "u128",
+                4
+              ]
+            }
           }
         ]
       }

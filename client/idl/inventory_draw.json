@@ -82,12 +82,20 @@
               "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
             }
           ]
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
         }
       ],
       "args": [
         {
           "name": "position",
           "type": "u8"
+        },
+        {
+          "name": "expires_slot",
+          "type": "u64"
         }
       ]
     },
@@ -1618,6 +1626,15 @@
           {
             "name": "buyback_amount",
             "type": "u64"
+          },
+          {
+            "name": "available_before",
+            "type": {
+              "array": [
+                "u128",
+                4
+              ]
+            }
           }
         ]
       }

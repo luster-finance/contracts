@@ -108,6 +108,25 @@ export function machineOracle(receipt: PublicKey, version: bigint) {
   const seed = digest('luster-machine/v1/request', receipt.toBytes(), le64(version));
   return { seed, randomness: pda(oraoProgram, bytes('orao-vrf-randomness-request'), seed) };
 }
+
+export function encodeBuybackOffer(
+  receipt: PublicKey,
+  ticket: Pick<IdlAccounts<InventoryDraw>['ticket'], 'pool' | 'buyer' | 'asset' | 'buybackAmount'>,
+  currencyMint: PublicKey,
+  expiresSlot: bigint,
+) {
+  return digest(
+    'luster-machine/v1/buyback',
+    inventoryProgram.toBytes(),
+    ticket.pool.toBytes(),
+    receipt.toBytes(),
+    ticket.buyer.toBytes(),
+    ticket.asset.toBytes(),
+    currencyMint.toBytes(),
+    le64(BigInt(ticket.buybackAmount.toString())),
+    le64(expiresSlot),
+  );
+}
 export function encodeMachineQuote(
   pool: PublicKey,
   state: Pick<IdlAccounts<InventoryDraw>['machine'], 'version' | 'currencyMint' | 'decimals' | 'price'>,

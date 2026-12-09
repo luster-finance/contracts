@@ -169,6 +169,9 @@ pub struct Buyback<'info> {
     pub core: CoreAsset<'info>,
     pub system_program: Program<'info, System>,
     pub payout: CurrencyTransfer<'info>,
+    /// CHECK: Ed25519 verification of the fixed-price buyback offer.
+    #[account(address=solana_sdk_ids::sysvar::instructions::ID)]
+    pub instructions: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]

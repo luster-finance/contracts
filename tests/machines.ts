@@ -28,6 +28,7 @@ import {
 } from '@solana/web3.js';
 import { coreProgram, nativeMint } from '../client/coin-nft.mjs';
 import {
+  encodeBuybackOffer,
   encodeMachineQuote,
   inventoryProgram,
   machineAddress,
@@ -80,6 +81,7 @@ export async function testMachines(
     const units = tx.meta.computeUnitsConsumed;
     assert.ok(units && units < 200_000);
     cu.set(event, [...(cu.get(event) ?? []), units]);
+    return events[0].data;
   }
   const reject = async (message: RegExp, signers: Keypair[], ...ix: TransactionInstruction[]) =>
     assert.rejects(send(signers, ...ix), message);
@@ -296,12 +298,12 @@ export async function testMachines(
   const concurrent = await order(nativeMint, 15_000n);
   const paid = await order(currencyMint, 4_000_000n);
   await reject(/MissingQuoteSignature/, [buyer], paid.ix);
+  await reject(/InvalidState/, [buyer], paid.signed, paid.ix, await paid.refund());
   await recorded('drawRequested', [buyer], paid.signed, paid.ix);
   await reject(/DrawInProgress/, [buyer], concurrent.signed, concurrent.ix);
   assert.equal(await amount(paid.escrowToken!), 4_000_000n);
   await reject(/DrawInProgress/, [admin], await setPrice(1));
   await reject(/DrawInProgress/, [admin], await remove(asset, prize, owner));
-  await reject(/InvalidState/, [admin], await paid.refund());
   const fulfill = (coreAsset: PublicKey) =>
     program.methods
       .fulfillTicket()
@@ -331,11 +333,21 @@ export async function testMachines(
   await waitUntilDeadline(paid.receipt);
   await reject(/InvalidState/, [admin], await paid.refund());
   await reject(/InvalidPrize/, [admin], await fulfill(other));
-  await recorded('drawFulfilled', [admin], await fulfill(asset));
+  const result = await recorded('drawFulfilled', [admin], await fulfill(asset));
   const ticket = await program.account.ticket.fetch(paid.receipt);
+  assert.deepEqual(result.availableBefore, ticket.availableBefore);
+  assert.equal(ticket.availableBefore[tier].toString(), (1n << 127n).toString());
   const output = await readOracleOutput(c, ticket);
   assert.ok(output);
   assert.deepEqual(replayMachineDraw(output, ticket), { tier, position: pos });
+  const threePositions = new BN(((1n << 127n) | (1n << 32n) | 1n).toString());
+  assert.deepEqual(
+    replayMachineDraw(Buffer.alloc(64, 1), {
+      availableBefore: Array(4).fill(threePositions),
+      weights: [80, 15, 4, 1],
+    }),
+    { tier: 1, position: 32 },
+  );
   assert.equal(await readOwner(asset), wallet.toString());
   assert.equal((await program.account.machine.fetch(pool)).remaining[tier], 0);
   await reject(/InvalidState/, [admin], await paid.refund());
@@ -346,9 +358,14 @@ export async function testMachines(
   await recorded('poolUpdated', [admin], await configure(false));
   const soldout = await order(nativeMint, 15_000n);
   await reject(/Empty/, [buyer], soldout.signed, soldout.ix);
-  const buyback = () =>
+  const expiresSlot = ticket.buybackUntil;
+  const signedOffer = Ed25519Program.createInstructionWithPrivateKey({
+    privateKey: admin.secretKey,
+    message: encodeBuybackOffer(paid.receipt, ticket, currencyMint, BigInt(expiresSlot.toString())),
+  });
+  const buyback = (expires = expiresSlot) =>
     program.methods
-      .buyback(0)
+      .buyback(0, expires)
       .accountsStrict({
         buyer: wallet,
         pool,
@@ -357,13 +374,17 @@ export async function testMachines(
         core: core(asset),
         systemProgram,
         payout,
+        instructions: SYSVAR_INSTRUCTIONS_PUBKEY,
       })
       .instruction();
-  await reject(/insufficient funds|custom program error: 0x1/i, [buyer], await buyback());
+  await reject(/MissingQuoteSignature/, [buyer], await buyback());
+  await reject(/QuoteMismatch/, [buyer], signedOffer, await buyback(expiresSlot.subn(1)));
+  await reject(/NoBuyback/, [buyer], signedOffer, await buyback(new BN(0)));
+  await reject(/insufficient funds|custom program error: 0x1/i, [buyer], signedOffer, await buyback());
   assert.equal(await readOwner(asset), wallet.toString());
   await mintTo(c, admin, currencyMint, vault, admin, 10_000_000);
   const beforeBuyback = await amount(buyerCurrency);
-  await recorded('buybackExecuted', [buyer], await buyback());
+  await recorded('buybackExecuted', [buyer], signedOffer, await buyback());
   assert.equal(await readOwner(asset), pool.toString());
   assert.equal((await amount(buyerCurrency)) - beforeBuyback, 8_500_000n);
   const withdraw = (destination: PublicKey) =>

@@ -181,7 +181,8 @@ pub fn fulfill(ctx: Context<FulfillTicket>) -> Result<()> {
         prize: prize.key(),
         asset: t.asset,
         declared_value: t.declared_value,
-        buyback_amount: t.buyback_amount
+        buyback_amount: t.buyback_amount,
+        available_before: t.available_before
     });
     Ok(())
 }
@@ -306,7 +307,7 @@ pub fn claim(ctx: Context<ClaimPayment>) -> Result<()> {
     Ok(())
 }
 
-pub fn buyback(ctx: Context<Buyback>, position: u8) -> Result<()> {
+pub fn buyback(ctx: Context<Buyback>, position: u8, expires_slot: u64) -> Result<()> {
     let a = ctx.accounts;
     let p = &mut a.pool;
     let t = &mut a.receipt;
@@ -315,10 +316,23 @@ pub fn buyback(ctx: Context<Buyback>, position: u8) -> Result<()> {
         !p.paused
             && t.state == TicketState::Won
             && t.buyback_amount > 0
-            && Clock::get()?.slot <= t.buyback_until,
+            && Clock::get()?.slot <= expires_slot
+            && expires_slot <= t.buyback_until,
         MachineError::NoBuyback
     );
     require_keys_eq!(t.asset, a.core.asset.key(), MachineError::InvalidPrize);
+    let offer = hashv(&[
+        b"luster-machine/v1/buyback",
+        crate::ID.as_ref(),
+        t.pool.as_ref(),
+        t.key().as_ref(),
+        t.buyer.as_ref(),
+        t.asset.as_ref(),
+        p.currency_mint.as_ref(),
+        &t.buyback_amount.to_le_bytes(),
+        &expires_slot.to_le_bytes(),
+    ]);
+    coin_draw::verify_quote_signature(&a.instructions, &p.quote_signer, offer.as_ref())?;
     a.core.admit(p.key(), t.buyer)?;
     p.insert(t.tier, position, t.declared_value)?;
     a.core.transfer(

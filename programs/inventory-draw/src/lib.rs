@@ -77,8 +77,8 @@ pub mod inventory_draw {
     pub fn claim_payment(ctx: Context<ClaimPayment>) -> Result<()> {
         tickets::claim(ctx)
     }
-    pub fn buyback(ctx: Context<Buyback>, position: u8) -> Result<()> {
-        tickets::buyback(ctx, position)
+    pub fn buyback(ctx: Context<Buyback>, position: u8, expires_slot: u64) -> Result<()> {
+        tickets::buyback(ctx, position, expires_slot)
     }
     pub fn withdraw_treasury(ctx: Context<WithdrawTreasury>, amount: u64) -> Result<()> {
         tickets::withdraw(ctx, amount)

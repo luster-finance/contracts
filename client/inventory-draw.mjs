@@ -79,6 +79,9 @@ export function machineOracle(receipt, version) {
     const seed = digest('luster-machine/v1/request', receipt.toBytes(), le64(version));
     return { seed, randomness: pda(oraoProgram, bytes('orao-vrf-randomness-request'), seed) };
 }
+export function encodeBuybackOffer(receipt, ticket, currencyMint, expiresSlot) {
+    return digest('luster-machine/v1/buyback', inventoryProgram.toBytes(), ticket.pool.toBytes(), receipt.toBytes(), ticket.buyer.toBytes(), ticket.asset.toBytes(), currencyMint.toBytes(), le64(BigInt(ticket.buybackAmount.toString())), le64(expiresSlot));
+}
 export function encodeMachineQuote(pool, state, fields) {
     const treasury = machineTicket(pool, fields.buyer, fields.requestId);
     const commitment = digest('luster-machine/v1/quote', pool.toBytes(), fields.requestId, le64(BigInt(state.version.toString())), state.currencyMint.toBytes(), [state.decimals], le64(BigInt(state.price.toString())));

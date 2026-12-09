@@ -247,7 +247,7 @@ pub fn validate_quote<'a>(
 
 /// Requires the previous top-level instruction to be a single Ed25519 verification of `quote`
 /// by `signer`, with the key, signature and message stored inside that instruction.
-fn verify_quote_signature(sysvar: &AccountInfo, signer: &Pubkey, quote: &[u8]) -> Result<()> {
+pub fn verify_quote_signature(sysvar: &AccountInfo, signer: &Pubkey, quote: &[u8]) -> Result<()> {
     let current = load_current_index_checked(sysvar)? as usize;
     require!(current > 0, DrawError::MissingQuoteSignature);
     let ix = load_instruction_at_checked(current - 1, sysvar)?;
