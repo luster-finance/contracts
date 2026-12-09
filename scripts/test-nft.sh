@@ -28,7 +28,8 @@ pid=$!
 ready=false
 for ((i=0; i<60; i++)); do
   if ! kill -0 "$pid" 2>/dev/null; then cat "$scratch/validator.log"; tail -50 "$scratch/ledger/validator.log"; exit 1; fi
-  if solana -u "$rpc" balance "$payer" 2>/dev/null | grep -Eq '^[1-9]'; then ready=true; break; fi
+  if [[ $(solana -u "$rpc" slot --commitment confirmed 2>/dev/null) -ge 2 ]] &&
+     solana -u "$rpc" balance "$payer" 2>/dev/null | grep -Eq '^[1-9]'; then ready=true; break; fi
   sleep 1
 done
 if [[ "$ready" != true ]]; then tail -50 "$scratch/ledger/validator.log"; exit 1; fi
