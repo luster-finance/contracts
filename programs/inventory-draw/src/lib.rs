@@ -1,0 +1,344 @@
+use anchor_lang::prelude::*;
+use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
+use coin_draw::PaidConfig;
+use mpl_core::instructions::{
+    CreateCollectionV2CpiBuilder, CreateV2CpiBuilder, TransferV1CpiBuilder,
+};
+use orao_solana_vrf::{self as vrf, state::RandomnessV2};
+use solana_sha256_hasher::hashv;
+
+declare_id!("23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf");
+
+pub const SIZE: u8 = 100;
+const METADATA: &str = "https://testnet.luster.finance/inventory/v3";
+const FULL: u128 = (1u128 << SIZE) - 1;
+
+#[program]
+pub mod inventory_draw {
+    use super::*;
+
+    pub fn initialize(ctx: Context<Initialize>) -> Result<()> {
+        let a = ctx.accounts;
+        CreateCollectionV2CpiBuilder::new(&a.core_program)
+            .collection(&a.collection)
+            .payer(&a.admin)
+            .update_authority(Some(&a.pool.to_account_info()))
+            .system_program(&a.system_program)
+            .name("Luster Demo Edition V3".into())
+            .uri(format!("{METADATA}/collection.json"))
+            .invoke_signed(&[&[b"collection", &[ctx.bumps.collection]]])?;
+        a.pool.admin = a.admin.key();
+        Ok(())
+    }
+
+    /// Sequential creation makes the sealed inventory hash independently reproducible.
+    pub fn seed(
+        ctx: Context<Seed>,
+        serial: u8,
+        name: String,
+        metadata_hash: [u8; 32],
+    ) -> Result<()> {
+        let a = ctx.accounts;
+        require!(
+            serial == a.pool.seeded + 1 && serial <= SIZE,
+            InventoryError::InvalidSerial
+        );
+        require!(
+            !name.is_empty() && name.len() <= 64,
+            InventoryError::InvalidMetadata
+        );
+        let uri = format!("{METADATA}/{serial:02}.json");
+        CreateV2CpiBuilder::new(&a.core_program)
+            .asset(&a.asset)
+            .collection(Some(&a.collection))
+            .authority(Some(&a.pool.to_account_info()))
+            .payer(&a.admin)
+            .owner(Some(&a.pool.to_account_info()))
+            .system_program(&a.system_program)
+            .name(name)
+            .uri(uri)
+            .invoke_signed(&[
+                &[b"coin", &[serial], &[ctx.bumps.asset]],
+                &[b"pool", &[ctx.bumps.pool]],
+            ])?;
+        a.pool.root = hashv(&[
+            b"luster-v3/inventory",
+            &a.pool.root,
+            &[serial],
+            a.asset.key.as_ref(),
+            &metadata_hash,
+        ])
+        .to_bytes();
+        a.pool.seeded = serial;
+        if serial == SIZE {
+            a.pool.available = FULL;
+        }
+        Ok(())
+    }
+
+    /// Payment, queue reservation and creation of a fresh ORAO request are atomic.
+    pub fn request(
+        ctx: Context<Request>,
+        request_id: [u8; 16],
+        quote: Option<Vec<u8>>,
+    ) -> Result<()> {
+        let a = ctx.accounts;
+        require!(a.pool.seeded == SIZE, InventoryError::PoolNotSealed);
+        require!(a.pool.queue.len() < SIZE as usize, InventoryError::SoldOut);
+        if let Some(bytes) = quote {
+            let config = a
+                .config
+                .as_ref()
+                .ok_or(InventoryError::MissingPaidAccount)?;
+            let treasury = a
+                .payment_treasury
+                .as_ref()
+                .ok_or(InventoryError::MissingPaidAccount)?;
+            require_keys_eq!(config.treasury, treasury.key());
+            let price = coin_draw::validate_quote(
+                &bytes,
+                crate::ID,
+                a.buyer.key(),
+                request_id,
+                config,
+                &a.instructions,
+            )?;
+            coin_draw::pay(
+                &a.buyer,
+                treasury,
+                &a.system_program,
+                a.payment_mint.as_deref(),
+                a.buyer_token.as_deref(),
+                a.treasury_token.as_deref_mut(),
+                a.token_program.as_ref(),
+                &price,
+            )?;
+            a.receipt.payment_mint = price.mint;
+            a.receipt.amount = price.amount;
+        }
+        let seed =
+            hashv(&[b"luster-v3/request", &a.pool.root, a.receipt.key().as_ref()]).to_bytes();
+        vrf::cpi::request_v2(
+            CpiContext::new(
+                a.vrf_program.key(),
+                vrf::cpi::accounts::RequestV2 {
+                    payer: a.buyer.to_account_info(),
+                    network_state: a.network.to_account_info(),
+                    treasury: a.oracle_treasury.to_account_info(),
+                    request: a.randomness.to_account_info(),
+                    system_program: a.system_program.to_account_info(),
+                },
+            ),
+            seed,
+        )?;
+        a.receipt.buyer = a.buyer.key();
+        a.receipt.request_id = request_id;
+        a.receipt.sequence = a.pool.queue.len() as u8;
+        a.receipt.seed = seed;
+        a.receipt.root = a.pool.root;
+        a.receipt.randomness = a.randomness.key();
+        a.pool.queue.push(a.receipt.key());
+        Ok(())
+    }
+
+    /// Any payer can settle the head, even if the buyer is offline.
+    pub fn settle(ctx: Context<Settle>) -> Result<()> {
+        let a = ctx.accounts;
+        require!(
+            a.receipt.serial == 0 && a.pool.settled == a.receipt.sequence,
+            InventoryError::WaitForHead
+        );
+        let proof = a
+            .randomness
+            .fulfilled()
+            .ok_or(InventoryError::OraclePending)?;
+        require!(
+            proof.seed == a.receipt.seed && proof.client == a.receipt.buyer,
+            InventoryError::WrongProof
+        );
+        let serial = select(&proof.randomness, a.pool.available)?;
+        let expected = Pubkey::find_program_address(&[b"coin", &[serial]], &crate::ID).0;
+        require_keys_eq!(expected, a.asset.key(), InventoryError::WrongAsset);
+        TransferV1CpiBuilder::new(&a.core_program)
+            .asset(&a.asset)
+            .collection(Some(&a.collection))
+            .payer(&a.payer)
+            .authority(Some(&a.pool.to_account_info()))
+            .new_owner(&a.buyer)
+            .system_program(Some(&a.system_program))
+            .invoke_signed(&[&[b"pool", &[ctx.bumps.pool]]])?;
+        a.receipt.before = a.pool.available;
+        a.receipt.serial = serial;
+        a.pool.available &= !(1u128 << (serial - 1));
+        a.pool.settled += 1;
+        Ok(())
+    }
+}
+
+// Reject the short prefix of the u32 domain, then map uniformly onto ascending live serials.
+fn select(output: &[u8; 64], mask: u128) -> Result<u8> {
+    let n = mask.count_ones();
+    require!(n > 0, InventoryError::SoldOut);
+    let threshold = n.wrapping_neg() % n;
+    for round in 0u32.. {
+        let hash = hashv(&[b"luster-v3/select", output, &round.to_le_bytes()]).to_bytes();
+        for &bytes in hash.as_chunks::<4>().0 {
+            let value = u32::from_le_bytes(bytes);
+            if value >= threshold {
+                return (1..=SIZE)
+                    .filter(|i| mask & (1u128 << (i - 1)) != 0)
+                    .nth((value % n) as usize)
+                    .ok_or_else(|| error!(InventoryError::SoldOut));
+            }
+        }
+    }
+    unreachable!()
+}
+
+#[account]
+#[derive(InitSpace)]
+pub struct Pool {
+    pub admin: Pubkey,
+    pub seeded: u8,
+    pub settled: u8,
+    pub root: [u8; 32],
+    pub available: u128,
+    #[max_len(100)]
+    pub queue: Vec<Pubkey>,
+}
+
+#[account]
+#[derive(InitSpace)]
+pub struct Receipt {
+    pub buyer: Pubkey,
+    pub request_id: [u8; 16],
+    pub sequence: u8,
+    pub seed: [u8; 32],
+    pub root: [u8; 32],
+    pub randomness: Pubkey,
+    pub before: u128,
+    pub serial: u8,
+    pub payment_mint: Pubkey,
+    pub amount: u64,
+}
+
+#[derive(Accounts)]
+pub struct Initialize<'info> {
+    #[account(mut)]
+    pub admin: Signer<'info>,
+    #[account(init, payer=admin, seeds=[b"pool"], bump, space=8+Pool::INIT_SPACE)]
+    pub pool: Box<Account<'info, Pool>>,
+    /// CHECK: Created by Core, signed by the collection PDA.
+    #[account(mut, seeds=[b"collection"], bump)]
+    pub collection: UncheckedAccount<'info>,
+    #[account(constraint = program.programdata_address()? == Some(program_data.key()))]
+    pub program: Program<'info, program::InventoryDraw>,
+    #[account(constraint = program_data.upgrade_authority_address == Some(admin.key()))]
+    pub program_data: Account<'info, ProgramData>,
+    /// CHECK: Pinned Core executable.
+    #[account(address=mpl_core::ID, executable)]
+    pub core_program: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(serial:u8)]
+pub struct Seed<'info> {
+    #[account(mut)]
+    pub admin: Signer<'info>,
+    #[account(mut, seeds=[b"pool"], bump, has_one=admin)]
+    pub pool: Box<Account<'info, Pool>>,
+    /// CHECK: Unique pre-mint PDA.
+    #[account(mut, seeds=[b"coin", &[serial][..]], bump)]
+    pub asset: UncheckedAccount<'info>,
+    /// CHECK: Core checks the collection authority.
+    #[account(mut, seeds=[b"collection"], bump)]
+    pub collection: UncheckedAccount<'info>,
+    /// CHECK: Pinned Core executable.
+    #[account(address=mpl_core::ID, executable)]
+    pub core_program: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(request_id:[u8;16])]
+pub struct Request<'info> {
+    #[account(mut)]
+    pub buyer: Signer<'info>,
+    #[account(mut, seeds=[b"pool"], bump)]
+    pub pool: Box<Account<'info, Pool>>,
+    #[account(init,payer=buyer,seeds=[b"request",buyer.key().as_ref(),&request_id],bump,space=8+Receipt::INIT_SPACE)]
+    pub receipt: Box<Account<'info, Receipt>>,
+    /// CHECK: ORAO request_v2 validates and initializes the canonical fresh PDA in this transaction.
+    #[account(mut)]
+    pub randomness: UncheckedAccount<'info>,
+    /// CHECK: ORAO validates its config PDA.
+    #[account(mut)]
+    pub network: UncheckedAccount<'info>,
+    /// CHECK: ORAO validates its configured treasury.
+    #[account(mut)]
+    pub oracle_treasury: UncheckedAccount<'info>,
+    /// CHECK: Pinned ORAO executable.
+    #[account(address=vrf::ID, executable)]
+    pub vrf_program: UncheckedAccount<'info>,
+    /// CHECK: Native Ed25519 verification for paid quotes.
+    #[account(address=solana_sdk_ids::sysvar::instructions::ID)]
+    pub instructions: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+    #[account(seeds=[b"paid-config"], bump, seeds::program=coin_draw::ID)]
+    pub config: Option<Box<Account<'info, PaidConfig>>>,
+    /// CHECK: Validated against paid config in request.
+    #[account(mut)]
+    pub payment_treasury: Option<UncheckedAccount<'info>>,
+    pub payment_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
+    #[account(mut)]
+    pub buyer_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    #[account(mut)]
+    pub treasury_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub token_program: Option<Interface<'info, TokenInterface>>,
+}
+
+#[derive(Accounts)]
+pub struct Settle<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(mut, seeds=[b"pool"], bump)]
+    pub pool: Box<Account<'info, Pool>>,
+    #[account(mut, has_one=buyer, has_one=randomness)]
+    pub receipt: Box<Account<'info, Receipt>>,
+    /// CHECK: Fixed winner recorded before the oracle request.
+    pub buyer: UncheckedAccount<'info>,
+    pub randomness: Box<Account<'info, RandomnessV2>>,
+    /// CHECK: Derived from the selected serial in settle.
+    #[account(mut)]
+    pub asset: UncheckedAccount<'info>,
+    /// CHECK: Canonical V3 collection, validated by Core.
+    #[account(seeds=[b"collection"], bump)]
+    pub collection: UncheckedAccount<'info>,
+    /// CHECK: Pinned Core executable.
+    #[account(address=mpl_core::ID, executable)]
+    pub core_program: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[error_code(offset = 7000)]
+pub enum InventoryError {
+    #[msg("Expected next unminted serial")]
+    InvalidSerial,
+    #[msg("Invalid coin name")]
+    InvalidMetadata,
+    #[msg("Inventory seeding is incomplete")]
+    PoolNotSealed,
+    #[msg("All inventory is reserved")]
+    SoldOut,
+    #[msg("Paid request is missing accounts")]
+    MissingPaidAccount,
+    #[msg("Only the oldest unsettled request may transfer")]
+    WaitForHead,
+    #[msg("ORAO has not fulfilled the request")]
+    OraclePending,
+    #[msg("Oracle data does not match the request")]
+    WrongProof,
+    #[msg("Incorrect selected asset")]
+    WrongAsset,
+}

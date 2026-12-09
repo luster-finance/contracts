@@ -68,4 +68,4 @@ Anchor codes from the IDL: 6002 `MalformedQuote`, 6003 `MissingQuoteSignature`, 
 
 ## Operator
 
-`initialize_paid(quote_signer, treasury)` can be called once, only by the program upgrade authority, which becomes the config admin. `update_paid_config(quote_signer, treasury)` rotates either key and needs the admin signature. `just setup-paid-devnet <quote signer> <treasury>` funds the treasury to 0.05 SOL, creates its Devnet USDC ATA and creates or updates the config. `bun scripts/paid-devnet.mjs verify <hex request id> <quote key file>` runs a 0.001 SOL paid draw when the local key is the configured signer.
+`initialize_paid(quote_signer, treasury)` can be called once, only by the program upgrade authority, which becomes the config admin. `update_paid_config(quote_signer, treasury)` rotates either key and needs the admin signature. `just setup-paid-devnet <quote signer> <treasury>` funds the treasury to 0.05 SOL, creates its Devnet USDC ATA and creates or updates the config. `bun scripts/paid-devnet.ts verify <hex request id> <quote key file>` runs a 0.001 SOL paid draw when the local key is the configured signer.

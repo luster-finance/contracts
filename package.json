@@ -10,5 +10,27 @@
     "@solana/spl-token": "0.4.14",
     "@solana/web3.js": "1.98.4",
     "buffer": "6.0.3"
+  },
+  "packageManager": "bun@1.4.4",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "generate:clients": "bun scripts/emit-clients.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --deny-warnings client/*.mts scripts/*.ts tests/*.ts",
+    "format:check": "oxfmt --check client/*.mts scripts/*.ts tests/*.ts && cargo fmt --all --check && cargo fmt --manifest-path legacy/gacha-v1/Cargo.toml --check",
+    "check": "bun run format:check && bun run lint && bun run typecheck && bun scripts/emit-clients.ts --check",
+    "format": "oxfmt --write client/*.mts scripts/*.ts tests/*.ts && cargo fmt --all && cargo fmt --manifest-path legacy/gacha-v1/Cargo.toml && bun run generate:clients",
+    "hooks:install": "lefthook install"
+  },
+  "devDependencies": {
+    "@types/bn.js": "^5.2.0",
+    "@types/bun": "1.4.4",
+    "@types/node": "^24",
+    "lefthook": "2.2.2",
+    "oxfmt": "0.78.0",
+    "oxlint": "1.93.0",
+    "typescript": "~5.9.3"
   }
 }

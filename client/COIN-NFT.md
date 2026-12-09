@@ -2,6 +2,8 @@
 
 The LUS-34 program ID is `8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2`. The inventory PDA is `2uE861gibwcccLExb7mqLtuiBfkqQu36bRrvTdj9ep8g`. [The generated IDL](idl/coin_draw.json) and [Web client](coin-nft.mjs) describe the same program. V1 serials and V2 serials refer to separate editions. Enable V2 only after verifying the Devnet executable and inventory. Switching the UI back to V1 leaves both histories available.
 
+For the local split issuer, see [V2 issuance and authority](../docs/TECHNOLOGY.md#v2-issuance-and-authority).
+
 ## Verified Devnet draw
 
 [Luster Demo Coin V2 #06](https://explorer.solana.com/address/7VUs66CaeVZn1NDrSjRqgZzVNhSD1mX62zRKxEJzygo9?cluster=devnet) was issued to `CWqHuxG7FNE7DjkTSXjn2LehstxXxiNu3megFB1znzBF` at finalized slot 531130858. The [draw transaction](https://explorer.solana.com/tx/5VYPXcewPVPML5BH6ZKBybeYjcKr7Hb913sNbp5FC6krmckjqTtJwTbwu68wMTkhg3MqSpUt4uX5U9pERvatQMxM?cluster=devnet) invoked Metaplex Core. The [deployment and draw receipt](nft-devnet.json) records the program, inventory, request ID, asset and owner at verification. Replaying that request returned the same asset with 31 of 32 serials remaining.
@@ -40,4 +42,4 @@ The program chooses from the remaining serials using a hash of the public slot, 
 1. Configure `DEMO_PAYER`, `DEMO_NFT_PROGRAM_KEY` and `DEMO_NFT_BUFFER` in the ignored local `.env`. Use the dedicated Devnet signing files outside the repository. The program key must match the IDL. Use a separate buffer for the new program.
 2. Run `just build-nft` and `just deploy-devnet-nft`. The deploy recipe checks the Devnet genesis hash and program key before signing.
 3. Generate and save a 32-digit hex request ID, e.g. with `openssl rand -hex 16`. Run `just draw-devnet-nft <saved-id>`. A fresh deployment initializes the fixed inventory on the first call. The CLI waits for finalization, verifies the Core account and prints the signatures and asset. Repeating the same ID returns the existing receipt.
-4. After editing the program interface, regenerate the Web IDL from `nft/target/idl/coin_draw.json` using `anchor build` in the workspace. CI compares the committed copy byte for byte.
+4. After editing the program interface, regenerate the Web IDL from `target/idl/coin_draw.json` using `anchor build` in the workspace. CI compares the committed copy byte for byte.
