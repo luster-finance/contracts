@@ -24,3 +24,11 @@ jobs:
           echo "$RUNNER_TEMP/solana-release/bin" >> "$GITHUB_PATH"
       - name: Check program and draw all test inventory
         run: just check
+      - name: Install Anchor 1.2.2
+        run: |
+          curl -fsSL --retry 3 https://github.com/otter-sec/anchor/releases/download/v1.2.2/anchor-1.2.2-x86_64-unknown-linux-gnu -o "$RUNNER_TEMP/anchor"
+          echo "e2c35a973bcfe476f3a89b120e99820f917229faf33d3e71f6625bd94199e741  $RUNNER_TEMP/anchor" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/anchor"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Check Anchor IDL and issue all 32 Metaplex Core NFTs
+        run: just check-nft
