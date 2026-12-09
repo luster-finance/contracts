@@ -2,165 +2,152 @@
 
 use pinocchio::{
     account_info::AccountInfo,
+    cpi::set_return_data,
     instruction::{Seed, Signer},
     program_error::ProgramError,
     pubkey::{find_program_address, Pubkey},
-    sysvars::{rent::Rent, Sysvar},
+    sysvars::{rent::Rent, slot_hashes::SlotHashes, Sysvar},
     ProgramResult,
 };
-use pinocchio_system::instructions as system;
-use pinocchio_token::{
-    instructions::{AuthorityType, Burn, MintTo, SetAuthority, Transfer},
-    state::{Mint, TokenAccount},
-};
+use pinocchio_system::instructions::{Allocate, Assign, Transfer};
 
 pinocchio::program_entrypoint!(process_instruction);
 pinocchio::no_allocator!();
 pinocchio::nostd_panic_handler!();
 
-const ATA_PROGRAM: Pubkey =
-    pinocchio_pubkey::pubkey!("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
-const SHARES: u64 = 1_000_000;
-const STATE_LEN: usize = 33;
-const LOCKED: u8 = 1;
-const REDEEMED: u8 = 2;
-
-fn check_token(account: &AccountInfo, owner: &Pubkey, mint: &Pubkey) -> ProgramResult {
-    let token = TokenAccount::from_account_info(account)?;
-    if token.owner() != owner || token.mint() != mint {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    Ok(())
-}
+const SEED: &[u8] = b"coin-gacha-v1";
+const STOCK: u8 = 32;
+const RECORD_SIZE: usize = 1 + 32;
+const INVENTORY_LEN: usize = 2 + STOCK as usize * RECORD_SIZE;
+const SOLD_OUT: ProgramError = ProgramError::Custom(1);
+const STALE_DRAW: ProgramError = ProgramError::Custom(2);
 
 fn process_instruction(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
-    let [wallet, nft, vault, escrow, shares, wallet_nft, wallet_shares, token, tail @ ..] =
-        accounts
-    else {
+    let [wallet, inventory, auxiliary] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
-    };
-    let lock = match (data, tail) {
-        ([0], [sys]) if sys.key() == &pinocchio_system::ID => true,
-        ([1], []) => false,
-        _ => return Err(ProgramError::InvalidInstructionData),
     };
     if !wallet.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
     }
-    if token.key() != &pinocchio_token::ID {
-        return Err(ProgramError::IncorrectProgramId);
-    }
-    let (address, bump) = find_program_address(&[b"vault", nft.key()], program);
-    let (custody, _) = find_program_address(&[&address, token.key(), nft.key()], &ATA_PROGRAM);
-    if vault.key() != &address || escrow.key() != &custody || wallet.key() == vault.key() {
+    let (address, bump) = find_program_address(&[SEED], program);
+    if inventory.key() != &address {
         return Err(ProgramError::InvalidSeeds);
     }
-    check_token(wallet_nft, wallet.key(), nft.key())?;
-    check_token(wallet_shares, wallet.key(), shares.key())?;
-    check_token(escrow, vault.key(), nft.key())?;
-
-    let bump_seed = [bump];
-    let seeds = [
-        Seed::from(b"vault"),
-        Seed::from(nft.key()),
-        Seed::from(&bump_seed),
-    ];
-    let signers = [Signer::from(&seeds)];
-    if lock {
-        if !vault.is_owned_by(&pinocchio_system::ID) || !vault.data_is_empty() {
-            return Err(ProgramError::AccountAlreadyInitialized);
+    match data {
+        [10] if auxiliary.key() == &pinocchio_system::ID => {
+            initialize(program, wallet, inventory, bump)
         }
+        [11, expected]
+            if inventory.is_owned_by(program) && inventory.data_len() == INVENTORY_LEN =>
         {
-            let mint = Mint::from_account_info(nft)?;
-            if !mint.is_initialized()
-                || mint.decimals() != 0
-                || mint.supply() != 1
-                || mint.has_mint_authority()
-                || mint.has_freeze_authority()
-            {
-                return Err(ProgramError::InvalidAccountData);
-            }
-            let ft = Mint::from_account_info(shares)?;
-            if !ft.is_initialized()
-                || ft.decimals() != 0
-                || ft.supply() != 0
-                || ft.mint_authority() != Some(vault.key())
-                || ft.has_freeze_authority()
-            {
-                return Err(ProgramError::InvalidAccountData);
-            }
+            let hashes = SlotHashes::from_account_info(auxiliary)?;
+            let entry = hashes
+                .get_entry(0)
+                .ok_or(ProgramError::InvalidAccountData)?;
+            let sample = u64::from_le_bytes(entry.hash[..8].try_into().unwrap());
+            let result = assign_coin(
+                &mut inventory.try_borrow_mut_data()?,
+                wallet.key(),
+                *expected,
+                sample,
+            )?;
+            set_return_data(&result);
+            Ok(())
         }
-        // Accept rent already donated to this predictable address.
-        let top_up = Rent::get()?
-            .minimum_balance(STATE_LEN)
-            .saturating_sub(vault.lamports());
-        if top_up > 0 {
-            system::Transfer {
-                from: wallet,
-                to: vault,
-                lamports: top_up,
-            }
-            .invoke()?;
-        }
-        system::Allocate {
-            account: vault,
-            space: STATE_LEN as u64,
-        }
-        .invoke_signed(&signers)?;
-        system::Assign {
-            account: vault,
-            owner: program,
-        }
-        .invoke_signed(&signers)?;
-        Transfer {
-            from: wallet_nft,
-            to: escrow,
-            authority: wallet,
-            amount: 1,
-        }
-        .invoke()?;
-        MintTo {
-            mint: shares,
-            account: wallet_shares,
-            mint_authority: vault,
-            amount: SHARES,
-        }
-        .invoke_signed(&signers)?;
-        SetAuthority {
-            account: shares,
-            authority: vault,
-            authority_type: AuthorityType::MintTokens,
-            new_authority: None,
-        }
-        .invoke_signed(&signers)?;
-        let mut state = vault.try_borrow_mut_data()?;
-        state[0] = LOCKED;
-        state[1..].copy_from_slice(shares.key());
-    } else {
-        if !vault.is_owned_by(program) || vault.data_len() != STATE_LEN {
-            return Err(ProgramError::InvalidAccountData);
-        }
-        {
-            let state = vault.try_borrow_data()?;
-            if state[0] != LOCKED || state[1..] != *shares.key() {
-                return Err(ProgramError::InvalidAccountData);
-            }
-        }
-        Burn {
-            account: wallet_shares,
-            mint: shares,
-            authority: wallet,
-            amount: SHARES,
-        }
-        .invoke()?;
-        Transfer {
-            from: escrow,
-            to: wallet_nft,
-            authority: vault,
-            amount: 1,
-        }
-        .invoke_signed(&signers)?;
-        vault.try_borrow_mut_data()?[0] = REDEEMED;
+        _ => Err(ProgramError::InvalidInstructionData),
     }
+}
+
+fn initialize(
+    program: &Pubkey,
+    payer: &AccountInfo,
+    inventory: &AccountInfo,
+    bump: u8,
+) -> ProgramResult {
+    if !inventory.is_owned_by(&pinocchio_system::ID) || !inventory.data_is_empty() {
+        return Err(ProgramError::AccountAlreadyInitialized);
+    }
+    let bump_bytes = [bump];
+    let seeds = [Seed::from(SEED), Seed::from(&bump_bytes)];
+    let signers = [Signer::from(&seeds)];
+    let rent = Rent::get()?.minimum_balance(INVENTORY_LEN);
+    let top_up = rent.saturating_sub(inventory.lamports());
+    if top_up > 0 {
+        Transfer {
+            from: payer,
+            to: inventory,
+            lamports: top_up,
+        }
+        .invoke()?;
+    }
+    Allocate {
+        account: inventory,
+        space: INVENTORY_LEN as u64,
+    }
+    .invoke_signed(&signers)?;
+    Assign {
+        account: inventory,
+        owner: program,
+    }
+    .invoke_signed(&signers)?;
+    inventory.try_borrow_mut_data()?[0] = 1;
     Ok(())
+}
+
+fn assign_coin(
+    state: &mut [u8],
+    recipient: &Pubkey,
+    expected: u8,
+    sample: u64,
+) -> Result<[u8; 2], ProgramError> {
+    let count = state[1];
+    if count >= STOCK {
+        return Err(SOLD_OUT);
+    }
+    if count != expected {
+        return Err(STALE_DRAW);
+    }
+    let pick = (sample % u64::from(STOCK - count)) as usize;
+    let (index, record) = state[2..]
+        .chunks_exact_mut(RECORD_SIZE)
+        .enumerate()
+        .filter(|(_, record)| record[0] == 0)
+        .nth(pick)
+        .ok_or(ProgramError::InvalidAccountData)?;
+    let draw = count + 1;
+    record[0] = draw;
+    record[1..].copy_from_slice(recipient);
+    state[1] = draw;
+    Ok([draw, index as u8 + 1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_draw_records_one_unique_whole_coin_and_stale_or_sold_out_draws_change_nothing() {
+        let mut state = [0; INVENTORY_LEN];
+        state[0] = 1;
+        let mut seen = [false; STOCK as usize];
+        for count in 0..STOCK {
+            let recipient = [count + 1; 32];
+            let [number, coin] = assign_coin(&mut state, &recipient, count, u64::MAX).unwrap();
+            assert_eq!(number, count + 1);
+            assert!(!seen[usize::from(coin - 1)]);
+            seen[usize::from(coin - 1)] = true;
+            let offset = 2 + usize::from(coin - 1) * RECORD_SIZE;
+            assert_eq!(&state[offset + 1..offset + RECORD_SIZE], &recipient);
+            let before_retry = state;
+            let error = if number == STOCK {
+                SOLD_OUT
+            } else {
+                STALE_DRAW
+            };
+            assert_eq!(assign_coin(&mut state, &recipient, count, 0), Err(error));
+            assert_eq!(state, before_retry);
+        }
+        assert!(seen.into_iter().all(|assigned| assigned));
+        assert_eq!(assign_coin(&mut state, &[99; 32], STOCK, 0), Err(SOLD_OUT));
+    }
 }
