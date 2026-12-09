@@ -29,7 +29,10 @@ check-nft: build-nft
 deploy-devnet-nft:
     test "$(solana -u devnet genesis-hash)" = "$(bun -p "(await Bun.file('client/clusters.json').json()).devnet.genesisHash")"
     test "$(solana-keygen pubkey "${DEMO_NFT_PROGRAM_KEY:?Set DEMO_NFT_PROGRAM_KEY in .env}")" = "$(bun -p "(await Bun.file('client/idl/coin_draw.json').json()).address")"
-    solana -u devnet -k "${DEMO_PAYER:?Set DEMO_PAYER in .env}" program deploy nft/target/deploy/coin_draw.so --program-id "$DEMO_NFT_PROGRAM_KEY" --upgrade-authority "$DEMO_PAYER" --buffer "${DEMO_NFT_BUFFER:?Set DEMO_NFT_BUFFER in .env}" --use-rpc
+    solana -u devnet -k "${DEMO_PAYER:?Set DEMO_PAYER in .env}" program deploy nft/target/deploy/coin_draw.so --program-id "$DEMO_NFT_PROGRAM_KEY" --upgrade-authority "$DEMO_PAYER" --buffer "${DEMO_NFT_BUFFER:?Set DEMO_NFT_BUFFER in .env}" --with-compute-unit-price 20000 --max-sign-attempts 30
 
 draw-devnet-nft request_id:
     bun scripts/draw-nft.mjs "$1"
+
+setup-paid-devnet quote_signer treasury:
+    bun scripts/paid-devnet.mjs setup "$1" "$2"

@@ -24,3 +24,9 @@ The separate [Anchor workspace](nft/Anchor.toml) issues 32 fictional **Demo V2**
 Install Anchor CLI 1.2.2 alongside the existing tools, then run `just check-nft`. This builds the Anchor program, compares the generated IDL to the Web copy and runs the draw tests on an isolated validator with a checksum-pinned Metaplex Core release. The test uses a temporary funded wallet. `DEMO_NFT_LOCAL_PORT` sets the start of its port range (default 19899).
 
 For Web integration, Devnet deployment and the demo randomness model, see [the NFT client guide](client/COIN-NFT.md).
+
+## Paid draw (LUS-35)
+
+`draw_paid` sells coins from a separate 32-serial paid inventory in the same Anchor program. The Web server prices a draw from CoinGecko rates and signs a 168-byte quote with Ed25519. In one instruction the program checks the signature against the registered quote key, the buyer, mint, amount, treasury, expiry and request ID, pays the treasury in SOL or an SPL token (Token or Token-2022) and issues the NFT. A per-request receipt prevents double charges. `just check-nft` also runs `nft/tests/paid.mjs`, which rejects missing or foreign signatures, tampered, expired and underpaid quotes, wrong treasuries and mints and quote reuse.
+
+Program ID `8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2`, [IDL](client/idl/coin_draw.json), quote byte layout, accounts and Devnet addresses: [the paid draw guide](client/PAID-DRAW.md).

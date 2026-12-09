@@ -17,4 +17,4 @@ cluster = "localnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]
-test = "bun tests/draw.mjs"
+test = "bun tests/draw.mjs && bun tests/paid.mjs"
