@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(pwd)
+cache="$root/.demo/nft"
+mkdir -p "$cache"
+core="$cache/core-release.so"
+if [[ ! -f "$core" ]]; then
+  curl -fsSL --retry 3 'https://github.com/metaplex-foundation/mpl-core/releases/download/release/core%400.15.3/mpl_core_program.so' -o "$core.tmp"
+  mv "$core.tmp" "$core"
+fi
+echo "5b4dacdae4af476d3c9d8aa6712883f559ba0e13705f9b244d96d1fd0dd56ce5  $core" | shasum -a 256 -c -
+scratch=$(mktemp -d)
+pid=
+cleanup() {
+  if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+port=${DEMO_NFT_LOCAL_PORT:-19899}
+rpc="http://127.0.0.1:$port"
+solana-keygen new --no-bip39-passphrase --silent -o "$scratch/payer.json" >/dev/null
+payer=$(solana-keygen pubkey "$scratch/payer.json")
+program=$(bun -p "(await Bun.file('client/idl/coin_draw.json').json()).address")
+solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" \
+  --mint "$payer" --bpf-program "$program" nft/target/deploy/coin_draw.so \
+  --bpf-program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d "$core" >"$scratch/validator.log" 2>&1 &
+pid=$!
+for ((i=0; i<60; i++)); do
+  if ! kill -0 "$pid" 2>/dev/null; then cat "$scratch/validator.log"; tail -50 "$scratch/ledger/validator.log"; exit 1; fi
+  if solana -u "$rpc" balance "$payer" 2>/dev/null | grep -Eq '^[1-9]'; then break; fi
+  sleep 1
+done
+cd nft
+anchor test --provider.cluster "$rpc" --provider.wallet "$scratch/payer.json" --skip-build --skip-local-validator --skip-deploy
