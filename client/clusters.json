@@ -1,0 +1,14 @@
+{
+  "testnet": {
+    "rpc": "https://api.testnet.solana.com",
+    "genesisHash": "4uhcVJyU9pJkvQyS88uRDiswHXSCkY3zQawwpjk2NsNY",
+    "programId": "Ev13SDWjUPnW6auwHV6GNmkm5EmyyE1Te47ovYyF65qg",
+    "deployment": null
+  },
+  "devnet": {
+    "rpc": "https://api.devnet.solana.com",
+    "genesisHash": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+    "programId": "Ev13SDWjUPnW6auwHV6GNmkm5EmyyE1Te47ovYyF65qg",
+    "deployment": null
+  }
+}
