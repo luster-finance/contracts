@@ -11,7 +11,8 @@ for (const name of ['gacha', 'coin-nft', 'inventory-draw']) {
   });
   const generated = `// Generated from ${name}.mts by bun run generate:clients.\n${outputText}`;
   if (check) {
-    if (generated !== await readFile(path, 'utf8')) throw new Error(`Regenerate ${path} with bun run generate:clients`);
+    if (generated !== (await readFile(path, 'utf8')))
+      throw new Error(`Regenerate ${path} with bun run generate:clients`);
   } else {
     await writeFile(path, generated);
   }

@@ -3,7 +3,13 @@ import type { SignedQuote } from './coin-nft.mjs';
 import { type IdlAccounts, Program } from '@anchor-lang/core';
 import { sha256 } from '@noble/hashes/sha256';
 import { Buffer } from 'buffer';
-import { type Connection, Ed25519Program, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY } from '@solana/web3.js';
+import {
+  type Connection,
+  Ed25519Program,
+  PublicKey,
+  SystemProgram,
+  SYSVAR_INSTRUCTIONS_PUBKEY,
+} from '@solana/web3.js';
 import {
   associatedTokenAddress,
   coreProgram,
@@ -17,8 +23,9 @@ import idl from './idl/inventory_draw.json' with { type: 'json' };
 export const inventoryProgram = new PublicKey(idl.address);
 export const oraoProgram = new PublicKey('VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y');
 type Bytes = string | Uint8Array | number[];
-const bytes = (value: Bytes) => typeof value === "string" ? Buffer.from(value) : Buffer.from(value);
-const pda = (program: PublicKey, ...seeds: Uint8Array[]) => PublicKey.findProgramAddressSync(seeds, program)[0];
+const bytes = (value: Bytes) => (typeof value === 'string' ? Buffer.from(value) : Buffer.from(value));
+const pda = (program: PublicKey, ...seeds: Uint8Array[]) =>
+  PublicKey.findProgramAddressSync(seeds, program)[0];
 export const poolAddress = pda(inventoryProgram, bytes('pool'));
 export const collectionAddress = pda(inventoryProgram, bytes('collection'));
 export const oracleNetwork = pda(oraoProgram, bytes('orao-vrf-network-configuration'));
@@ -94,7 +101,13 @@ export function initializeInventory(connection: Connection, admin: PublicKey) {
     .instruction();
 }
 
-export function seedInstruction(connection: Connection, admin: PublicKey, serial: number, name: string, metadataHash: Uint8Array) {
+export function seedInstruction(
+  connection: Connection,
+  admin: PublicKey,
+  serial: number,
+  name: string,
+  metadataHash: Uint8Array,
+) {
   return program(connection)
     .methods.seed(serial, name, Array.from(metadataHash))
     .accountsStrict({
@@ -109,7 +122,12 @@ export function seedInstruction(connection: Connection, admin: PublicKey, serial
 }
 
 /** Omit paid for a free draw. Paid is {quote, signature, quoteSigner, tokenProgram?}. */
-export async function requestInstructions(connection: Connection, buyer: PublicKey, requestId: Uint8Array, paid?: SignedQuote | null) {
+export async function requestInstructions(
+  connection: Connection,
+  buyer: PublicKey,
+  requestId: Uint8Array,
+  paid?: SignedQuote | null,
+) {
   const [pool, network] = await Promise.all([readPool(connection), connection.getAccountInfo(oracleNetwork)]);
   if (pool?.seeded !== inventorySize || !network?.owner.equals(oraoProgram))
     throw new Error('Inventory or ORAO unavailable');
@@ -160,7 +178,10 @@ export async function requestInstructions(connection: Connection, buyer: PublicK
 }
 
 /** Read and validate ORAO RandomnessV2. Null while validators are still collecting signatures. */
-export async function readOracleOutput(connection: Connection, receipt: IdlAccounts<InventoryDraw>['receipt']) {
+export async function readOracleOutput(
+  connection: Connection,
+  receipt: IdlAccounts<InventoryDraw>['receipt'],
+) {
   const info = await connection.getAccountInfo(receipt.randomness);
   if (
     !info?.owner.equals(oraoProgram) ||

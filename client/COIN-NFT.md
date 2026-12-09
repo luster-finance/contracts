@@ -2,6 +2,8 @@
 
 The LUS-34 program ID is `8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2`. The inventory PDA is `2uE861gibwcccLExb7mqLtuiBfkqQu36bRrvTdj9ep8g`. [The generated IDL](idl/coin_draw.json) and [Web client](coin-nft.mjs) describe the same program. V1 serials and V2 serials refer to separate editions. Enable V2 only after verifying the Devnet executable and inventory. Switching the UI back to V1 leaves both histories available.
 
+For the local split issuer, see [V2 issuance and authority](../docs/TECHNOLOGY.md#v2-issuance-and-authority).
+
 ## Verified Devnet draw
 
 [Luster Demo Coin V2 #06](https://explorer.solana.com/address/7VUs66CaeVZn1NDrSjRqgZzVNhSD1mX62zRKxEJzygo9?cluster=devnet) was issued to `CWqHuxG7FNE7DjkTSXjn2LehstxXxiNu3megFB1znzBF` at finalized slot 531130858. The [draw transaction](https://explorer.solana.com/tx/5VYPXcewPVPML5BH6ZKBybeYjcKr7Hb913sNbp5FC6krmckjqTtJwTbwu68wMTkhg3MqSpUt4uX5U9pERvatQMxM?cluster=devnet) invoked Metaplex Core. The [deployment and draw receipt](nft-devnet.json) records the program, inventory, request ID, asset and owner at verification. Replaying that request returned the same asset with 31 of 32 serials remaining.

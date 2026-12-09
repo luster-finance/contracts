@@ -11,6 +11,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -22,13 +25,11 @@ jobs:
           echo '165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  agave.tar.bz2' | sha256sum -c -
           tar -xjf agave.tar.bz2
           echo "$RUNNER_TEMP/solana-release/bin" >> "$GITHUB_PATH"
-      - name: Check program and draw all test inventory
-        run: just check
       - name: Install Anchor 1.2.2
         run: |
           curl -fsSL --retry 3 https://github.com/otter-sec/anchor/releases/download/v1.2.2/anchor-1.2.2-x86_64-unknown-linux-gnu -o "$RUNNER_TEMP/anchor"
           echo "e2c35a973bcfe476f3a89b120e99820f917229faf33d3e71f6625bd94199e741  $RUNNER_TEMP/anchor" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/anchor"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Check Anchor IDLs, V2 draws and the V3 escrow queue
-        run: just check-nft
+      - name: Check clients, build programs and exercise V1–V3 on local validators
+        run: just verify

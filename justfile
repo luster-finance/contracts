@@ -22,6 +22,8 @@ build-nft:
     cmp target/idl/coin_nft.json client/idl/coin_nft.json
     cmp target/idl/coin_draw.json client/idl/coin_draw.json
     cmp target/idl/inventory_draw.json client/idl/inventory_draw.json
+    cmp target/types/coin_draw.ts client/types/coin_draw.ts
+    cmp target/types/inventory_draw.ts client/types/inventory_draw.ts
 
 check-nft: build-nft
     cargo fmt --all --check
@@ -50,3 +52,12 @@ seed-devnet-inventory:
 
 verify-devnet-inventory:
     bun scripts/inventory-devnet.ts verify
+
+
+quality:
+    bun install --frozen-lockfile --ignore-scripts
+    bun run check
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy --manifest-path legacy/gacha-v1/Cargo.toml --all-targets --locked -- -D warnings
+
+verify: quality check check-nft

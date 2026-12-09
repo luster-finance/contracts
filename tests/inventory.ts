@@ -39,7 +39,9 @@ const rpc = process.env.ANCHOR_PROVIDER_URL;
 assert.ok(rpc);
 assert.equal(new URL(rpc).hostname, '127.0.0.1');
 const c = new Connection(rpc, 'confirmed');
-const admin = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.ANCHOR_WALLET!, 'utf8'))));
+const admin = Keypair.fromSecretKey(
+  Uint8Array.from(JSON.parse(readFileSync(process.env.ANCHOR_WALLET!, 'utf8'))),
+);
 const buyer = Keypair.generate(),
   oracle = Keypair.generate(),
   treasury = Keypair.generate();

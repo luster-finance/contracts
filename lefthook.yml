@@ -1,0 +1,9 @@
+pre-commit:
+  commands:
+    quality:
+      run: bun run check
+
+pre-push:
+  commands:
+    verify:
+      run: just verify

@@ -2,12 +2,12 @@
 import { Program } from '@anchor-lang/core';
 import { sha256 } from '@noble/hashes/sha256';
 import { Buffer } from 'buffer';
-import { Ed25519Program, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY } from '@solana/web3.js';
+import { Ed25519Program, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, } from '@solana/web3.js';
 import { associatedTokenAddress, coreProgram, decodeQuote, encodeQuote, nativeMint, paidConfigAddress, } from './coin-nft.mjs';
 import idl from './idl/inventory_draw.json' with { type: 'json' };
 export const inventoryProgram = new PublicKey(idl.address);
 export const oraoProgram = new PublicKey('VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y');
-const bytes = (value) => typeof value === "string" ? Buffer.from(value) : Buffer.from(value);
+const bytes = (value) => (typeof value === 'string' ? Buffer.from(value) : Buffer.from(value));
 const pda = (program, ...seeds) => PublicKey.findProgramAddressSync(seeds, program)[0];
 export const poolAddress = pda(inventoryProgram, bytes('pool'));
 export const collectionAddress = pda(inventoryProgram, bytes('collection'));

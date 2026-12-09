@@ -27,15 +27,27 @@ export function drawAddresses(recipient, requestId) {
     return { receipt, asset: pda(Buffer.from('asset'), receipt.toBuffer()) };
 }
 export function initializeInstruction(connection, payer) {
-    return program(connection).methods.initialize().accountsStrict({
-        payer, inventory: inventoryAddress, systemProgram: SystemProgram.programId,
-    }).instruction();
+    return program(connection)
+        .methods.initialize()
+        .accountsStrict({
+        payer,
+        inventory: inventoryAddress,
+        systemProgram: SystemProgram.programId,
+    })
+        .instruction();
 }
 export function drawInstruction(connection, recipient, requestId, issuance) {
-    return program(connection).methods.draw(Array.from(requestId)).accountsStrict({
-        recipient, inventory: inventoryAddress, ...drawAddresses(recipient, requestId),
-        coreProgram, systemProgram: SystemProgram.programId,
-    }).remainingAccounts(issuerAccounts(issuance)).instruction();
+    return program(connection)
+        .methods.draw(Array.from(requestId))
+        .accountsStrict({
+        recipient,
+        inventory: inventoryAddress,
+        ...drawAddresses(recipient, requestId),
+        coreProgram,
+        systemProgram: SystemProgram.programId,
+    })
+        .remainingAccounts(issuerAccounts(issuance))
+        .instruction();
 }
 export async function readInventory(connection, address = inventoryAddress) {
     const info = await connection.getAccountInfo(address);
@@ -47,22 +59,26 @@ export async function readInventory(connection, address = inventoryAddress) {
     const remaining = available.toString(2).replaceAll('0', '').length;
     return { remaining, total: 32 };
 }
-async function readCoin(connection, { receipt, asset, recipient, requestId }, kind) {
+async function readCoin(connection, { receipt, asset, recipient, requestId, }, kind) {
     const [record, coin] = await connection.getMultipleAccountsInfo([receipt, asset]);
     if (!record && !coin)
         return null;
     if (!record?.owner.equals(programId))
         throw new Error('Invalid draw receipt');
     const draw = program(connection).coder.accounts.decode(kind.account, record.data);
-    if (!draw.asset.equals(asset) || !draw[kind.holder].equals(recipient) ||
+    if (!draw.asset.equals(asset) ||
+        !draw[kind.holder].equals(recipient) ||
         !Buffer.from(draw.requestId).equals(Buffer.from(requestId))) {
         throw new Error('Receipt does not match this request');
     }
     if (!coin?.owner.equals(coreProgram))
         throw new Error('Core NFT is unavailable');
     const nft = deserializeAssetV1({
-        publicKey: publicKey(asset.toBase58()), owner: MPL_CORE_PROGRAM_ID, data: coin.data,
-        lamports: lamports(coin.lamports), executable: coin.executable,
+        publicKey: publicKey(asset.toBase58()),
+        owner: MPL_CORE_PROGRAM_ID,
+        data: coin.data,
+        lamports: lamports(coin.lamports),
+        executable: coin.executable,
     });
     const prefix = 'data:application/json;base64,';
     if (!nft.uri.startsWith(prefix))
@@ -70,20 +86,33 @@ async function readCoin(connection, { receipt, asset, recipient, requestId }, ki
     const metadata = JSON.parse(Buffer.from(nft.uri.slice(prefix.length), 'base64').toString('utf8'));
     const serial = draw.serial;
     const name = kind.name + ' #' + String(serial).padStart(2, '0');
-    if (serial < 1 || serial > 32 || nft.name !== name || metadata.name !== name ||
-        !metadata.attributes?.some(a => a.trait_type === 'Serial' && a.value === serial) ||
+    if (serial < 1 ||
+        serial > 32 ||
+        nft.name !== name ||
+        metadata.name !== name ||
+        !metadata.attributes?.some((a) => a.trait_type === 'Serial' && a.value === serial) ||
         nft.updateAuthority.address !== kind.inventory.toBase58()) {
         throw new Error('NFT metadata does not match the issued serial');
     }
     return {
-        receipt: receipt.toBase58(), asset: asset.toBase58(), recipient: recipient.toBase58(),
-        owner: nft.owner, serial, name, uri: nft.uri, metadata, draw,
+        receipt: receipt.toBase58(),
+        asset: asset.toBase58(),
+        recipient: recipient.toBase58(),
+        owner: nft.owner,
+        serial,
+        name,
+        uri: nft.uri,
+        metadata,
+        draw,
     };
 }
 // A receipt records the original winner. Core exposes the current holder after transfers.
 export async function readDraw(connection, recipient, requestId) {
     const coin = await readCoin(connection, { ...drawAddresses(recipient, requestId), recipient, requestId }, {
-        account: 'drawReceipt', holder: 'recipient', name: 'Luster Demo Coin V2', inventory: inventoryAddress,
+        account: 'drawReceipt',
+        holder: 'recipient',
+        name: 'Luster Demo Coin V2',
+        inventory: inventoryAddress,
     });
     if (!coin)
         return null;
@@ -129,21 +158,36 @@ export function decodeQuote(bytes) {
         throw new Error('Malformed quote');
     const key = (at) => new PublicKey(b.subarray(at, at + 32));
     return {
-        program: key(8), buyer: key(40), mint: key(72), amount: b.readBigUInt64LE(104),
-        treasury: key(112), expiresAt: b.readBigInt64LE(144), requestId: new Uint8Array(b.subarray(152, 168)),
+        program: key(8),
+        buyer: key(40),
+        mint: key(72),
+        amount: b.readBigUInt64LE(104),
+        treasury: key(112),
+        expiresAt: b.readBigInt64LE(144),
+        requestId: new Uint8Array(b.subarray(152, 168)),
     };
 }
 export async function initializePaidInstruction(connection, admin, quoteSigner, treasury) {
-    return program(connection).methods.initializePaid(quoteSigner, treasury).accountsStrict({
-        admin, config: paidConfigAddress, inventory: paidInventoryAddress, program: programId,
+    return program(connection)
+        .methods.initializePaid(quoteSigner, treasury)
+        .accountsStrict({
+        admin,
+        config: paidConfigAddress,
+        inventory: paidInventoryAddress,
+        program: programId,
         programData: PublicKey.findProgramAddressSync([programId.toBuffer()], loaderV3)[0],
         systemProgram: SystemProgram.programId,
-    }).instruction();
+    })
+        .instruction();
 }
 export function updatePaidConfigInstruction(connection, admin, quoteSigner, treasury) {
-    return program(connection).methods.updatePaidConfig(quoteSigner, treasury).accountsStrict({
-        admin, config: paidConfigAddress,
-    }).instruction();
+    return program(connection)
+        .methods.updatePaidConfig(quoteSigner, treasury)
+        .accountsStrict({
+        admin,
+        config: paidConfigAddress,
+    })
+        .instruction();
 }
 export async function readPaidConfig(connection) {
     const info = await connection.getAccountInfo(paidConfigAddress);
@@ -161,27 +205,40 @@ export async function readPaidConfig(connection) {
 export async function drawPaidInstructions(connection, { quote, signature, quoteSigner, tokenProgram, issuance }) {
     const q = decodeQuote(quote);
     const verify = Ed25519Program.createInstructionWithPublicKey({
-        publicKey: quoteSigner.toBytes(), message: Buffer.from(quote), signature: Buffer.from(signature),
+        publicKey: quoteSigner.toBytes(),
+        message: Buffer.from(quote),
+        signature: Buffer.from(signature),
     });
     const spl = !q.mint.equals(nativeMint);
     if (spl && !tokenProgram)
         throw new Error('SPL quotes need the mint token program');
-    const draw = await program(connection).methods.drawPaid(Array.from(q.requestId), Buffer.from(quote))
+    const draw = await program(connection)
+        .methods.drawPaid(Array.from(q.requestId), Buffer.from(quote))
         .accountsStrict({
-        buyer: q.buyer, config: paidConfigAddress, inventory: paidInventoryAddress,
-        ...paidDrawAddresses(q.buyer, q.requestId), treasury: q.treasury,
+        buyer: q.buyer,
+        config: paidConfigAddress,
+        inventory: paidInventoryAddress,
+        ...paidDrawAddresses(q.buyer, q.requestId),
+        treasury: q.treasury,
         paymentMint: spl ? q.mint : null,
         buyerToken: spl ? associatedTokenAddress(q.buyer, q.mint, tokenProgram) : null,
         treasuryToken: spl ? associatedTokenAddress(q.treasury, q.mint, tokenProgram) : null,
         tokenProgram: spl ? tokenProgram : null,
-        instructions: SYSVAR_INSTRUCTIONS_PUBKEY, coreProgram, systemProgram: SystemProgram.programId,
-    }).remainingAccounts(issuerAccounts(issuance)).instruction();
+        instructions: SYSVAR_INSTRUCTIONS_PUBKEY,
+        coreProgram,
+        systemProgram: SystemProgram.programId,
+    })
+        .remainingAccounts(issuerAccounts(issuance))
+        .instruction();
     return [verify, draw];
 }
 /** Returns the confirmed paid draw for this buyer and request, or null. Check it before charging again. */
 export async function readPaidDraw(connection, buyer, requestId) {
     const coin = await readCoin(connection, { ...paidDrawAddresses(buyer, requestId), recipient: buyer, requestId }, {
-        account: 'paidReceipt', holder: 'buyer', name: 'Luster Demo Coin V2 Paid', inventory: paidInventoryAddress,
+        account: 'paidReceipt',
+        holder: 'buyer',
+        name: 'Luster Demo Coin V2 Paid',
+        inventory: paidInventoryAddress,
     });
     if (!coin)
         return null;

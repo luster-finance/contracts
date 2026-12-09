@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { createPublicKey, verify } from 'node:crypto';
 import { utils } from '@anchor-lang/core';
-import { Connection, Ed25519Program, PublicKey } from '@solana/web3.js';
+import {
+  Connection,
+  Ed25519Program,
+  type ParsedInstruction,
+  type PartiallyDecodedInstruction,
+  PublicKey,
+} from '@solana/web3.js';
 import { coreProgram } from '../client/coin-nft.mjs';
 import {
   assetAddress,
@@ -22,13 +28,14 @@ import manifest from '../client/inventory-devnet.json' with { type: 'json' };
 import networks from '../client/clusters.json' with { type: 'json' };
 
 // A read-only replay of a finalized draw, including its provider's individual signatures.
-assert.ok(process.argv[2], 'Usage: bun scripts/verify-inventory-draw.mjs <Devnet receipt address>');
+assert.ok(process.argv[2], 'Usage: bun scripts/verify-inventory-draw.ts <Devnet receipt address>');
 const address = new PublicKey(process.argv[2]);
 const c = new Connection(process.env.DEVNET_READ_RPC || networks.devnet.rpc, 'finalized');
 assert.equal(await c.getGenesisHash(), networks.devnet.genesisHash);
 const pool = await readPool(c),
   receipt = await readReceipt(c, address);
-assert.ok(receipt?.serial > 0, 'The requested receipt is pending or missing');
+assert.ok(pool, 'Pool is missing');
+assert.ok(receipt && receipt.serial > 0, 'The requested receipt is pending or missing');
 assert.ok(receiptAddress(receipt.buyer, Uint8Array.from(receipt.requestId)).equals(address));
 let root = Buffer.alloc(32);
 for (const [i, row] of manifest.assets.entries()) {
@@ -49,7 +56,10 @@ assert.ok(output);
 let mask = (1n << BigInt(manifest.assets.length)) - 1n;
 for (const previous of pool.queue.slice(0, receipt.sequence)) {
   const earlier = await readReceipt(c, previous);
-  const serial = selectSerial(await readOracleOutput(c, earlier), mask);
+  assert.ok(earlier);
+  const earlierOutput = await readOracleOutput(c, earlier);
+  assert.ok(earlierOutput);
+  const serial = selectSerial(earlierOutput, mask);
   assert.equal(earlier.serial, serial);
   mask &= ~(1n << BigInt(serial - 1));
 }
@@ -57,7 +67,7 @@ assert.equal(receipt.before.toString(), mask.toString());
 const serial = selectSerial(output, mask);
 assert.equal(serial, receipt.serial);
 const item = manifest.assets[serial - 1];
-const parsed = async (sig) => {
+const parsed = async (sig: string) => {
   const tx = await c.getParsedTransaction(sig, {
     commitment: 'finalized',
     maxSupportedTransactionVersion: 0,
@@ -65,15 +75,21 @@ const parsed = async (sig) => {
   assert.ok(tx && tx.meta && tx.meta.err === null, 'Finalized transaction unavailable: ' + sig);
   return tx;
 };
-const tag = (ix, program, disc) =>
-  ix?.programId.equals(program) &&
-  ix.data &&
+const tag = (
+  ix: ParsedInstruction | PartiallyDecodedInstruction,
+  program: PublicKey,
+  disc: Uint8Array,
+): ix is PartiallyDecodedInstruction =>
+  ix.programId.equals(program) &&
+  'data' in ix &&
   Buffer.from(utils.bytes.bs58.decode(ix.data)).subarray(0, disc.length).equals(disc);
-const discriminator = (name) => digest('global:' + name).subarray(0, 8);
-const coreCpis = (tx, outer, disc) =>
-  tx.meta.innerInstructions
-    .find((x) => x.index === outer)
-    ?.instructions.filter((ix) => tag(ix, coreProgram, Buffer.from([disc]))) ?? [];
+const discriminator = (name: string) => digest('global:' + name).subarray(0, 8);
+const coreCpis = (tx: Awaited<ReturnType<typeof parsed>>, outer: number, disc: number) =>
+  tx.meta?.innerInstructions
+    ?.find((x) => x.index === outer)
+    ?.instructions.filter((ix): ix is PartiallyDecodedInstruction =>
+      tag(ix, coreProgram, Buffer.from([disc])),
+    ) ?? [];
 const creation = await parsed(item.mintSignature);
 const seedI = creation.transaction.message.instructions.findIndex(
   (ix) =>
@@ -85,14 +101,14 @@ assert.equal(minted.length, 1);
 assert.equal(minted[0].accounts[0].toString(), item.asset);
 assert.ok(minted[0].accounts[1].equals(collectionAddress));
 assert.ok(minted[0].accounts[4].equals(poolAddress));
-const signatures = async (key) =>
+const signatures = async (key: PublicKey) =>
   (await c.getSignaturesForAddress(key, { limit: 100 }, 'finalized')).filter((s) => !s.err);
 const history = await signatures(address);
 let requestSignature, settleSignature, requestSlot, settleSlot;
 for (const entry of history) {
   const tx = await parsed(entry.signature);
   const instructions = tx.transaction.message.instructions;
-  const matches = (name) =>
+  const matches = (name: string) =>
     instructions.findIndex(
       (ix) => tag(ix, inventoryProgram, discriminator(name)) && ix.accounts.some((k) => k.equals(address)),
     );
@@ -100,8 +116,8 @@ for (const entry of history) {
     settle = matches('settle');
   if (req >= 0) {
     assert.ok(
-      tx.meta.innerInstructions
-        .find((x) => x.index === req)
+      tx.meta?.innerInstructions
+        ?.find((x) => x.index === req)
         ?.instructions.some(
           (ix) =>
             tag(ix, oraoProgram, discriminator('request_v2')) &&
@@ -129,6 +145,8 @@ assert.ok(
   requestSignature &&
     settleSignature &&
     creation.slot <= manifest.beforeFirstDraw.slot &&
+    requestSlot !== undefined &&
+    settleSlot !== undefined &&
     manifest.beforeFirstDraw.slot <= requestSlot &&
     requestSlot <= settleSlot,
 );
@@ -143,9 +161,9 @@ for (const entry of await signatures(randomness)) {
     if (!tag(ix, oraoProgram, discriminator('fulfill_v2')) || !ix.accounts.some((k) => k.equals(randomness)))
       continue;
     const ed = instructions[i - 1];
-    assert.ok(ed?.programId.equals(Ed25519Program.programId));
+    assert.ok(ed?.programId.equals(Ed25519Program.programId) && 'data' in ed);
     const data = Buffer.from(utils.bytes.bs58.decode(ed.data));
-    const offset = (n) => data.readUInt16LE(2 + n * 2);
+    const offset = (n: number) => data.readUInt16LE(2 + n * 2);
     assert.equal(data[0], 1);
     for (const n of [1, 3, 6]) assert.equal(offset(n), 65535);
     const pubkey = new PublicKey(data.subarray(offset(2), offset(2) + 32)),

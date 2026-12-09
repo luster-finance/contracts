@@ -43,8 +43,15 @@ async function metadata(file: string) {
   const response = await fetch(uri);
   assert.ok(response.ok && response.headers.get('content-type')?.includes('application/json'), uri);
   const raw = Buffer.from(await response.arrayBuffer()),
-    data: { name: string; schema: string; description: string; image: string; size?: number;
-      properties: { files: { uri: string; type: string }[] }; attributes: { trait_type: string; value: string | number }[] } = JSON.parse(raw.toString('utf8'));
+    data: {
+      name: string;
+      schema: string;
+      description: string;
+      image: string;
+      size?: number;
+      properties: { files: { uri: string; type: string }[] };
+      attributes: { trait_type: string; value: string | number }[];
+    } = JSON.parse(raw.toString('utf8'));
   assert.equal(data.schema, 'luster.demo-coin/1');
   assert.match(data.description, /fictional/i);
   assert.ok(data.image.startsWith(base + '/images/'));
@@ -61,7 +68,12 @@ async function metadata(file: string) {
         return digest(image).toString('hex');
       })(),
     );
-  return { data, uri, metadataSha256: digest(raw).toString('hex'), imageSha256: await media.get(data.image)! };
+  return {
+    data,
+    uri,
+    metadataSha256: digest(raw).toString('hex'),
+    imageSha256: await media.get(data.image)!,
+  };
 }
 const collectionMeta = await metadata('collection');
 assert.equal(collectionMeta.data.size, inventorySize);
@@ -121,7 +133,9 @@ const save = () => {
   renameSync(journalPath + '.tmp', journalPath);
 };
 if (command === 'seed') {
-  const admin = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.DEMO_PAYER!, 'utf8'))));
+  const admin = Keypair.fromSecretKey(
+    Uint8Array.from(JSON.parse(readFileSync(process.env.DEMO_PAYER!, 'utf8'))),
+  );
   const send = (...ix: TransactionInstruction[]) =>
     sendAndConfirmTransaction(
       c,
@@ -165,8 +179,11 @@ for (let i = 0; i < 60; i++) {
 }
 assert.equal(pool?.seeded, inventorySize);
 assert.equal(Buffer.from(pool.root).toString('hex'), root);
-const unpack = <T>(key: PublicKey | string, info: Awaited<ReturnType<Connection['getAccountInfo']>>,
-  decode: (account: Parameters<typeof deserializeAssetV1>[0]) => T) => {
+const unpack = <T>(
+  key: PublicKey | string,
+  info: Awaited<ReturnType<Connection['getAccountInfo']>>,
+  decode: (account: Parameters<typeof deserializeAssetV1>[0]) => T,
+) => {
   assert.ok(info);
   assert.equal(info?.owner.toBase58(), MPL_CORE_PROGRAM_ID);
   return decode({
@@ -220,7 +237,8 @@ if (command === 'seed' && !manifest) {
     return sig;
   };
   const assets: AssetRecord[] = [];
-  for (const row of rows) assets.push({ ...row, mintSignature: journal[row.serial] ?? await first(new PublicKey(row.asset)) });
+  for (const row of rows)
+    assets.push({ ...row, mintSignature: journal[row.serial] ?? (await first(new PublicKey(row.asset))) });
   const network = await finalized.getAccountInfoAndContext(oracleNetwork);
   assert.ok(network.value && network.value.owner.equals(oraoProgram));
   const networkData = network.value.data;
