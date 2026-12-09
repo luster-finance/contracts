@@ -8,6 +8,10 @@ The V3 program holds 100 distinct fictional coins in one Metaplex Core collectio
 | Pool and escrow owner | [EUr22n9XtnfKPqJoZCQNj4W1fLQ3TEY5QHpWQ3t9svsr](https://explorer.solana.com/address/EUr22n9XtnfKPqJoZCQNj4W1fLQ3TEY5QHpWQ3t9svsr?cluster=devnet) |
 | Core collection | [hMA9o44FaF1ZGfzDxFtkRXxnF2CqbLnNemVvKxx42Tr](https://explorer.solana.com/address/hMA9o44FaF1ZGfzDxFtkRXxnF2CqbLnNemVvKxx42Tr?cluster=devnet) |
 
+## First finalized transfer
+
+The local Web build indexed all 100 escrowed coins before the wallet submitted its free draw. Three of four configured ORAO authorities supplied valid Ed25519 signatures. Independently recombining them and replaying the selection yielded **Korvia Owl #10**, the same asset that Core transferred to the buyer. The Web index then showed 99 in escrow and one claimed. The browser used Wallet Standard. Paid V3 reservations were tested on a local validator, and V2 retained its verified CoinGecko deployment. [Existing mint](https://explorer.solana.com/tx/2CjRbGQVEXjvuBcCvc6xk7tJgAtXU3fXp9tksmHuCGXapwwWboBufmw8EaZBu5H1RCYV5sFyNmHQLRTGhD7cckVv?cluster=devnet) · [Reservation](https://explorer.solana.com/tx/UwfLW3sS9NEJ7HVepFyFoUoPh8BeMeWuUxbCj42BSXieBC7nKMfMmWH4Ja6CnJGLg6f24rqG29A3yUo2qhP2FTg?cluster=devnet) · [Escrow transfer](https://explorer.solana.com/tx/4B8vkiu3g62368eu8fcqjbUrf2jKQqazM1rqkREdPqP6sewQDfwxvT6WCkHwsexGdrhL4VT5tMmyirWFCUCui1wA?cluster=devnet) · [Replay inputs and index snapshots](inventory-first-draw.json) · [100-coin mint manifest](inventory-devnet.json)
+
 ## Integration
 
 Use [the browser client](inventory-draw.mjs) with [the Anchor IDL](idl/inventory_draw.json). Persist a random 16-byte request ID before asking the buyer to sign. The receipt PDA is derived from `["request", buyer, requestId]`. Read it before retrying. An absent receipt means the reservation has not been observed. A receipt with serial 0 is pending. A positive serial identifies the coin awarded at settlement, whose present owner may change later.

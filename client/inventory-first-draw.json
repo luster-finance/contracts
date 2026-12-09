@@ -1,0 +1,65 @@
+{
+  "cluster": "devnet",
+  "receipt": "BkX7XsGjo89w4eD96Vc3d3RCJDKB3NLxkWdYA5soHea4",
+  "buyer": "944UrtppJYkBPr7zbm5hvLiMGWkiGBpTVMUocBJutJdX",
+  "requestId": "299227dd299f04374db46bfcade58186",
+  "sequence": 0,
+  "inventoryHash": "3dc76fcdbe5def90dd1dbc1d1b7068f9a84b5785be91ac5e11b1793e615a25b1",
+  "availableBefore": "1267650600228229401496703205375",
+  "mintSignature": "2CjRbGQVEXjvuBcCvc6xk7tJgAtXU3fXp9tksmHuCGXapwwWboBufmw8EaZBu5H1RCYV5sFyNmHQLRTGhD7cckVv",
+  "mintSlot": 531159566,
+  "requestSignature": "UwfLW3sS9NEJ7HVepFyFoUoPh8BeMeWuUxbCj42BSXieBC7nKMfMmWH4Ja6CnJGLg6f24rqG29A3yUo2qhP2FTg",
+  "requestSlot": 531163489,
+  "randomness": "9Nv24J9vXns2A2wxKvzLvkhQd1cK863d8yRYmYnMvuBT",
+  "seed": "ece387b20f55facaa527c7c2598f963f2e02374225cb71ab353f7a79eb749696",
+  "output": "9ca0460583ef138a00139d2d102c368c6d8d309fa14334ba60d41dc366a12831e3c946e488259a009d603b53762b809fe00e0da08129835057d8733d42f25e0b",
+  "providerResponses": [
+    {
+      "authority": "9ZTHWWZDpB36UFe1vszf2KEpt83vwi27jDqtHQ7NSXyR",
+      "signature": "8653733caa6d5c53774c2900f7cf9d316ba07474bdba410dea9c6258b598719c27b29ed78e7e89da6e06c4027961412c2cd707639b0805199b83919fbb118500",
+      "transaction": "21eg9THFXGXohDS16EY1sroe8fV7yHTwKSx5sauhoupWYRY23e4RCo2qFKacKMnjZpr31s7HcPXsSMmYMK1ffZSK"
+    },
+    {
+      "authority": "A9iZdgYabRLeAFEwss72eQr8wWQfZ6hLRmDLtWyxKvKj",
+      "signature": "3c9cf482b6595cac0fee1a4cfe5793276570b0aed93c49477d86aed0e339f104a38fdc3c45c931b555755fa0ed1581f02f96317878b9736643b14f6e14e1130a",
+      "transaction": "Za1grjDoxztPiLL4TQJBfdFvueMA9nnECG6se9U1WULQd27A6KFyA7kjrVzTUMedudqEQHUzNnhw3F2NKLAbH1F"
+    },
+    {
+      "authority": "2VYNr8yMma4KkJLFNiipUxQYbg1fsyao2H6YQfZ1H2Xi",
+      "signature": "266fc1bb9fdb137578b1ae6119b4389a635df445c5c53cf0f7ced14b3000a8a967f4040f4392226fa613a0f1e25f4043e34f3bbb6298f52f8feaadcced02c801",
+      "transaction": "4YmTyGUkV2hWu2BW5Tp1UwmZAJSMxvgvz5nTbss1KeW7qZcoDb89gM2f8itzo9vnsLGVN39googHgNtcUHnPEnak"
+    }
+  ],
+  "settleSignature": "4B8vkiu3g62368eu8fcqjbUrf2jKQqazM1rqkREdPqP6sewQDfwxvT6WCkHwsexGdrhL4VT5tMmyirWFCUCui1wA",
+  "settleSlot": 531163510,
+  "serial": 10,
+  "asset": "29mfpyH4zepMQZPUDLTpHgguFDuYAVqPHvuHzYpM4hxP",
+  "name": "Korvia Owl #10",
+  "paymentMint": "11111111111111111111111111111111",
+  "amount": "0",
+  "ownerAtVerification": {
+    "slot": 531163785,
+    "owner": "944UrtppJYkBPr7zbm5hvLiMGWkiGBpTVMUocBJutJdX"
+  },
+  "webIndex": {
+    "source": "Local Web dev build with live Devnet RPC and Wallet Standard browser signer",
+    "before": {
+      "slot": 531163476,
+      "owner": "EUr22n9XtnfKPqJoZCQNj4W1fLQ3TEY5QHpWQ3t9svsr",
+      "size": 100,
+      "indexed": 100,
+      "minted": 100,
+      "inEscrow": 100,
+      "claimed": 0
+    },
+    "after": {
+      "slot": 531163519,
+      "owner": "944UrtppJYkBPr7zbm5hvLiMGWkiGBpTVMUocBJutJdX",
+      "size": 100,
+      "indexed": 100,
+      "minted": 100,
+      "inEscrow": 99,
+      "claimed": 1
+    }
+  }
+}
