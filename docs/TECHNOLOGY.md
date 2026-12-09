@@ -18,6 +18,8 @@ V3 pre-mints into a different Core collection. Its pool PDA owns unsold assets a
 
 ## Local build and checks
 
+Weighted machines use the existing inventory program ID and a separate `machine` seed namespace. Each machine controls registered assets and its settlement-mint treasury. Individual ticket PDAs escrow payments until fulfillment or refund. The upgrade authority creates a machine and assigns its admin. The V2 paid config is independent of machine pricing. [Machine interfaces](../client/MACHINES.md) · [Authority and threat model](MACHINE-THREAT-MODEL.md)
+
 Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt and Clippy, Bun 1.4.4, Node 24+ and just. Check the active CLI binaries with `solana --version` and `anchor --version`. From the root:
 
 | Command | Result |

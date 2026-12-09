@@ -109,7 +109,7 @@ impl Machine {
     }
 }
 
-// Lemire-style rejection of the short prefix. One digest supplies four independent words.
+// Reject the short prefix before reducing modulo n. One digest supplies four words.
 // Each rejection is below 2^-30 for the largest possible weight sum.
 fn sample(output: &[u8; 64], domain: &[u8], n: u64) -> Result<u64> {
     let digest = hashv(&[b"luster-machine/v1/select", domain, output]).to_bytes();
@@ -170,3 +170,67 @@ pub struct Ticket {
 }
 
 pub use crate::InventoryError as MachineError;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn machine() -> Machine {
+        let data = vec![0u8; 8 + Machine::INIT_SPACE];
+        let mut p = Machine::try_deserialize_unchecked(&mut data.as_slice()).unwrap();
+        p.policy = Policy {
+            weights: [80, 15, 4, 1],
+            buyback_bps: 8500,
+            timeout_slots: 35,
+        };
+        p
+    }
+
+    #[test]
+    fn weighted_selection_matches_independent_vectors_and_renormalizes() {
+        let mut p = machine();
+        assert!(p.select(&[0; 64]).is_err());
+        for tier in 0..4 {
+            for position in [0, 32, 127] {
+                p.insert(tier, position, 10).unwrap();
+            }
+        }
+        assert_eq!(p.select(&[0; 64]).unwrap(), (0, 127));
+        assert_eq!(p.select(&[1; 64]).unwrap(), (1, 32));
+        assert_eq!(p.select(&[3; 64]).unwrap(), (0, 0));
+        for tier in 0..3 {
+            for position in [0, 32, 127] {
+                p.remove(&Prize {
+                    pool: Pubkey::default(),
+                    asset: Pubkey::default(),
+                    tier,
+                    position,
+                    declared_value: 10,
+                    rent_payer: Pubkey::default(),
+                })
+                .unwrap();
+            }
+        }
+        assert_eq!(p.select(&[0; 64]).unwrap(), (3, 127));
+        assert_eq!(p.total_value, [0, 0, 0, 30]);
+        assert_eq!(p.remaining, [0, 0, 0, 3]);
+    }
+
+    #[test]
+    fn maximum_inventory_weights_and_declared_values_fit() {
+        let mut p = machine();
+        p.policy.weights = [u32::MAX; 4];
+        for tier in 0..4 {
+            for pos in 0..128 {
+                p.insert(tier, pos, u64::MAX).unwrap();
+            }
+        }
+        assert!(p.select(&[255; 64]).is_ok());
+        assert_eq!(p.available, [u128::MAX; 4]);
+        assert_eq!(p.remaining, [128; 4]);
+        assert_eq!(p.total_value, [128 * u128::from(u64::MAX); 4]);
+        assert!(p.insert(0, 127, 1).is_err());
+        assert!(p.insert(0, 128, 1).is_err());
+        assert!(p.insert(4, 0, 1).is_err());
+    }
+}
