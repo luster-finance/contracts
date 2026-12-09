@@ -289,7 +289,7 @@ fn verify_quote_signature(sysvar: &AccountInfo, signer: &Pubkey, quote: &[u8]) -
 #[allow(clippy::too_many_arguments)]
 pub fn pay<'info>(
     buyer: &Signer<'info>,
-    treasury: &UncheckedAccount<'info>,
+    treasury: &AccountInfo<'info>,
     system: &Program<'info, System>,
     payment_mint: Option<&InterfaceAccount<'info, Mint>>,
     buyer_token: Option<&InterfaceAccount<'info, TokenAccount>>,

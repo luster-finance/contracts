@@ -81,6 +81,82 @@ export function encodeInventoryQuote(fields: Parameters<typeof encodeQuote>[0]) 
   return quote;
 }
 
+const le64 = (n: bigint) => {
+  const encoded = Buffer.alloc(8);
+  encoded.writeBigUInt64LE(n);
+  return encoded;
+};
+
+export const machineAddress = (id: bigint) => pda(inventoryProgram, bytes('machine'), le64(id));
+export function machinePrize(pool: PublicKey, tier: number, position: number) {
+  if (
+    !Number.isInteger(tier) ||
+    tier < 0 ||
+    tier >= 4 ||
+    !Number.isInteger(position) ||
+    position < 0 ||
+    position >= 128
+  )
+    throw new RangeError('Invalid prize slot');
+  return pda(inventoryProgram, bytes('prize'), pool.toBytes(), bytes([tier]), bytes([position]));
+}
+export function machineTicket(pool: PublicKey, buyer: PublicKey, id: Uint8Array) {
+  if (id.length !== 16) throw new RangeError('Expected 16 request bytes');
+  return pda(inventoryProgram, bytes('ticket'), pool.toBytes(), buyer.toBytes(), id);
+}
+export function machineOracle(receipt: PublicKey, version: bigint) {
+  const seed = digest('luster-machine/v1/request', receipt.toBytes(), le64(version));
+  return { seed, randomness: pda(oraoProgram, bytes('orao-vrf-randomness-request'), seed) };
+}
+export function encodeMachineQuote(
+  pool: PublicKey,
+  state: Pick<IdlAccounts<InventoryDraw>['machine'], 'version' | 'currencyMint' | 'decimals' | 'price'>,
+  fields: Omit<Parameters<typeof encodeQuote>[0], 'treasury' | 'requestId'> & { requestId: Uint8Array },
+) {
+  const treasury = machineTicket(pool, fields.buyer, fields.requestId);
+  const commitment = digest(
+    'luster-machine/v1/quote',
+    pool.toBytes(),
+    fields.requestId,
+    le64(BigInt(state.version.toString())),
+    state.currencyMint.toBytes(),
+    [state.decimals],
+    le64(BigInt(state.price.toString())),
+  );
+  return encodeInventoryQuote({ ...fields, treasury, requestId: commitment.subarray(0, 16) });
+}
+
+/** Replay the two independent rejection samples using the receipt's pre-draw inventory. */
+export function replayMachineDraw(
+  output: Uint8Array,
+  ticket: Pick<IdlAccounts<InventoryDraw>['ticket'], 'availableBefore' | 'weights'>,
+) {
+  if (output.length !== 64) throw new RangeError('Expected 64 ORAO bytes');
+  const sample = (domain: string, bound: number) => {
+    const n = BigInt(bound),
+      threshold = (1n << 64n) % n;
+    const hash = digest('luster-machine/v1/select', domain, output);
+    for (let i = 0; i < 32; i += 8) {
+      const value = hash.readBigUInt64LE(i);
+      if (value >= threshold) return Number(value % n);
+    }
+    throw new Error('Sampling exhausted');
+  };
+  const masks = ticket.availableBefore.map((m) => BigInt(m.toString()));
+  const sum = ticket.weights.reduce((n, w, i) => n + (masks[i] ? w : 0), 0);
+  if (!sum) throw new RangeError('Empty machine');
+  let roll = sample('tier', sum);
+  for (const [tier, mask] of masks.entries()) {
+    if (!mask) continue;
+    if (roll < ticket.weights[tier]) {
+      const positions = Array.from({ length: 128 }, (_, i) => i).filter((i) => mask & (1n << BigInt(i)));
+      return { tier, position: positions[sample('position', positions.length)] };
+    }
+    roll -= ticket.weights[tier];
+  }
+  throw new Error('Invalid machine weights');
+}
+
 export function readPool(connection: Connection) {
   return program(connection).account.pool.fetchNullable(poolAddress);
 }
@@ -183,7 +259,7 @@ export async function requestInstructions(
 /** Read and validate ORAO RandomnessV2. Null while validators are still collecting signatures. */
 export async function readOracleOutput(
   connection: Connection,
-  receipt: IdlAccounts<InventoryDraw>['receipt'],
+  receipt: Pick<IdlAccounts<InventoryDraw>['receipt'], 'randomness' | 'buyer' | 'seed'>,
 ) {
   const info = await connection.getAccountInfo(receipt.randomness);
   if (
