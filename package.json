@@ -9,7 +9,9 @@
     "@noble/hashes": "1.8.0",
     "@solana/spl-token": "0.4.14",
     "@solana/web3.js": "1.98.4",
-    "buffer": "6.0.3"
+    "bs58": "6",
+    "buffer": "6.0.3",
+    "zod": "4"
   },
   "packageManager": "bun@1.4.4",
   "engines": {
@@ -18,10 +20,10 @@
   "scripts": {
     "generate:clients": "bun scripts/emit-clients.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --deny-warnings client/*.mts scripts/*.ts tests/*.ts",
-    "format:check": "oxfmt --check client/*.mts scripts/*.ts tests/*.ts && cargo fmt --all --check && cargo fmt --manifest-path legacy/gacha-v1/Cargo.toml --check",
+    "lint": "oxlint --deny-warnings client/*.mts scripts/*.ts tests/*.ts indexer/*.ts",
+    "format:check": "oxfmt --check client/*.mts scripts/*.ts tests/*.ts indexer/*.ts && cargo fmt --all --check && cargo fmt --manifest-path legacy/gacha-v1/Cargo.toml --check",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun scripts/emit-clients.ts --check",
-    "format": "oxfmt --write client/*.mts scripts/*.ts tests/*.ts && cargo fmt --all && cargo fmt --manifest-path legacy/gacha-v1/Cargo.toml && bun run generate:clients",
+    "format": "oxfmt --write client/*.mts scripts/*.ts tests/*.ts indexer/*.ts && cargo fmt --all && cargo fmt --manifest-path legacy/gacha-v1/Cargo.toml && bun run generate:clients",
     "hooks:install": "lefthook install"
   },
   "devDependencies": {

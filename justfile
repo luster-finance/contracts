@@ -57,6 +57,7 @@ verify-devnet-inventory:
 quality:
     bun install --frozen-lockfile --ignore-scripts
     bun run check
+    bun test indexer
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo clippy --manifest-path legacy/gacha-v1/Cargo.toml --all-targets --locked -- -D warnings
 

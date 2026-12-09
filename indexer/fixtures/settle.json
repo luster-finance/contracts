@@ -1,0 +1,118 @@
+{
+  "blockTime": 1796814534,
+  "meta": {
+    "computeUnitsConsumed": 26037,
+    "costUnits": 28263,
+    "err": null,
+    "fee": 5000,
+    "innerInstructions": [
+      {
+        "index": 0,
+        "instructions": [
+          {
+            "accounts": [
+              1,
+              8,
+              0,
+              3,
+              0,
+              4,
+              7
+            ],
+            "data": "24o",
+            "programIdIndex": 7,
+            "stackHeight": 2
+          }
+        ]
+      }
+    ],
+    "loadedAddresses": {
+      "readonly": [],
+      "writable": []
+    },
+    "logMessages": [
+      "Program 23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf invoke [1]",
+      "Program log: Instruction: Settle",
+      "Program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d invoke [2]",
+      "Program log: Instruction: Transfer",
+      "Program log: programs/mpl-core/src/state/asset.rs:293:Approve",
+      "Program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d consumed 6108 of 182434 compute units",
+      "Program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d success",
+      "Program 23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf consumed 26037 of 200000 compute units",
+      "Program 23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf success"
+    ],
+    "postBalances": [
+      118137275,
+      2190100,
+      870350,
+      8811650,
+      1,
+      422300,
+      682375,
+      15001141440,
+      664350
+    ],
+    "postTokenBalances": [],
+    "preBalances": [
+      118142275,
+      2190100,
+      870350,
+      8811650,
+      1,
+      422300,
+      682375,
+      15001141440,
+      664350
+    ],
+    "preTokenBalances": [],
+    "rewards": [],
+    "status": {
+      "Ok": null
+    }
+  },
+  "slot": 531163510,
+  "transaction": {
+    "message": {
+      "accountKeys": [
+        "944UrtppJYkBPr7zbm5hvLiMGWkiGBpTVMUocBJutJdX",
+        "29mfpyH4zepMQZPUDLTpHgguFDuYAVqPHvuHzYpM4hxP",
+        "BkX7XsGjo89w4eD96Vc3d3RCJDKB3NLxkWdYA5soHea4",
+        "EUr22n9XtnfKPqJoZCQNj4W1fLQ3TEY5QHpWQ3t9svsr",
+        "11111111111111111111111111111111",
+        "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf",
+        "9Nv24J9vXns2A2wxKvzLvkhQd1cK863d8yRYmYnMvuBT",
+        "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d",
+        "hMA9o44FaF1ZGfzDxFtkRXxnF2CqbLnNemVvKxx42Tr"
+      ],
+      "header": {
+        "numReadonlySignedAccounts": 0,
+        "numReadonlyUnsignedAccounts": 5,
+        "numRequiredSignatures": 1
+      },
+      "instructions": [
+        {
+          "accounts": [
+            0,
+            3,
+            2,
+            0,
+            6,
+            1,
+            8,
+            7,
+            4
+          ],
+          "data": "WJLcuvaqTqV",
+          "programIdIndex": 5,
+          "stackHeight": 1
+        }
+      ],
+      "recentBlockhash": "2zWQKJvMHDgzCMN5DkTxVcuyHHJaW9FixpVxpNxpuHN9"
+    },
+    "signatures": [
+      "4B8vkiu3g62368eu8fcqjbUrf2jKQqazM1rqkREdPqP6sewQDfwxvT6WCkHwsexGdrhL4VT5tMmyirWFCUCui1wA"
+    ]
+  },
+  "transactionIndex": 8,
+  "version": "legacy"
+}
