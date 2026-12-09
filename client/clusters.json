@@ -1,0 +1,23 @@
+{
+  "testnet": {
+    "rpc": "https://api.testnet.solana.com",
+    "genesisHash": "4uhcVJyU9pJkvQyS88uRDiswHXSCkY3zQawwpjk2NsNY",
+    "programId": "Ev13SDWjUPnW6auwHV6GNmkm5EmyyE1Te47ovYyF65qg",
+    "deployment": null
+  },
+  "devnet": {
+    "rpc": "https://api.devnet.solana.com",
+    "genesisHash": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+    "programId": "Ev13SDWjUPnW6auwHV6GNmkm5EmyyE1Te47ovYyF65qg",
+    "deployment": {
+      "inventory": "8PiJYAVnCfrktweF9t7gP3QAdCm15fTVVfhrGnPWbD1o",
+      "deploySignature": "Fwjn9RtroJ8fNoaETK5UAH79zNhDRQ3x6hENGGBJ9YkzAaYpMWqL1hbKJi8BwPZQxtXnkUoDKU8gD6JYP6ZwNoL",
+      "initializeSignature": "466FjvuNsqHFHyXf2UmKdSPfD3DsmUnoBrBUmGBsfWtqEARVC8tyfV6wU1FhSyaeDkF2JzAk3VcBN31RfVPc4DcA",
+      "drawSignature": "5pgSGbERzgMRbS77N8axkEM7Qh1fGZ25ZDsT745nyZYAtJAmhgKagkwU7aHLyJz2Esnzha7xc2qS1mPpcUu3CUWC",
+      "draw": 1,
+      "coin": 8,
+      "recipient": "CWqHuxG7FNE7DjkTSXjn2LehstxXxiNu3megFB1znzBF",
+      "slot": 531109072
+    }
+  }
+}

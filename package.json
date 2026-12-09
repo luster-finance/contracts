@@ -1,0 +1,13 @@
+{
+  "name": "@luster-finance/demo-coin-gacha",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@anchor-lang/core": "1.2.2",
+    "@metaplex-foundation/mpl-core": "1.10.0",
+    "@metaplex-foundation/umi": "1.6.0",
+    "@solana/spl-token": "0.4.14",
+    "@solana/web3.js": "1.98.4",
+    "buffer": "6.0.3"
+  }
+}
