@@ -7,6 +7,8 @@ use mpl_core::instructions::{
 use orao_solana_vrf::{self as vrf, state::RandomnessV2};
 use solana_sha256_hasher::hashv;
 
+pub mod events;
+
 declare_id!("23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf");
 
 pub const SIZE: u8 = 100;
