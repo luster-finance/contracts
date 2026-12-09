@@ -108,8 +108,9 @@ fn assign_coin(
         return Err(STALE_DRAW);
     }
     let pick = (sample % u64::from(STOCK - count)) as usize;
-    let (index, record) = state[2..]
-        .chunks_exact_mut(RECORD_SIZE)
+    let (records, _) = state[2..].as_chunks_mut::<RECORD_SIZE>();
+    let (index, record) = records
+        .iter_mut()
         .enumerate()
         .filter(|(_, record)| record[0] == 0)
         .nth(pick)
