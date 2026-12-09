@@ -76,18 +76,24 @@ pub mod coin_draw {
     /// The instruction immediately before this one must be an Ed25519 verification of `quote`.
     pub fn draw_paid(ctx: Context<DrawPaid>, request_id: [u8; 16], quote: Vec<u8>) -> Result<()> {
         let a = ctx.accounts;
-        let quote = Quote::parse(&quote)?;
-        verify_quote_signature(&a.instructions, &a.config.quote_signer, quote.bytes)?;
-        require_keys_eq!(quote.program, crate::ID, DrawError::WrongProgram);
-        require_keys_eq!(quote.buyer, a.buyer.key(), DrawError::WrongBuyer);
-        require!(quote.request_id == request_id, DrawError::WrongRequest);
-        require_keys_eq!(quote.treasury, a.config.treasury, DrawError::WrongTreasury);
-        require!(quote.amount > 0, DrawError::InsufficientPayment);
-        require!(
-            Clock::get()?.unix_timestamp <= quote.expires_at,
-            DrawError::QuoteExpired
-        );
-        pay(a, &quote)?;
+        let quote = validate_quote(
+            &quote,
+            crate::ID,
+            a.buyer.key(),
+            request_id,
+            &a.config,
+            &a.instructions,
+        )?;
+        pay(
+            &a.buyer,
+            &a.treasury,
+            &a.system_program,
+            a.payment_mint.as_deref(),
+            a.buyer_token.as_deref(),
+            a.treasury_token.as_deref_mut(),
+            a.token_program.as_ref(),
+            &quote,
+        )?;
 
         let receipt = a.receipt.key();
         let (asset, serial) = issue_coin(
@@ -185,12 +191,12 @@ pub const QUOTE_TAG: &[u8; 8] = b"LUSQUOT1";
 pub const NATIVE_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
 
 /// Fixed little-endian quote layout signed by the registered quote key.
-struct Quote<'a> {
+pub struct Quote<'a> {
     bytes: &'a [u8],
     program: Pubkey,
     buyer: Pubkey,
-    mint: Pubkey,
-    amount: u64,
+    pub mint: Pubkey,
+    pub amount: u64,
     treasury: Pubkey,
     expires_at: i64,
     request_id: [u8; 16],
@@ -214,6 +220,28 @@ impl<'a> Quote<'a> {
             request_id: bytes[152..168].try_into().unwrap(),
         })
     }
+}
+
+pub fn validate_quote<'a>(
+    quote: &'a [u8],
+    program: Pubkey,
+    buyer: Pubkey,
+    request_id: [u8; 16],
+    config: &PaidConfig,
+    instructions: &AccountInfo,
+) -> Result<Quote<'a>> {
+    let quote = Quote::parse(quote)?;
+    verify_quote_signature(instructions, &config.quote_signer, quote.bytes)?;
+    require_keys_eq!(quote.program, program, DrawError::WrongProgram);
+    require_keys_eq!(quote.buyer, buyer, DrawError::WrongBuyer);
+    require!(quote.request_id == request_id, DrawError::WrongRequest);
+    require_keys_eq!(quote.treasury, config.treasury, DrawError::WrongTreasury);
+    require!(quote.amount > 0, DrawError::InsufficientPayment);
+    require!(
+        Clock::get()?.unix_timestamp <= quote.expires_at,
+        DrawError::QuoteExpired
+    );
+    Ok(quote)
 }
 
 /// Requires the previous top-level instruction to be a single Ed25519 verification of `quote`
@@ -257,32 +285,39 @@ fn verify_quote_signature(sysvar: &AccountInfo, signer: &Pubkey, quote: &[u8]) -
 }
 
 /// Moves the quoted amount from the buyer to the configured treasury.
-fn pay(a: &mut DrawPaid, quote: &Quote) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub fn pay<'info>(
+    buyer: &Signer<'info>,
+    treasury: &UncheckedAccount<'info>,
+    system: &Program<'info, System>,
+    payment_mint: Option<&InterfaceAccount<'info, Mint>>,
+    buyer_token: Option<&InterfaceAccount<'info, TokenAccount>>,
+    treasury_token: Option<&mut InterfaceAccount<'info, TokenAccount>>,
+    token_program: Option<&Interface<'info, TokenInterface>>,
+    quote: &Quote,
+) -> Result<()> {
     if quote.mint == NATIVE_MINT {
         require!(
-            a.payment_mint.is_none()
-                && a.buyer_token.is_none()
-                && a.treasury_token.is_none()
-                && a.token_program.is_none(),
+            payment_mint.is_none()
+                && buyer_token.is_none()
+                && treasury_token.is_none()
+                && token_program.is_none(),
             DrawError::WrongMint
         );
         return system_program::transfer(
             CpiContext::new(
-                a.system_program.key(),
+                system.key(),
                 system_program::Transfer {
-                    from: a.buyer.to_account_info(),
-                    to: a.treasury.to_account_info(),
+                    from: buyer.to_account_info(),
+                    to: treasury.to_account_info(),
                 },
             ),
             quote.amount,
         );
     }
-    let (Some(mint), Some(from), Some(to), Some(token_program)) = (
-        a.payment_mint.as_ref(),
-        a.buyer_token.as_ref(),
-        a.treasury_token.as_mut(),
-        a.token_program.as_ref(),
-    ) else {
+    let (Some(mint), Some(from), Some(to), Some(token_program)) =
+        (payment_mint, buyer_token, treasury_token, token_program)
+    else {
         return err!(DrawError::WrongMint);
     };
     require_keys_eq!(mint.key(), quote.mint, DrawError::WrongMint);
@@ -296,7 +331,7 @@ fn pay(a: &mut DrawPaid, quote: &Quote) -> Result<()> {
     require_keys_eq!(
         to.key(),
         get_associated_token_address_with_program_id(
-            &a.config.treasury,
+            &treasury.key(),
             &quote.mint,
             &token_program.key()
         ),
@@ -310,7 +345,7 @@ fn pay(a: &mut DrawPaid, quote: &Quote) -> Result<()> {
                 from: from.to_account_info(),
                 mint: mint.to_account_info(),
                 to: to.to_account_info(),
-                authority: a.buyer.to_account_info(),
+                authority: buyer.to_account_info(),
             },
         ),
         quote.amount,

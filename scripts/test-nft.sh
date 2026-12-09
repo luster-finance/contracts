@@ -9,6 +9,12 @@ if [[ ! -f "$core" ]]; then
   mv "$core.tmp" "$core"
 fi
 echo "5b4dacdae4af476d3c9d8aa6712883f559ba0e13705f9b244d96d1fd0dd56ce5  $core" | shasum -a 256 -c -
+orao="$cache/orao.so"
+if [[ ! -f "$orao" ]]; then
+  solana -u devnet program dump VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y "$orao.tmp"
+  mv "$orao.tmp" "$orao"
+fi
+echo "fe879afa2f899ad0fa2efbc876bccfea0529d89df4c1d46963292f9e05675330  $orao" | shasum -a 256 -c -
 scratch=$(mktemp -d)
 pid=
 cleanup() {
@@ -23,6 +29,8 @@ payer=$(solana-keygen pubkey "$scratch/payer.json")
 program=$(bun -p "(await Bun.file('client/idl/coin_draw.json').json()).address")
 solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" \
   --mint "$payer" --upgradeable-program "$program" nft/target/deploy/coin_draw.so "$payer" \
+  --upgradeable-program 23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf nft/target/deploy/inventory_draw.so "$payer" \
+  --bpf-program VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y "$orao" \
   --bpf-program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d "$core" >"$scratch/validator.log" 2>&1 &
 pid=$!
 ready=false
