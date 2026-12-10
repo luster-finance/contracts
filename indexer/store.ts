@@ -1,9 +1,11 @@
 import { Database } from 'bun:sqlite';
 import type { Entities, Head, Kind, Page, StreamChange } from './model';
+import { expireOrders } from './market';
 import { project } from './project';
 import { decodeTransaction, type Fact } from './decode';
 
 export type Block = Head & {
+  blockTime?: number | null;
   parent: Head;
   transactions: ({ signature: string } & ({ facts: Fact[] } | { raw: unknown }))[];
 };
@@ -37,6 +39,11 @@ export class Store {
       CREATE INDEX IF NOT EXISTS by_oracle ON entities(kind,randomness);
       CREATE INDEX IF NOT EXISTS by_position ON entities(json_extract(body,'$.tier'),json_extract(body,'$.serial')) WHERE kind='prize' AND json_extract(body,'$.available')=1;
       CREATE INDEX IF NOT EXISTS by_recent ON entities(kind,recent DESC,id);
+      CREATE INDEX IF NOT EXISTS orders_expiry ON entities(kind,CAST(json_extract(body,'$.expiry') AS INTEGER)) WHERE json_extract(body,'$.status')='open';
+      CREATE INDEX IF NOT EXISTS market_asset ON entities(kind,json_extract(body,'$.asset'),id);
+      CREATE INDEX IF NOT EXISTS market_collection ON entities(kind,json_extract(body,'$.collection'),json_extract(body,'$.mint'),id);
+      CREATE INDEX IF NOT EXISTS market_design ON entities(kind,json_extract(body,'$.design'),id);
+      CREATE INDEX IF NOT EXISTS market_seller ON entities(kind,json_extract(body,'$.seller'),id);
       CREATE TABLE IF NOT EXISTS undo(slot INTEGER,kind TEXT,id TEXT,body TEXT,PRIMARY KEY(slot,kind,id));
       CREATE TABLE IF NOT EXISTS feed(cursor INTEGER PRIMARY KEY AUTOINCREMENT,slot INTEGER,action TEXT,payload TEXT);
     `);
@@ -153,7 +160,7 @@ export class Store {
         )
           throw Error('Block does not extend indexed history');
         this.db.query('INSERT INTO blocks(slot,hash) VALUES(?,?)').run(block.slot, block.hash);
-        for (const tx of block.transactions) {
+        for (const [txIndex, tx] of block.transactions.entries()) {
           const facts =
             'facts' in tx
               ? tx.facts
@@ -161,8 +168,12 @@ export class Store {
                   prize: (id) => !!id && !!this.get('prize', id),
                   randomness: (id) => !!id && !!this.lookup('draw', 'randomness', id),
                 });
-          for (const fact of facts) project(this, block.slot, tx.signature, fact);
+          for (const [i, fact] of facts.entries()) {
+            const position = [block.slot, txIndex, i].map((n) => String(n).padStart(16, '0')).join('.');
+            project(this, block.slot, tx.signature, fact, position);
+          }
         }
+        if (block.blockTime != null) expireOrders(this, block.slot, block.blockTime);
         if (this.changes.size) this.emit(block.slot, 'update');
       })
       .immediate();

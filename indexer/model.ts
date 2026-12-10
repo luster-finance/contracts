@@ -1,3 +1,4 @@
+import type { MarketEvent } from './market-events';
 // Decimal token amounts and randomness stay lossless across JSON clients.
 export type Payment = { mint: string; amount: string };
 export type MachineConfig = {
@@ -67,7 +68,42 @@ export type Redemption = {
   slot: number;
 };
 export type User = { id: string };
+type MarketData<K extends MarketEvent['kind']> = Extract<MarketEvent, { kind: K }>;
+type OrderStatus = 'open' | 'expired' | 'cancelled' | 'filled';
+export type Listing = MarketData<'Listed' | 'ListingUpdated'> & {
+  id: string;
+  tier: string | null;
+  status: OrderStatus;
+};
+export type Offer = Omit<MarketData<'OfferMade'>, 'asset' | 'collection'> & {
+  id: string;
+  asset: string | null;
+  collection: string | null;
+  status: OrderStatus;
+};
+export type Sale = MarketData<'Sold'> & { id: string; slot: number; signature: string; tier: string | null };
+export type WalletActivity = {
+  id: string;
+  slot: number;
+  signature: string;
+  kind: MarketEvent['kind'];
+  order: string;
+  buyer: string | null;
+  seller: string | null;
+  asset: string | null;
+};
+export type PriceHistory = {
+  sales: Page<Sale>;
+  references: { kind: 'declared-value'; asset: string; mint: string; amount: string }[];
+  nextReference: string | null;
+};
 export type Entities = {
+  market: MarketData<'ConfigUpdated'> & { id: string };
+  identity: { id: string; collection: string; design: string };
+  listing: Listing;
+  offer: Offer;
+  sale: Sale;
+  activity: WalletActivity;
   pool: Pool;
   tier: Tier;
   prize: Prize;

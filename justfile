@@ -19,6 +19,8 @@ deploy-devnet:
 
 build-nft:
     anchor build --ignore-keys --arch v3 --tools-version v1.57
+    cmp target/idl/marketplace.json client/idl/marketplace.json
+    cmp target/types/marketplace.ts client/types/marketplace.ts
     cmp target/idl/coin_nft.json client/idl/coin_nft.json
     cmp target/idl/coin_draw.json client/idl/coin_draw.json
     cmp target/idl/inventory_draw.json client/idl/inventory_draw.json

@@ -1,3 +1,4 @@
+import { floor, history, marketPage, type Filters } from './market';
 import type { Store } from './store';
 import type { Kind, Snapshot } from './model';
 
@@ -109,6 +110,27 @@ export function api(db: Store, ready: () => boolean) {
       const result: Snapshot<T> = { head: db.head(), finalized: db.head(true), cursor: db.cursor(), data };
       return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
     }
+    const filters: Filters = {};
+    for (const field of ['asset', 'collection', 'tier', 'mint', 'design', 'wallet'] as const) {
+      const value = url.searchParams.get(field);
+      if (value !== null) filters[field] = value;
+    }
+    if (resource === 'floor' && !id)
+      return filters.mint ? json(floor(db, filters)) : error(400, 'Specify a payment mint');
+    if (resource === 'price-history' && (id === 'coin' || id === 'design') && sub)
+      return filters.mint
+        ? json(history(db, id === 'coin' ? 'asset' : 'design', sub, filters.mint, limit, after))
+        : error(400, 'Specify a payment mint');
+    if (resource === 'users' && id && sub === 'activity')
+      return json(marketPage(db, 'activity', { wallet: id }, limit, after));
+    if (resource === 'listings' || resource === 'offers' || resource === 'sales') {
+      const k = resource === 'listings' ? 'listing' : resource === 'offers' ? 'offer' : 'sale';
+      if (sub) return error(404, 'Unknown route');
+      if (!id) return json(marketPage(db, k, filters, limit, after));
+      const item = db.get(k, id);
+      return item ? json(item) : error(404, 'Unknown entity');
+    }
+    if (resource === 'market' && !id) return json(db.get('market', 'market'));
     if (resource === 'recent-draws' && !id) return json(db.recent(limit));
     if (!Object.hasOwn(lists, resource)) return error(404, 'Unknown resource');
     const kind = lists[resource as keyof typeof lists];

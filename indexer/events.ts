@@ -1,7 +1,7 @@
 // Anchor event layouts from LUS-42 inventory_draw IDL at 9fd5bfa.
 import bs58 from 'bs58';
 
-class Reader {
+export class Reader {
   private offset = 8;
   constructor(private readonly data: Buffer) {}
   private take(n: number) {
@@ -15,6 +15,9 @@ class Reader {
   }
   u64() {
     return this.take(8).readBigUInt64LE().toString();
+  }
+  i64() {
+    return this.take(8).readBigInt64LE().toString();
   }
   u128() {
     const b = this.take(16);
