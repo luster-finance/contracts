@@ -1,4 +1,4 @@
-// Anchor event layouts from LUS-42 inventory_draw IDL at 691cb846.
+// Anchor event layouts from LUS-42 inventory_draw IDL at 9fd5bfa.
 import bs58 from 'bs58';
 
 class Reader {
@@ -15,6 +15,10 @@ class Reader {
   }
   u64() {
     return this.take(8).readBigUInt64LE().toString();
+  }
+  u128() {
+    const b = this.take(16);
+    return ((b.readBigUInt64LE(8) << 64n) | b.readBigUInt64LE(0)).toString();
   }
   u32() {
     return this.take(4).readUInt32LE();
@@ -74,6 +78,7 @@ export function decodeEvent(data: Buffer) {
         asset: r.pubkey(),
         declared_value: r.u64(),
         buyback_amount: r.u64(),
+        available_before: Array.from({ length: 4 }, () => r.u128()),
       };
       break;
     case '7942d69a691efa42':
