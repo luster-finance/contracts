@@ -1,4 +1,5 @@
 import { testMachines } from './machines';
+import { testTokenReservations } from './inventory-payments';
 import assert from 'node:assert/strict';
 import { checkInventory, observeFulfillment } from '../indexer/localnet';
 import { readFileSync } from 'node:fs';
@@ -15,7 +16,12 @@ import {
   Ed25519Program,
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
-import { initializePaidInstruction, nativeMint } from '../client/payments.mjs';
+import {
+  initializePaidInstruction,
+  nativeMint,
+  readPaidConfig,
+  updatePaidConfigInstruction,
+} from '../client/payments.mjs';
 import {
   inventorySize,
   oracleNetwork,
@@ -126,8 +132,20 @@ await testMachines(c, admin, buyer, treasury.publicKey, fulfillOracle);
 await send(
   admin,
   await initializeInventory(c, admin.publicKey),
-  await initializePaidInstruction(c, admin.publicKey, admin.publicKey, treasury.publicKey),
+  await initializePaidInstruction(c, admin.publicKey, oracle.publicKey, admin.publicKey),
 );
+const initialConfig = await readPaidConfig(c);
+assert.ok(initialConfig);
+await assert.rejects(
+  send(buyer, await updatePaidConfigInstruction(c, buyer.publicKey, buyer.publicKey, buyer.publicKey)),
+  /Unauthorized/,
+);
+assert.deepEqual(await readPaidConfig(c), initialConfig);
+await send(admin, await updatePaidConfigInstruction(c, admin.publicKey, admin.publicKey, treasury.publicKey));
+const configured = await readPaidConfig(c);
+assert.ok(configured);
+assert.ok(configured.admin.equals(admin.publicKey));
+assert.ok(configured.quoteSigner.equals(admin.publicKey) && configured.treasury.equals(treasury.publicKey));
 for (let i = 1; i <= inventorySize; i += 5) {
   await send(
     admin,
@@ -224,7 +242,8 @@ for (const address of pool.queue) {
 assert.equal(winners.size, 2);
 assert.equal(await nextSettlement(c, admin.publicKey), null);
 // Reserve every remaining ticket; the 101st request must fail before the oracle fee.
-for (let i = 2; i < inventorySize; i += 3) {
+await testTokenReservations(c, admin, buyer, treasury.publicKey, (quote) => signBytes(admin, quote));
+for (let i = 3; i < inventorySize; i += 3) {
   const batch = await Promise.all(
     Array.from({ length: Math.min(3, inventorySize - i) }, () =>
       requestInstructions(c, buyer.publicKey, crypto.getRandomValues(new Uint8Array(16))),

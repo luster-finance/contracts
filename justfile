@@ -24,11 +24,6 @@ deploy-devnet-payments:
 setup-paid-devnet quote_signer treasury:
     bun scripts/paid-devnet.ts setup "$1" "$2"
 
-deploy-devnet-inventory:
-    test "$(solana -u devnet genesis-hash)" = "$(bun -p "(await Bun.file('client/clusters.json').json()).devnet.genesisHash")"
-    test "$(solana-keygen pubkey "${INVENTORY_PROGRAM_KEY:?Set INVENTORY_PROGRAM_KEY}")" = "$(bun -p "(await Bun.file('client/idl/inventory_draw.json').json()).address")"
-    solana -u devnet -k "${DEMO_PAYER:?Set DEMO_PAYER}" program deploy target/deploy/inventory_draw.so --program-id "$INVENTORY_PROGRAM_KEY" --upgrade-authority "$DEMO_PAYER" --buffer "${INVENTORY_BUFFER:?Set INVENTORY_BUFFER}" --with-compute-unit-price 20000 --max-sign-attempts 30 --output json
-
 seed-devnet-inventory:
     bun scripts/inventory-devnet.ts seed
 
