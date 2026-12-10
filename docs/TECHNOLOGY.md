@@ -21,11 +21,11 @@ V3 pre-mints into a different Core collection. Its pool PDA owns unsold assets a
 
 Weighted machines use the existing inventory program ID and a separate `machine` seed namespace. Each machine controls registered assets and its settlement-mint treasury. Individual ticket PDAs escrow payments until fulfillment or refund. The upgrade authority creates a machine and assigns its admin. The V2 paid config is independent of machine pricing. [Machine interfaces](../client/MACHINES.md) · [Authority and threat model](MACHINE-THREAT-MODEL.md)
 
-Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt and Clippy, Bun 1.4.4, Node 24+ and just. Check the active CLI binaries with `solana --version` and `anchor --version`. From the root:
+Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt and Clippy, Bun 1.4.4, Node 24+ and just. Run `just doctor` to check the active validator and Anchor CLI. From the root:
 
 | Command | Result |
 | --- | --- |
-| `just doctor` | Prints the validator and Anchor CLI versions on `PATH`. |
+| `just doctor` | Fails unless the validator and Anchor CLI on `PATH` are the pinned versions. |
 | `just verify` | CI and pre-push gate. Runs `quality`, `check` and `check-nft`. |
 | `just quality` | Frozen Bun install, formatting, lint, strict typecheck, generated ESM comparison and Rust Clippy. |
 | `just check` | V1 SBF build, host test and local validator depletion of all 32 allocations. |

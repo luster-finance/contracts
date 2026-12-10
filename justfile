@@ -4,10 +4,18 @@ set positional-arguments
 build:
     cd legacy/gacha-v1 && cargo build-sbf --arch v3 --tools-version v1.57 -- --locked
 
-# Print the on-chain tool versions on PATH.
+# Fail unless the on-chain tools on PATH match the pinned versions.
 doctor:
-    solana-test-validator --version
-    anchor --version
+    #!/usr/bin/env bash
+    status=0
+    check() {
+      actual=$("$1" --version 2>&1) || actual="$1 is not runnable"
+      echo "$actual"
+      [[ " $actual " == *" $2 "* ]] || { echo "expected $1 $2" >&2; status=1; }
+    }
+    check solana-test-validator 4.4.2
+    check anchor 1.2.2
+    exit "$status"
 
 check: build
     cd legacy/gacha-v1 && cargo fmt --check
