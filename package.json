@@ -21,9 +21,9 @@
     "generate:clients": "bun scripts/emit-clients.ts",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings client/*.mts scripts/*.ts tests/*.ts indexer/*.ts",
-    "format:check": "oxfmt --check client/*.mts scripts/*.ts tests/*.ts indexer/*.ts && cargo fmt --all --check && cargo fmt --manifest-path legacy/gacha-v1/Cargo.toml --check",
-    "check": "bun run format:check && bun run lint && bun run typecheck && bun scripts/emit-clients.ts --check",
-    "format": "oxfmt --write client/*.mts scripts/*.ts tests/*.ts indexer/*.ts && cargo fmt --all && cargo fmt --manifest-path legacy/gacha-v1/Cargo.toml && bun run generate:clients",
+    "format:check": "oxfmt --check client/*.mts scripts/*.ts tests/*.ts indexer/*.ts && cargo fmt --all --check",
+    "check": "bun scripts/check-names.ts && bun run format:check && bun run lint && bun run typecheck && bun scripts/emit-clients.ts --check",
+    "format": "oxfmt --write client/*.mts scripts/*.ts tests/*.ts indexer/*.ts && cargo fmt --all && bun run generate:clients",
     "hooks:install": "lefthook install"
   },
   "devDependencies": {

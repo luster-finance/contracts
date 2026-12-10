@@ -8,7 +8,7 @@ import {
   type PartiallyDecodedInstruction,
   PublicKey,
 } from '@solana/web3.js';
-import { coreProgram } from '../client/coin-nft.mjs';
+import { coreProgram } from '../client/payments.mjs';
 import {
   assetAddress,
   collectionAddress,
@@ -24,7 +24,7 @@ import {
   selectSerial,
   appendInventoryHash,
 } from '../client/inventory-draw.mjs';
-import manifest from '../client/inventory-devnet.json' with { type: 'json' };
+const manifest = await Bun.file('client/inventory-devnet.json').json();
 import networks from '../client/clusters.json' with { type: 'json' };
 
 // A read-only replay of a finalized draw, including its provider's individual signatures.

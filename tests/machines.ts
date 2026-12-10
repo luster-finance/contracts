@@ -26,7 +26,7 @@ import {
   TransactionInstruction,
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
-import { coreProgram, nativeMint } from '../client/coin-nft.mjs';
+import { coreProgram, nativeMint } from '../client/payments.mjs';
 import {
   encodeBuybackOffer,
   encodeMachineQuote,

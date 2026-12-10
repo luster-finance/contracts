@@ -2,10 +2,8 @@ import { createHash } from 'node:crypto';
 import bs58 from 'bs58';
 import { PublicKey } from '@solana/web3.js';
 import { z } from 'zod';
-import gacha from '../client/idl/coin_draw.json';
 import inventory from '../client/idl/inventory_draw.json';
-import nft from '../client/idl/coin_nft.json';
-import { coreProgram, paidInventoryAddress } from '../client/coin-nft.mjs';
+import { coreProgram } from '../client/payments.mjs';
 import { oraoProgram } from '../client/inventory-draw.mjs';
 import { decodeEvent, type MachineEvent } from './events';
 import type { Payment } from './model';
@@ -29,7 +27,7 @@ const txSchema = z.object({
 });
 export const oracle = oraoProgram.toBase58();
 const core = coreProgram.toBase58();
-const legacyInventory = inventory.instructions.filter((i) =>
+const poolInstructions = inventory.instructions.filter((i) =>
   ['initialize', 'seed', 'request', 'settle'].includes(i.name),
 );
 const machineInstructions = new Map(
@@ -53,17 +51,16 @@ const machineInstructions = new Map(
     event,
   ]),
 );
-const watched = new Set([marketProgram, gacha.address, inventory.address, nft.address, oracle, core]);
+const watched = new Set([marketProgram, inventory.address, oracle, core]);
 const fulfillTag = createHash('sha256').update('event:Fulfill').digest().subarray(0, 8);
 const native: Payment = { mint: '11111111111111111111111111111111', amount: '0' };
 export type Fact =
   | { kind: 'market'; event: MarketEvent }
-  | { kind: 'paidConfig'; quoteSigner: string; treasury: string; pool: string }
   | { kind: 'machine'; event: MachineEvent }
-  | { kind: 'initialize'; id: string; version: 'v2' | 'v3' }
+  | { kind: 'initialize'; id: string }
   | { kind: 'seed'; pool: string; asset: string; serial: number; name: string }
   | {
-      kind: 'request' | 'instant';
+      kind: 'request';
       id: string;
       pool: string;
       buyer: string;
@@ -82,12 +79,9 @@ function instruction(program: string, accounts: string[], bytes: Buffer): Fact[]
       return [{ kind: 'owner', asset: accounts[0], owner: bytes[0] === 12 ? null : accounts[4] }];
     return [];
   }
-  if (program !== gacha.address && program !== inventory.address) return [];
-  const v3 = program === inventory.address;
-  const def = (v3 ? legacyInventory : gacha.instructions).find((i) =>
-    bytes.subarray(0, 8).equals(Buffer.from(i.discriminator)),
-  );
-  if (!def && v3 && machineInstructions.has(bytes.subarray(0, 8).toString('hex'))) return [];
+  if (program !== inventory.address) return [];
+  const def = poolInstructions.find((i) => bytes.subarray(0, 8).equals(Buffer.from(i.discriminator)));
+  if (!def && machineInstructions.has(bytes.subarray(0, 8).toString('hex'))) return [];
   if (!def) throw Error('Unknown instruction for ' + program + ' ' + bytes.subarray(0, 8).toString('hex'));
   function account(name: string) {
     const key = accounts[def!.accounts.findIndex((a) => a.name === name)];
@@ -96,7 +90,7 @@ function instruction(program: string, accounts: string[], bytes: Buffer): Fact[]
   }
   switch (def.name) {
     case 'initialize':
-      return [{ kind: 'initialize', id: account(v3 ? 'pool' : 'inventory'), version: v3 ? 'v3' : 'v2' }];
+      return [{ kind: 'initialize', id: account('pool') }];
     case 'seed':
       return [
         {
@@ -107,20 +101,18 @@ function instruction(program: string, accounts: string[], bytes: Buffer): Fact[]
           name: bytes.toString('utf8', 13, 13 + bytes.readUInt32LE(9)),
         },
       ];
-    case 'request':
-    case 'draw':
-    case 'draw_paid': {
-      const paid = def.name === 'draw_paid' || (v3 && bytes.readUInt8(24) === 1);
-      const quote = bytes.subarray(v3 ? 29 : 28);
+    case 'request': {
+      const paid = bytes.readUInt8(24) === 1;
+      const quote = bytes.subarray(29);
       return [
         {
-          kind: v3 ? 'request' : 'instant',
+          kind: 'request',
           id: account('receipt'),
-          pool: account(v3 ? 'pool' : 'inventory'),
-          buyer: account(def.name === 'draw' ? 'recipient' : 'buyer'),
+          pool: account('pool'),
+          buyer: account('buyer'),
           requestId: bytes.subarray(8, 24).toString('hex'),
-          randomness: v3 ? account('randomness') : null,
-          asset: v3 ? null : account('asset'),
+          randomness: account('randomness'),
+          asset: null,
           payment: paid
             ? { mint: bs58.encode(quote.subarray(72, 104)), amount: quote.readBigUInt64LE(104).toString() }
             : native,
@@ -129,19 +121,6 @@ function instruction(program: string, accounts: string[], bytes: Buffer): Fact[]
     }
     case 'settle':
       return [{ kind: 'settle', id: account('receipt'), asset: account('asset') }];
-    case 'initialize_paid':
-    case 'update_paid_config': {
-      const pool = paidInventoryAddress.toBase58();
-      const config: Fact = {
-        kind: 'paidConfig',
-        pool,
-        quoteSigner: bs58.encode(bytes.subarray(8, 40)),
-        treasury: bs58.encode(bytes.subarray(40, 72)),
-      };
-      return def.name === 'initialize_paid'
-        ? [{ kind: 'initialize', id: account('inventory'), version: 'v2' }, config]
-        : [config];
-    }
     default:
       throw Error('Unhandled instruction ' + def.name);
   }
@@ -166,12 +145,7 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
       const program = addresses[i.programIdIndex];
       if (program === core) return known.prize(addresses[i.accounts[0]]);
       if (program === oracle) return i.accounts.length >= 4 && known.randomness(addresses[i.accounts[3]]);
-      return (
-        program === marketProgram ||
-        program === gacha.address ||
-        program === inventory.address ||
-        program === nft.address
-      );
+      return program === marketProgram || program === inventory.address;
     })
   )
     return [];

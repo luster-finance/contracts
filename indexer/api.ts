@@ -91,8 +91,8 @@ export function api(db: Store, ready: () => boolean) {
     } catch {
       return error(400, 'Malformed path');
     }
-    const [version, resource, id, sub] = parts;
-    if (version !== 'v1' || parts.length > 4) return error(404, 'Unknown route');
+    const [resource, id, sub] = parts;
+    if (parts.length > 3) return error(404, 'Unknown route');
     if (resource === 'health')
       return Response.json(
         { ready: ready(), head: db.head(), finalized: db.head(true) },

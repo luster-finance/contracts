@@ -112,7 +112,7 @@ impl Machine {
 // Reject the short prefix before reducing modulo n. One digest supplies four words.
 // Each rejection is below 2^-30 for the largest possible weight sum.
 fn sample(output: &[u8; 64], domain: &[u8], n: u64) -> Result<u64> {
-    let digest = hashv(&[b"luster-machine/v1/select", domain, output]).to_bytes();
+    let digest = hashv(&[b"luster-machine/select", domain, output]).to_bytes();
     let threshold = n.wrapping_neg() % n;
     digest
         .as_chunks::<8>()

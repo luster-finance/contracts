@@ -3,7 +3,7 @@ import { Program } from '@anchor-lang/core';
 import { sha256 } from '@noble/hashes/sha256';
 import { Buffer } from 'buffer';
 import { Ed25519Program, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, } from '@solana/web3.js';
-import { associatedTokenAddress, coreProgram, decodeQuote, encodeQuote, nativeMint, paidConfigAddress, } from './coin-nft.mjs';
+import { associatedTokenAddress, coreProgram, decodeQuote, encodeQuote, nativeMint, paidConfigAddress, } from './payments.mjs';
 import idl from './idl/inventory_draw.json' with { type: 'json' };
 export const inventoryProgram = new PublicKey(idl.address);
 export const oraoProgram = new PublicKey('VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y');
@@ -26,11 +26,11 @@ export function receiptAddress(buyer, requestId) {
     return pda(inventoryProgram, bytes('request'), buyer.toBuffer(), requestId);
 }
 export function oracleAddress(root, receipt) {
-    const seed = digest('luster-v3/request', root, receipt.toBuffer());
+    const seed = digest('luster-inventory/request', root, receipt.toBuffer());
     return { seed, randomness: pda(oraoProgram, bytes('orao-vrf-randomness-request'), seed) };
 }
 export function appendInventoryHash(root, serial, metadataHash) {
-    return digest('luster-v3/inventory', root, [serial], assetAddress(serial).toBytes(), metadataHash);
+    return digest('luster-inventory/inventory', root, [serial], assetAddress(serial).toBytes(), metadataHash);
 }
 export function selectSerial(output, available) {
     const mask = BigInt(available.toString());
@@ -41,7 +41,7 @@ export function selectSerial(output, available) {
     for (let round = 0;; round++) {
         const counter = Buffer.alloc(4);
         counter.writeUInt32LE(round);
-        const hash = digest('luster-v3/select', output, counter);
+        const hash = digest('luster-inventory/select', output, counter);
         for (let i = 0; i < 32; i += 4) {
             const value = hash.readUInt32LE(i);
             if (value >= threshold)
@@ -50,9 +50,7 @@ export function selectSerial(output, available) {
     }
 }
 export function encodeInventoryQuote(fields) {
-    const quote = encodeQuote(fields);
-    inventoryProgram.toBuffer().copy(quote, 8);
-    return quote;
+    return encodeQuote(inventoryProgram, fields);
 }
 const le64 = (n) => {
     const encoded = Buffer.alloc(8);
@@ -76,15 +74,15 @@ export function machineTicket(pool, buyer, id) {
     return pda(inventoryProgram, bytes('ticket'), pool.toBytes(), buyer.toBytes(), id);
 }
 export function machineOracle(receipt, version) {
-    const seed = digest('luster-machine/v1/request', receipt.toBytes(), le64(version));
+    const seed = digest('luster-machine/request', receipt.toBytes(), le64(version));
     return { seed, randomness: pda(oraoProgram, bytes('orao-vrf-randomness-request'), seed) };
 }
 export function encodeBuybackOffer(receipt, ticket, currencyMint, expiresSlot) {
-    return digest('luster-machine/v1/buyback', inventoryProgram.toBytes(), ticket.pool.toBytes(), receipt.toBytes(), ticket.buyer.toBytes(), ticket.asset.toBytes(), currencyMint.toBytes(), le64(BigInt(ticket.buybackAmount.toString())), le64(expiresSlot));
+    return digest('luster-machine/buyback', inventoryProgram.toBytes(), ticket.pool.toBytes(), receipt.toBytes(), ticket.buyer.toBytes(), ticket.asset.toBytes(), currencyMint.toBytes(), le64(BigInt(ticket.buybackAmount.toString())), le64(expiresSlot));
 }
 export function encodeMachineQuote(pool, state, fields) {
     const treasury = machineTicket(pool, fields.buyer, fields.requestId);
-    const commitment = digest('luster-machine/v1/quote', pool.toBytes(), fields.requestId, le64(BigInt(state.version.toString())), state.currencyMint.toBytes(), [state.decimals], le64(BigInt(state.price.toString())));
+    const commitment = digest('luster-machine/quote', pool.toBytes(), fields.requestId, le64(BigInt(state.version.toString())), state.currencyMint.toBytes(), [state.decimals], le64(BigInt(state.price.toString())));
     return encodeInventoryQuote({ ...fields, treasury, requestId: commitment.subarray(0, 16) });
 }
 /** Replay the two independent rejection samples using the receipt's pre-draw inventory. */
@@ -93,7 +91,7 @@ export function replayMachineDraw(output, ticket) {
         throw new RangeError('Expected 64 ORAO bytes');
     const sample = (domain, bound) => {
         const n = BigInt(bound), threshold = (1n << 64n) % n;
-        const hash = digest('luster-machine/v1/select', domain, output);
+        const hash = digest('luster-machine/select', domain, output);
         for (let i = 0; i < 32; i += 8) {
             const value = hash.readBigUInt64LE(i);
             if (value >= threshold)

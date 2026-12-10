@@ -7,7 +7,7 @@ export async function observeFulfillment(id: string) {
   if (!base) return;
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
-  const stream = await fetch(base + '/v1/stream', { signal });
+  const stream = await fetch(base + '/stream', { signal });
   assert.equal(stream.status, 200);
   return async (
     { signature, at: confirmed }: { signature: string; at: number },
@@ -27,7 +27,7 @@ export async function observeFulfillment(id: string) {
           if (!line) continue;
           const change: StreamChange = JSON.parse(line.slice(6));
           if (!change.keys.draw?.includes(id)) continue;
-          const res = await fetch(base + '/v1/draws/' + id, { signal });
+          const res = await fetch(base + '/draws/' + id, { signal });
           const { data }: Snapshot<Draw> = await res.json();
           if (data.signature !== signature) continue;
           assert.equal(data.status, 'fulfilled');
@@ -53,7 +53,7 @@ export async function checkInventory(pool: string, buyer: string, assets: Set<st
   if (!base) return;
   const deadline = performance.now() + 20000;
   while (performance.now() < deadline) {
-    const res = await fetch(base + '/v1/pools/' + pool);
+    const res = await fetch(base + '/pools/' + pool);
     if (res.ok) {
       const { data }: Snapshot<Pool> = await res.json();
       if (data.requested === 100) {
@@ -61,7 +61,7 @@ export async function checkInventory(pool: string, buyer: string, assets: Set<st
         assert.equal(data.remaining, 98);
         assert.equal(data.open, false);
         const inventory: Snapshot<Page<Prize>> = await (
-          await fetch(base + '/v1/users/' + buyer + '/inventory')
+          await fetch(base + '/users/' + buyer + '/inventory')
         ).json();
         assert.deepEqual(
           new Set(inventory.data.items.filter((p) => p.pool === pool).map((p) => p.id)),
@@ -71,7 +71,7 @@ export async function checkInventory(pool: string, buyer: string, assets: Set<st
         let after: string | null = '';
         do {
           const page: Snapshot<Page<Draw>> = await (
-            await fetch(base + '/v1/users/' + buyer + '/pulls?limit=100&after=' + after)
+            await fetch(base + '/users/' + buyer + '/pulls?limit=100&after=' + after)
           ).json();
           draws.push(...page.data.items.filter((d) => d.pool === pool));
           after = page.data.next;

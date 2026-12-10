@@ -1,6 +1,5 @@
 [workspace]
 members = ["programs/*"]
-exclude = ["legacy/gacha-v1"]
 resolver = "2"
 
 [profile.release]

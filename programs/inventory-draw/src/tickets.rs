@@ -17,7 +17,7 @@ pub fn request(ctx: Context<RequestTicket>, request_id: [u8; 16], quote: Vec<u8>
     let receipt = t.key();
     let buyer = a.buyer.key();
     let digest = hashv(&[
-        b"luster-machine/v1/quote",
+        b"luster-machine/quote",
         pool.as_ref(),
         &request_id,
         &p.version.to_le_bytes(),
@@ -26,12 +26,12 @@ pub fn request(ctx: Context<RequestTicket>, request_id: [u8; 16], quote: Vec<u8>
         &p.price.to_le_bytes(),
     ])
     .to_bytes();
-    let config = coin_draw::PaidConfig {
+    let config = payments::PaidConfig {
         admin: p.admin,
         quote_signer: p.quote_signer,
         treasury: receipt,
     };
-    let q = coin_draw::validate_quote(
+    let q = payments::validate_quote(
         &quote,
         crate::ID,
         buyer,
@@ -63,7 +63,7 @@ pub fn request(ctx: Context<RequestTicket>, request_id: [u8; 16], quote: Vec<u8>
             MachineError::InvalidPayment
         );
     }
-    coin_draw::pay(
+    payments::pay(
         &a.buyer,
         &t.to_account_info(),
         &a.system_program,
@@ -74,7 +74,7 @@ pub fn request(ctx: Context<RequestTicket>, request_id: [u8; 16], quote: Vec<u8>
         &q,
     )?;
     let seed = hashv(&[
-        b"luster-machine/v1/request",
+        b"luster-machine/request",
         receipt.as_ref(),
         &p.version.to_le_bytes(),
     ])
@@ -228,7 +228,7 @@ pub fn claim(ctx: Context<ClaimPayment>) -> Result<()> {
     let refunded = t.state == TicketState::Refunded;
     let recipient = if refunded { t.buyer } else { t.treasury };
     require_keys_eq!(recipient, a.recipient.key(), MachineError::InvalidPayment);
-    if t.payment_mint == coin_draw::NATIVE_MINT {
+    if t.payment_mint == payments::NATIVE_MINT {
         require!(
             a.payment_mint.is_none()
                 && a.escrow_token.is_none()
@@ -322,7 +322,7 @@ pub fn buyback(ctx: Context<Buyback>, position: u8, expires_slot: u64) -> Result
     );
     require_keys_eq!(t.asset, a.core.asset.key(), MachineError::InvalidPrize);
     let offer = hashv(&[
-        b"luster-machine/v1/buyback",
+        b"luster-machine/buyback",
         crate::ID.as_ref(),
         t.pool.as_ref(),
         t.key().as_ref(),
@@ -332,7 +332,7 @@ pub fn buyback(ctx: Context<Buyback>, position: u8, expires_slot: u64) -> Result
         &t.buyback_amount.to_le_bytes(),
         &expires_slot.to_le_bytes(),
     ]);
-    coin_draw::verify_quote_signature(&a.instructions, &p.quote_signer, offer.as_ref())?;
+    payments::verify_quote_signature(&a.instructions, &p.quote_signer, offer.as_ref())?;
     a.core.admit(p.key(), t.buyer)?;
     p.insert(t.tier, position, t.declared_value)?;
     a.core.transfer(

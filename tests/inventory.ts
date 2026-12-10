@@ -15,7 +15,7 @@ import {
   Ed25519Program,
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
-import { updatePaidConfigInstruction, nativeMint } from '../client/coin-nft.mjs';
+import { initializePaidInstruction, nativeMint } from '../client/payments.mjs';
 import {
   inventorySize,
   oracleNetwork,
@@ -126,7 +126,7 @@ await testMachines(c, admin, buyer, treasury.publicKey, fulfillOracle);
 await send(
   admin,
   await initializeInventory(c, admin.publicKey),
-  await updatePaidConfigInstruction(c, admin.publicKey, admin.publicKey, treasury.publicKey),
+  await initializePaidInstruction(c, admin.publicKey, admin.publicKey, treasury.publicKey),
 );
 for (let i = 1; i <= inventorySize; i += 5) {
   await send(
@@ -152,19 +152,30 @@ async function readAsset(serial: number) {
   });
 }
 const ids = [crypto.randomUUID(), crypto.randomUUID()].map((s) => Buffer.from(s.replaceAll('-', ''), 'hex'));
-const quote = encodeInventoryQuote({
+const quoteFields = {
   buyer: buyer.publicKey,
   mint: nativeMint,
   amount: 15000n,
   treasury: treasury.publicKey,
   expiresAt: Math.floor(Date.now() / 1000) + 600,
   requestId: ids[1],
-});
+};
+const quote = encodeInventoryQuote(quoteFields);
 const paid = { quote, signature: signBytes(admin, quote), quoteSigner: admin.publicKey };
 const requests = await Promise.all(
   ids.map((id, i) => requestInstructions(c, buyer.publicKey, id, i ? paid : null)),
 );
 const baseline = await c.getBalance(treasury.publicKey);
+const expired = encodeInventoryQuote({ ...quoteFields, expiresAt: 0 });
+const expiredRequest = await requestInstructions(c, buyer.publicKey, ids[1], {
+  quote: expired,
+  signature: signBytes(admin, expired),
+  quoteSigner: admin.publicKey,
+});
+await assert.rejects(send(buyer, ...expiredRequest), /QuoteExpired/);
+await assert.rejects(send(buyer, requests[1][1]), /MissingQuoteSignature/);
+assert.equal((await readPool(c))?.queue.length, 0);
+assert.equal(await c.getBalance(treasury.publicKey), baseline);
 await Promise.all(requests.map((ix) => send(buyer, ...ix)));
 const pool = await readPool(c);
 assert.ok(pool);
@@ -229,5 +240,5 @@ assert.equal((await readPool(c))?.queue.length, 100);
 await checkInventory(poolAddress.toBase58(), buyer.publicKey.toBase58(), winners);
 assert.equal(await c.getBalance(treasury.publicKey), before);
 console.log(
-  'V3 minted 100, validated concurrent free/paid reservations, reverse oracle fulfillment, FIFO transfer, retry and exhaustion.',
+  'Inventory minted 100, validated concurrent free/paid reservations, reverse oracle fulfillment, FIFO transfer, retry and exhaustion.',
 );

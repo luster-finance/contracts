@@ -67,7 +67,7 @@ test('all weighted IDL events update odds, inventory, claims, refunds and buybac
     pool = f.event.pool;
     if (f.event.kind === 'DrawFulfilled') {
       const receipt = f.event.receipt;
-      const oracleFact: Fact = { kind: 'fulfill', randomness: f.event.randomness, output: '00'.repeat(64) };
+      const oracleFact: Fact = { kind: 'fulfill', randomness: f.event.randomness, output: '01'.repeat(64) };
       // Source delivers the ORAO result before the separate settlement transaction.
       const slot = i + 1;
       db.apply({
@@ -90,7 +90,7 @@ test('all weighted IDL events update odds, inventory, claims, refunds and buybac
     db.apply(block);
     expect(db.cursor()).toBe(cursor);
     if (i === 5) {
-      const odds = await read(new Request('http://local/v1/pools/' + pool + '/odds')).json();
+      const odds = await read(new Request('http://local/pools/' + pool + '/odds')).json();
       expect(
         odds.data.map((t: { numerator: number; denominator: number }) => [t.numerator, t.denominator]),
       ).toEqual([
@@ -100,9 +100,9 @@ test('all weighted IDL events update odds, inventory, claims, refunds and buybac
         [0, 8],
       ]);
       expect(db.require('pool', pool).open).toBe(false);
-      const tier = await read(new Request('http://local/v1/tiers/' + encodeURIComponent(pool + ':0'))).json();
+      const tier = await read(new Request('http://local/tiers/' + encodeURIComponent(pool + ':0'))).json();
       expect(tier.data.id).toBe(pool + ':0');
-      expect(read(new Request('http://local/v1/tiers/%E0%A4%A')).status).toBe(400);
+      expect(read(new Request('http://local/tiers/%E0%A4%A')).status).toBe(400);
     }
   }
   const final = db.require('pool', pool);
@@ -123,7 +123,7 @@ test('all weighted IDL events update odds, inventory, claims, refunds and buybac
   expect(db.require('draw', db.page('refund', 1, '').items[0].draw).status).toBe('refunded');
   db.db.close();
 });
-test('only committed invocations count and missing versioned events stop the cursor', () => {
+test('only committed invocations count and missing events stop the cursor', () => {
   const tx = fixture(0);
   const other = '11111111111111111111111111111111';
   const nested = {
@@ -163,7 +163,7 @@ test('restart, atomic block failure, fork replacement and finality floor', () =>
         parent: { slot: slot - 1, hash: parent },
         transactions: [{ signature: hash, facts }],
       });
-    append(1, 'a', 'genesis', [{ kind: 'initialize', id: 'pool', version: 'v3' }]);
+    append(1, 'a', 'genesis', [{ kind: 'initialize', id: 'pool' }]);
     db.finalize({ slot: 1, hash: 'a' });
     append(2, 'b', 'a', [{ kind: 'seed', pool: 'pool', asset: 'old', serial: 1, name: 'old' }]);
     const before = db.cursor();

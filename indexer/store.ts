@@ -21,11 +21,18 @@ export class Store {
     public readonly start: number,
   ) {
     this.db = new Database(path, { create: true, strict: true });
+    const columns = this.db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('config')").all();
+    if (columns.length && columns.map((c) => c.name).join(',') !== 'genesis,start') {
+      this.db.close();
+      throw Error(
+        'Incompatible index database. Set INDEXER_DB to a fresh path and replay from initialization.',
+      );
+    }
     this.db.exec(`
       PRAGMA journal_mode=WAL;
       PRAGMA synchronous=FULL;
       PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS config(genesis TEXT NOT NULL, start INTEGER NOT NULL, version INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS config(genesis TEXT NOT NULL, start INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS blocks(slot INTEGER PRIMARY KEY, hash TEXT NOT NULL, finalized INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS entities(kind TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,
         pool TEXT AS (json_extract(body,'$.pool')), buyer TEXT AS (json_extract(body,'$.buyer')),
@@ -49,12 +56,10 @@ export class Store {
     `);
     this.db
       .transaction(() => {
-        const config = this.db
-          .query<{ genesis: string; start: number; version: number }, []>('SELECT * FROM config')
-          .get();
-        if (!config) this.db.query('INSERT INTO config VALUES(?,?,1)').run(genesis, start);
-        else if (config.genesis !== genesis || config.start !== start || config.version !== 1)
-          throw Error('Database network, start slot or schema differs');
+        const config = this.db.query<{ genesis: string; start: number }, []>('SELECT * FROM config').get();
+        if (!config) this.db.query('INSERT INTO config VALUES(?,?)').run(genesis, start);
+        else if (config.genesis !== genesis || config.start !== start)
+          throw Error('Database network or start slot differs');
         // Each open starts a feed generation above any cursor an earlier process or backup could have issued.
         const generation = Math.max(this.cursor() + 1, Date.now());
         this.db.query("INSERT INTO feed VALUES(?,?,'reset','{}')").run(generation, this.head()?.slot ?? 0);

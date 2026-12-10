@@ -1,12 +1,12 @@
 [package]
-name = "coin-draw"
+name = "payments"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [lib]
 crate-type = ["cdylib", "lib"]
-name = "coin_draw"
+name = "payments"
 
 [features]
 default = []
@@ -22,11 +22,8 @@ custom-panic = []
 [dependencies]
 anchor-lang = "=1.2.2"
 anchor-spl = { version = "=1.2.2", default-features = false, features = ["associated_token", "token", "token_2022", "solana-v3"] }
-coin-nft = { path = "../nft", features = ["cpi"] }
-mpl-core = "=0.12.1"
 solana-instructions-sysvar = "3"
 solana-sdk-ids = "3"
-solana-sha256-hasher = { version = "3", features = ["sha2"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

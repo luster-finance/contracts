@@ -31,10 +31,19 @@ import {
   readPool,
 } from '../client/inventory-draw.mjs';
 
-const base = 'https://testnet.luster.finance/inventory/v3';
+const base = 'https://testnet.luster.finance/inventory';
 const command = process.argv[2];
 assert.ok(['metadata', 'seed', 'verify'].includes(command), 'Use metadata, seed or verify');
-type AssetRecord = (typeof import('../client/inventory-devnet.json'))['assets'][number];
+type AssetRecord = {
+  serial: number;
+  asset: string;
+  name: string;
+  uri: string;
+  metadataSha256: string;
+  image: string;
+  imageSha256: string;
+  mintSignature: string;
+};
 const rows: Omit<AssetRecord, 'mintSignature'>[] = [];
 const rootAt = [Buffer.alloc(32)];
 const media = new Map<string, Promise<string>>();
@@ -52,7 +61,7 @@ async function metadata(file: string) {
       properties: { files: { uri: string; type: string }[] };
       attributes: { trait_type: string; value: string | number }[];
     } = JSON.parse(raw.toString('utf8'));
-  assert.equal(data.schema, 'luster.demo-coin/1');
+  assert.equal(data.schema, 'luster.demo-coin');
   assert.match(data.description, /fictional/i);
   assert.ok(data.image.startsWith(base + '/images/'));
   assert.ok(data.properties.files.some((f) => f.uri === data.image && f.type === 'image/webp'));
@@ -77,7 +86,7 @@ async function metadata(file: string) {
 }
 const collectionMeta = await metadata('collection');
 assert.equal(collectionMeta.data.size, inventorySize);
-assert.equal(collectionMeta.data.name, 'Luster Demo Edition V3');
+assert.equal(collectionMeta.data.name, 'Luster Demo Edition');
 for (let start = 1; start <= inventorySize; start += 10) {
   const batch = await Promise.all(
     Array.from({ length: 10 }, (_, i) => metadata(String(start + i).padStart(2, '0'))),
@@ -87,7 +96,7 @@ for (let start = 1; start <= inventorySize; start += 10) {
       { data, uri, metadataSha256, imageSha256 } = item;
     const traits = Object.fromEntries(data.attributes.map((a) => [a.trait_type, a.value]));
     assert.equal(traits.Serial, serial);
-    assert.equal(traits.Edition, 'V3');
+    assert.equal(traits.Edition, 'Demo');
     assert.equal(traits.Status, 'Fictional demo coin');
     for (const key of ['Issuer', 'Culture', 'Period', 'Denomination', 'Metal', 'Motif'])
       assert.ok(traits[key], key);

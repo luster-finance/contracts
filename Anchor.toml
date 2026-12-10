@@ -8,17 +8,16 @@ skip-lint = false
 
 [programs.localnet]
 marketplace = "3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4"
-coin_nft = "4DKuZt1wUe9Y3scQh5MiC21jbk546FzGmfcJAAcPTkh8"
 inventory_draw = "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf"
-coin_draw = "8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2"
+payments = "8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2"
 
 [programs.devnet]
 inventory_draw = "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf"
-coin_draw = "8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2"
+payments = "8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2"
 
 [provider]
 cluster = "localnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]
-test = "bun tests/draw.ts && bun tests/paid.ts && bun tests/marketplace.ts && bun tests/inventory.ts"
+test = "bun tests/marketplace.ts && bun tests/inventory.ts"

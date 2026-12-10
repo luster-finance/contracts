@@ -1,5 +1,5 @@
 import type { InventoryDraw } from './types/inventory_draw';
-import type { SignedQuote } from './coin-nft.mjs';
+import type { SignedQuote } from './payments.mjs';
 import { type IdlAccounts, Program } from '@anchor-lang/core';
 import { sha256 } from '@noble/hashes/sha256';
 import { Buffer } from 'buffer';
@@ -17,7 +17,7 @@ import {
   encodeQuote,
   nativeMint,
   paidConfigAddress,
-} from './coin-nft.mjs';
+} from './payments.mjs';
 import idl from './idl/inventory_draw.json' with { type: 'json' };
 
 export const inventoryProgram = new PublicKey(idl.address);
@@ -46,12 +46,12 @@ export function receiptAddress(buyer: PublicKey, requestId: Uint8Array) {
 }
 
 export function oracleAddress(root: Uint8Array | number[], receipt: PublicKey) {
-  const seed = digest('luster-v3/request', root, receipt.toBuffer());
+  const seed = digest('luster-inventory/request', root, receipt.toBuffer());
   return { seed, randomness: pda(oraoProgram, bytes('orao-vrf-randomness-request'), seed) };
 }
 
 export function appendInventoryHash(root: Uint8Array | number[], serial: number, metadataHash: Uint8Array) {
-  return digest('luster-v3/inventory', root, [serial], assetAddress(serial).toBytes(), metadataHash);
+  return digest('luster-inventory/inventory', root, [serial], assetAddress(serial).toBytes(), metadataHash);
 }
 
 export function selectSerial(
@@ -67,7 +67,7 @@ export function selectSerial(
   for (let round = 0; ; round++) {
     const counter = Buffer.alloc(4);
     counter.writeUInt32LE(round);
-    const hash = digest('luster-v3/select', output, counter);
+    const hash = digest('luster-inventory/select', output, counter);
     for (let i = 0; i < 32; i += 4) {
       const value = hash.readUInt32LE(i);
       if (value >= threshold) return live[value % live.length];
@@ -75,10 +75,8 @@ export function selectSerial(
   }
 }
 
-export function encodeInventoryQuote(fields: Parameters<typeof encodeQuote>[0]) {
-  const quote = encodeQuote(fields);
-  inventoryProgram.toBuffer().copy(quote, 8);
-  return quote;
+export function encodeInventoryQuote(fields: Parameters<typeof encodeQuote>[1]) {
+  return encodeQuote(inventoryProgram, fields);
 }
 
 const le64 = (n: bigint) => {
@@ -105,7 +103,7 @@ export function machineTicket(pool: PublicKey, buyer: PublicKey, id: Uint8Array)
   return pda(inventoryProgram, bytes('ticket'), pool.toBytes(), buyer.toBytes(), id);
 }
 export function machineOracle(receipt: PublicKey, version: bigint) {
-  const seed = digest('luster-machine/v1/request', receipt.toBytes(), le64(version));
+  const seed = digest('luster-machine/request', receipt.toBytes(), le64(version));
   return { seed, randomness: pda(oraoProgram, bytes('orao-vrf-randomness-request'), seed) };
 }
 
@@ -116,7 +114,7 @@ export function encodeBuybackOffer(
   expiresSlot: bigint,
 ) {
   return digest(
-    'luster-machine/v1/buyback',
+    'luster-machine/buyback',
     inventoryProgram.toBytes(),
     ticket.pool.toBytes(),
     receipt.toBytes(),
@@ -130,11 +128,11 @@ export function encodeBuybackOffer(
 export function encodeMachineQuote(
   pool: PublicKey,
   state: Pick<IdlAccounts<InventoryDraw>['machine'], 'version' | 'currencyMint' | 'decimals' | 'price'>,
-  fields: Omit<Parameters<typeof encodeQuote>[0], 'treasury' | 'requestId'> & { requestId: Uint8Array },
+  fields: Omit<Parameters<typeof encodeQuote>[1], 'treasury' | 'requestId'> & { requestId: Uint8Array },
 ) {
   const treasury = machineTicket(pool, fields.buyer, fields.requestId);
   const commitment = digest(
-    'luster-machine/v1/quote',
+    'luster-machine/quote',
     pool.toBytes(),
     fields.requestId,
     le64(BigInt(state.version.toString())),
@@ -154,7 +152,7 @@ export function replayMachineDraw(
   const sample = (domain: string, bound: number) => {
     const n = BigInt(bound),
       threshold = (1n << 64n) % n;
-    const hash = digest('luster-machine/v1/select', domain, output);
+    const hash = digest('luster-machine/select', domain, output);
     for (let i = 0; i < 32; i += 8) {
       const value = hash.readBigUInt64LE(i);
       if (value >= threshold) return Number(value % n);

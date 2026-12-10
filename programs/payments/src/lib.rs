@@ -3,49 +3,16 @@ use anchor_spl::{
     associated_token::get_associated_token_address_with_program_id,
     token_interface::{self, Mint, TokenAccount, TokenInterface, TransferChecked},
 };
-use coin_nft::Edition;
 use solana_instructions_sysvar::{load_current_index_checked, load_instruction_at_checked};
-use solana_sdk_ids::{ed25519_program, sysvar::instructions as instructions_sysvar};
-use solana_sha256_hasher::hashv;
+use solana_sdk_ids::ed25519_program;
 
 declare_id!("8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2");
 
 #[program]
-pub mod coin_draw {
+pub mod payments {
     use super::*;
 
-    pub fn initialize(ctx: Context<Initialize>) -> Result<()> {
-        ctx.accounts.inventory.available = u32::MAX;
-        Ok(())
-    }
-
-    pub fn draw(ctx: Context<Draw>, request_id: [u8; 16]) -> Result<()> {
-        let a = ctx.accounts;
-        let receipt = a.receipt.key();
-        let (asset, serial) = issue_coin(
-            &mut a.inventory,
-            &a.recipient,
-            receipt,
-            &a.asset,
-            ctx.bumps.asset,
-            &a.core_program,
-            &a.system_program,
-            &request_id,
-            Edition::Free,
-            ctx.remaining_accounts
-                .iter()
-                .any(|a| a.key == &coin_nft::ID),
-        )?;
-        a.receipt.set_inner(DrawReceipt {
-            recipient: a.recipient.key(),
-            request_id,
-            asset,
-            serial,
-        });
-        Ok(())
-    }
-
-    /// Creates the paid inventory and its quote settings. Only the program upgrade authority may call it.
+    /// Creates the quote settings. Only the program upgrade authority may call it.
     pub fn initialize_paid(
         ctx: Context<InitializePaid>,
         quote_signer: Pubkey,
@@ -56,7 +23,6 @@ pub mod coin_draw {
             quote_signer,
             treasury,
         });
-        ctx.accounts.inventory.available = u32::MAX;
         Ok(())
     }
 
@@ -71,123 +37,12 @@ pub mod coin_draw {
         config.treasury = treasury;
         Ok(())
     }
-
-    /// Pays a signed quote and draws from the paid inventory in one instruction.
-    /// The instruction immediately before this one must be an Ed25519 verification of `quote`.
-    pub fn draw_paid(ctx: Context<DrawPaid>, request_id: [u8; 16], quote: Vec<u8>) -> Result<()> {
-        let a = ctx.accounts;
-        let quote = validate_quote(
-            &quote,
-            crate::ID,
-            a.buyer.key(),
-            request_id,
-            &a.config,
-            &a.instructions,
-        )?;
-        pay(
-            &a.buyer,
-            &a.treasury,
-            &a.system_program,
-            a.payment_mint.as_deref(),
-            a.buyer_token.as_deref(),
-            a.treasury_token.as_deref_mut(),
-            a.token_program.as_ref(),
-            &quote,
-        )?;
-
-        let receipt = a.receipt.key();
-        let (asset, serial) = issue_coin(
-            &mut a.inventory,
-            &a.buyer,
-            receipt,
-            &a.asset,
-            ctx.bumps.asset,
-            &a.core_program,
-            &a.system_program,
-            &request_id,
-            Edition::Paid,
-            ctx.remaining_accounts
-                .iter()
-                .any(|a| a.key == &coin_nft::ID),
-        )?;
-        a.receipt.set_inner(PaidReceipt {
-            buyer: a.buyer.key(),
-            request_id,
-            asset,
-            serial,
-            payment_mint: quote.mint,
-            amount: quote.amount,
-        });
-        Ok(())
-    }
-}
-
-/// Assigns one remaining serial from `inventory` and creates its Core NFT owned by `recipient`.
-#[allow(clippy::too_many_arguments)]
-fn issue_coin<'info>(
-    inventory: &mut Account<'info, Inventory>,
-    recipient: &Signer<'info>,
-    receipt: Pubkey,
-    asset: &UncheckedAccount<'info>,
-    asset_bump: u8,
-    core_program: &UncheckedAccount<'info>,
-    system_program: &Program<'info, System>,
-    request_id: &[u8; 16],
-    edition: Edition,
-    via_nft_program: bool,
-) -> Result<(Pubkey, u8)> {
-    let available = inventory.available;
-    require!(available != 0, DrawError::SoldOut);
-
-    let hash = hashv(&[
-        &Clock::get()?.slot.to_le_bytes(),
-        recipient.key().as_ref(),
-        request_id,
-        &available.to_le_bytes(),
-    ]);
-    // Anyone can predict or grind this demo draw. Never use it for prizes of value.
-    let rank =
-        u32::from_le_bytes(hash.to_bytes()[..4].try_into().unwrap()) % available.count_ones();
-    let index = (0..32)
-        .filter(|i| available & (1u32 << i) != 0)
-        .nth(rank as usize)
-        .ok_or(DrawError::SoldOut)?;
-    let serial = index + 1;
-    let signer: &[&[&[u8]]] = &[&[b"asset", receipt.as_ref(), &[asset_bump]]];
-    if via_nft_program {
-        let accounts = coin_nft::cpi::accounts::Issue {
-            recipient: recipient.to_account_info(),
-            asset: asset.to_account_info(),
-            inventory: inventory.to_account_info(),
-            core_program: core_program.to_account_info(),
-            system_program: system_program.to_account_info(),
-        };
-        coin_nft::cpi::issue(
-            CpiContext::new_with_signer(coin_nft::ID, accounts, signer),
-            edition,
-            serial as u8,
-            *request_id,
-        )?;
-    } else {
-        coin_nft::create_core_coin(
-            asset.as_ref(),
-            recipient.as_ref(),
-            inventory.as_ref(),
-            core_program.as_ref(),
-            system_program.as_ref(),
-            edition,
-            serial as u8,
-            signer,
-        )?;
-    }
-    inventory.available &= !(1u32 << index);
-    Ok((asset.key(), serial as u8))
 }
 
 /// Byte length of a signed price quote.
 pub const QUOTE_LEN: usize = 168;
 /// First eight bytes of every quote.
-pub const QUOTE_TAG: &[u8; 8] = b"LUSQUOT1";
+pub const QUOTE_TAG: &[u8; 8] = b"LUSQUOTE";
 /// Quote mint that selects a direct lamport transfer instead of an SPL transfer.
 pub const NATIVE_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
 
@@ -361,43 +216,13 @@ pub fn pay<'info>(
 }
 
 #[derive(Accounts)]
-pub struct Initialize<'info> {
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    #[account(init, payer = payer, seeds = [b"inventory"], bump, space = 8 + Inventory::INIT_SPACE)]
-    pub inventory: Account<'info, Inventory>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-#[instruction(request_id: [u8; 16])]
-pub struct Draw<'info> {
-    #[account(mut)]
-    pub recipient: Signer<'info>,
-    #[account(mut, seeds = [b"inventory"], bump)]
-    pub inventory: Account<'info, Inventory>,
-    #[account(init, payer = recipient, seeds = [b"receipt", recipient.key().as_ref(), &request_id],
-        bump, space = 8 + DrawReceipt::INIT_SPACE)]
-    pub receipt: Account<'info, DrawReceipt>,
-    /// CHECK: The Core CPI creates this request-specific asset PDA.
-    #[account(mut, seeds = [b"asset", receipt.key().as_ref()], bump)]
-    pub asset: UncheckedAccount<'info>,
-    /// CHECK: Only the executable Metaplex Core program may issue this NFT.
-    #[account(address = mpl_core::ID, executable)]
-    pub core_program: UncheckedAccount<'info>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
 pub struct InitializePaid<'info> {
     #[account(mut)]
     pub admin: Signer<'info>,
     #[account(init, payer = admin, seeds = [b"paid-config"], bump, space = 8 + PaidConfig::INIT_SPACE)]
     pub config: Account<'info, PaidConfig>,
-    #[account(init, payer = admin, seeds = [b"paid-inventory"], bump, space = 8 + Inventory::INIT_SPACE)]
-    pub inventory: Account<'info, Inventory>,
     #[account(constraint = program.programdata_address()? == Some(program_data.key()))]
-    pub program: Program<'info, program::CoinDraw>,
+    pub program: Program<'info, program::Payments>,
     #[account(constraint = program_data.upgrade_authority_address == Some(admin.key()) @ DrawError::Unauthorized)]
     pub program_data: Account<'info, ProgramData>,
     pub system_program: Program<'info, System>,
@@ -410,57 +235,6 @@ pub struct UpdatePaidConfig<'info> {
     pub config: Account<'info, PaidConfig>,
 }
 
-#[derive(Accounts)]
-#[instruction(request_id: [u8; 16])]
-pub struct DrawPaid<'info> {
-    #[account(mut)]
-    pub buyer: Signer<'info>,
-    #[account(seeds = [b"paid-config"], bump)]
-    pub config: Box<Account<'info, PaidConfig>>,
-    #[account(mut, seeds = [b"paid-inventory"], bump)]
-    pub inventory: Account<'info, Inventory>,
-    #[account(init, payer = buyer, seeds = [b"paid-receipt", buyer.key().as_ref(), &request_id],
-        bump, space = 8 + PaidReceipt::INIT_SPACE)]
-    pub receipt: Box<Account<'info, PaidReceipt>>,
-    /// CHECK: The Core CPI creates this request-specific asset PDA.
-    #[account(mut, seeds = [b"asset", receipt.key().as_ref()], bump)]
-    pub asset: UncheckedAccount<'info>,
-    /// CHECK: Receives lamports for SOL quotes and owns the treasury ATA for SPL quotes.
-    #[account(mut, address = config.treasury @ DrawError::WrongTreasury)]
-    pub treasury: UncheckedAccount<'info>,
-    /// Required only for SPL quotes.
-    pub payment_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
-    /// Buyer's source token account. Required only for SPL quotes.
-    #[account(mut)]
-    pub buyer_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
-    /// Treasury's associated token account. Required only for SPL quotes.
-    #[account(mut)]
-    pub treasury_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
-    pub token_program: Option<Interface<'info, TokenInterface>>,
-    /// CHECK: The instructions sysvar holding the preceding Ed25519 verification.
-    #[account(address = instructions_sysvar::ID)]
-    pub instructions: UncheckedAccount<'info>,
-    /// CHECK: Only the executable Metaplex Core program may issue this NFT.
-    #[account(address = mpl_core::ID, executable)]
-    pub core_program: UncheckedAccount<'info>,
-    pub system_program: Program<'info, System>,
-}
-
-#[account]
-#[derive(InitSpace)]
-pub struct Inventory {
-    pub available: u32,
-}
-
-#[account]
-#[derive(InitSpace)]
-pub struct DrawReceipt {
-    pub recipient: Pubkey,
-    pub request_id: [u8; 16],
-    pub asset: Pubkey,
-    pub serial: u8,
-}
-
 #[account]
 #[derive(InitSpace)]
 pub struct PaidConfig {
@@ -469,24 +243,11 @@ pub struct PaidConfig {
     pub treasury: Pubkey,
 }
 
-#[account]
-#[derive(InitSpace)]
-pub struct PaidReceipt {
-    pub buyer: Pubkey,
-    pub request_id: [u8; 16],
-    pub asset: Pubkey,
-    pub serial: u8,
-    pub payment_mint: Pubkey,
-    pub amount: u64,
-}
-
 #[error_code]
 pub enum DrawError {
-    #[msg("All 32 coins have been drawn")]
-    SoldOut,
     #[msg("Signer is not the paid draw admin")]
-    Unauthorized,
-    #[msg("Quote must be 168 bytes starting with LUSQUOT1")]
+    Unauthorized = 1,
+    #[msg("Quote must be 168 bytes starting with LUSQUOTE")]
     MalformedQuote,
     #[msg("The previous instruction must verify the quote with Ed25519")]
     MissingQuoteSignature,
