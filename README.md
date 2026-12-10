@@ -7,6 +7,8 @@ Luster's Solana programs allocate fictional coin serials, issue Metaplex Core NF
 
 Install Agave 4.4.2, Anchor CLI 1.2.2, Rust, Bun 1.4.4, Node 24+ and just. Run `just verify` for all programs and clients. For V1 alone, run `just check` to build the sBPF v3 program, start an isolated local validator, and exercise assignment, exhaustion and stale requests. The validator uses RPC port 18899 and reserves the following 54 ports for its other services. Set `DEMO_LOCAL_PORT` to choose a different starting port.
 
+Pull requests are reviewed by Pullfrog, which runs from the [Pullfrog workflow](.github/workflows/review.yml).
+
 ## Run one Devnet demo draw
 
 The sales demo uses Solana Devnet. Copy `.env.example` to `.env` and set the absolute paths to dedicated Devnet keypair files outside the checkout. Set the key directory to mode `700` and the key files and `.env` to `600`. Git ignores `.env`. Keep these operator settings on the machine that signs transactions.
