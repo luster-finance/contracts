@@ -1,4 +1,3 @@
-# PULLFROG ACTION — DO NOT EDIT EXCEPT WHERE INDICATED
 name: Pullfrog
 run-name: ${{ inputs.name || github.workflow }}
 
@@ -17,6 +16,12 @@ permissions:
 
 jobs:
   pullfrog:
+    if: >-
+      github.repository == 'luster-finance/contracts' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' &&
+      inputs.name == 'LUS-73 contracts PR 11 pilot' &&
+      inputs.prompt == 'Review luster-finance/contracts#11 for correctness and compatibility.'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -29,6 +34,16 @@ jobs:
           persist-credentials: false
       - name: Run agent
         uses: pullfrog/pullfrog@v0
+        env:
+          PULLFROG_AGENT: codex
         with:
-          prompt: ${{ inputs.prompt }}
+          prompt: >-
+            Review luster-finance/contracts pull request #11 for functional correctness and compatibility.
+            Read the PR diff before reviewing and submit exactly one GitHub review on #11 using
+            create_pull_request_review with a substantive body and the COMMENT event
+            (approved: false, request_changes: false).
+            Only review #11 while it is open. Do not edit files, push commits, apply fixes,
+            approve, request changes, merge, or post to other threads.
+          model: openai/gpt-sol
+          effort: medium
           push: disabled
