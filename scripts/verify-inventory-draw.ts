@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createPublicKey, verify } from 'node:crypto';
 import { utils } from '@anchor-lang/core';
+import { z } from 'zod';
 import {
   Connection,
   Ed25519Program,
@@ -14,6 +15,7 @@ import {
   collectionAddress,
   digest,
   inventoryProgram,
+  inventorySize,
   oracleAddress,
   oraoProgram,
   poolAddress,
@@ -24,26 +26,64 @@ import {
   selectSerial,
   appendInventoryHash,
 } from '../client/inventory-draw.mjs';
-const manifest = await Bun.file('client/inventory-devnet.json').json();
 import networks from '../client/clusters.json' with { type: 'json' };
 
 // A read-only replay of a finalized draw, including its provider's individual signatures.
-assert.ok(process.argv[2], 'Usage: bun scripts/verify-inventory-draw.ts <Devnet receipt address>');
-const address = new PublicKey(process.argv[2]);
-const c = new Connection(process.env.DEVNET_READ_RPC || networks.devnet.rpc, 'finalized');
-assert.equal(await c.getGenesisHash(), networks.devnet.genesisHash);
-const pool = await readPool(c),
-  receipt = await readReceipt(c, address);
-assert.ok(pool, 'Pool is missing');
-assert.ok(receipt && receipt.serial > 0, 'The requested receipt is pending or missing');
-assert.ok(receiptAddress(receipt.buyer, Uint8Array.from(receipt.requestId)).equals(address));
+const [manifestPath, receiptKey] = process.argv.slice(2);
+if (!manifestPath || !receiptKey) {
+  console.error(
+    'Usage: bun scripts/verify-inventory-draw.ts <deployment manifest.json> <Devnet receipt address>',
+  );
+  process.exit(2);
+}
+const file = Bun.file(manifestPath);
+if (!(await file.exists())) {
+  console.error(
+    'Missing deployment manifest: ' + manifestPath + '. Supply the manifest from the target deployment.',
+  );
+  process.exit(2);
+}
+const manifest = z
+  .object({
+    genesisHash: z.literal(networks.devnet.genesisHash),
+    program: z.literal(inventoryProgram.toBase58()),
+    pool: z.literal(poolAddress.toBase58()),
+    collection: z.literal(collectionAddress.toBase58()),
+    inventoryHash: z.string().regex(/^[a-f\d]{64}$/),
+    assets: z
+      .array(
+        z.object({
+          serial: z.number().int(),
+          asset: z.string(),
+          name: z.string(),
+          mintSignature: z.string(),
+          metadataSha256: z.string().regex(/^[a-f\d]{64}$/),
+        }),
+      )
+      .length(inventorySize),
+    beforeFirstDraw: z.object({ slot: z.number().int().nonnegative() }),
+    oracleNetwork: z.object({ authorities: z.array(z.string()).min(1) }),
+  })
+  .parse(await file.json());
 let root = Buffer.alloc(32);
 for (const [i, row] of manifest.assets.entries()) {
   assert.equal(row.serial, i + 1);
   assert.equal(assetAddress(row.serial).toString(), row.asset);
   root = appendInventoryHash(root, row.serial, Buffer.from(row.metadataSha256, 'hex'));
 }
-assert.equal(root.toString('hex'), manifest.inventoryHash);
+assert.equal(
+  root.toString('hex'),
+  manifest.inventoryHash,
+  'Manifest root differs from the current inventory commitment. Use the verifier from the deployment commit.',
+);
+const address = new PublicKey(receiptKey);
+const c = new Connection(process.env.DEVNET_READ_RPC || networks.devnet.rpc, 'finalized');
+assert.equal(await c.getGenesisHash(), manifest.genesisHash);
+const pool = await readPool(c),
+  receipt = await readReceipt(c, address);
+assert.ok(pool, 'Pool is missing');
+assert.ok(receipt && receipt.serial > 0, 'The requested receipt is pending or missing');
+assert.ok(receiptAddress(receipt.buyer, Uint8Array.from(receipt.requestId)).equals(address));
 assert.deepEqual(Buffer.from(pool.root), root);
 assert.deepEqual(Buffer.from(receipt.root), root);
 const { seed, randomness } = oracleAddress(root, address);
