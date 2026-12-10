@@ -353,6 +353,25 @@ export async function testMachines(
   assert.equal(await readOwner(asset), wallet.toString());
   const exchange = new Program<Marketplace>(marketIdl, { connection: c });
   const market = PublicKey.findProgramAddressSync([Buffer.from('market')], exchange.programId)[0];
+  if (!(await exchange.account.market.fetchNullable(market))) {
+    const data = PublicKey.findProgramAddressSync(
+      [exchange.programId.toBuffer()],
+      new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'),
+    )[0];
+    await send(
+      [admin],
+      await exchange.methods
+        .initialize({ admin: owner, treasury, feeBps: 0, paused: false, paymentMints: [] })
+        .accountsStrict({
+          authority: owner,
+          program: exchange.programId,
+          programData: data,
+          market,
+          systemProgram,
+        })
+        .instruction(),
+    );
+  }
   const listing = PublicKey.findProgramAddressSync(
     [Buffer.from('listing'), asset.toBuffer()],
     exchange.programId,

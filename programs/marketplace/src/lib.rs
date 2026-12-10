@@ -167,7 +167,7 @@ pub mod marketplace {
             a.target.try_borrow_data()?.first() == Some(&(key as u8)),
             MarketError::Target
         );
-        a.funds.check(a.buyer.key(), a.offer.key(), mint, true)?;
+        a.funds.validate_vault(a.offer.key(), mint)?;
         a.funds
             .deposit(&a.buyer, &a.offer.to_account_info(), price)?;
         let terms = Offer {
@@ -193,12 +193,7 @@ pub mod marketplace {
             expired || a.caller.key() == a.buyer.key(),
             MarketError::Authority
         );
-        a.funds.check(
-            a.buyer.key(),
-            a.offer.key(),
-            a.offer.mint,
-            a.caller.key() != a.buyer.key(),
-        )?;
+        a.funds.validate_vault(a.offer.key(), a.offer.mint)?;
         a.funds.close(
             &a.buyer,
             &a.offer.to_account_info(),
@@ -235,7 +230,7 @@ pub mod marketplace {
             a.coin.asset.key()
         };
         require_keys_eq!(order.target, target, MarketError::Target);
-        a.funds.check(order.buyer, order.key(), order.mint, true)?;
+        a.funds.validate_vault(order.key(), order.mint)?;
         let nonce = order.nonce.to_le_bytes();
         let bump = [ctx.bumps.offer];
         let seeds: &[&[&[u8]]] = &[&[b"offer", a.buyer.key.as_ref(), &nonce, &bump]];

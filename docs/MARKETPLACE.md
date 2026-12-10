@@ -12,13 +12,15 @@ A seller signs `list(price, min_proceeds, expiry)`. The listing PDA owns the Cor
 | Listing | UTF-8 `listing`, asset public key | Seller receives rent on buy or delist |
 | Offer | UTF-8 `offer`, bidder public key, nonce as eight little-endian bytes | Bidder receives rent, unused funds and unsolicited vault deposits on accept or cancel |
 
+Anchor 1.2.2 clients should derive the listing explicitly and pass it to `accountsStrict()` for list, buy and delist. The generated composite seed path `coin.asset` cannot be auto-resolved. Derive it with `PublicKey.findProgramAddressSync([Buffer.from('listing'), asset.toBuffer()], program.programId)[0]`.
+
 Amounts are u64 base units. Expiry is an exclusive i64 Unix timestamp in seconds. Before expiry only the maker can cancel. At or after expiry anyone can return an NFT or refund an offer to its maker. Pause and currency removal block trading and permit cancellation. A listing seller can delist and accept a bid in the same transaction. The bidder can fund independent item or collection bids with different nonces. A collection bid accepts one asset whose Core update authority proves membership. Tiers are machine-specific. Buyers can filter listings by tier. The program currently accepts bids scoped to an item or a collection.
 
 ## Payment and royalty contract
 
 SOL uses the all-zero public key in events and null mint/token accounts in instructions. Configure up to eight distinct SPL payment mints. Both SPL Token and base-layout Token-2022 mints are supported. The program rejects extended mints, including transfer fees, hooks and permanent delegates. Local tests use six-decimal mints. For a future USDC configuration, select the address for the target cluster from [Circle's issuer registry](https://developers.circle.com/stablecoins/usdc-contract-addresses).
 
-For SPL, prepare the bidder's ATA and offer PDA's ATA before making a bid. The ATA program permits permissionless, idempotent creation. The caller can create needed ATAs in the same transaction. A bidder signing cancellation may refund into another account they own for the same mint. This permits recovery if their original ATA was reassigned. Permissionless expiry uses the canonical ATA. Buy uses the buyer's ATA. Accept uses the offer's ATA. Settlement requires remaining accounts in this exact order, all writable:
+For SPL, prepare the bidder's ATA and offer PDA's ATA before making a bid. The ATA program permits permissionless, idempotent creation. The caller can create needed ATAs in the same transaction. For a refund or surplus, supply the bidder's ATA. If it is unavailable, any caller may provide a base-layout account for the same mint owned by the bidder with no delegate or separate close authority. A caller can create this account for the bidder. Accepting an exactly funded SPL bid requires only the vault and currency accounts; pass null for the bidder token account. Buy uses the buyer's ATA. Accept uses the offer's ATA. Settlement requires remaining accounts in this exact order, all writable:
 
 1. Seller wallet for SOL or seller ATA for SPL.
 2. Configured treasury wallet or ATA.
@@ -26,7 +28,7 @@ For SPL, prepare the bidder's ATA and offer PDA's ATA before making a bid. The A
 
 The program reads Core-owned asset and collection data, validates membership, and uses asset royalties when present, otherwise collection royalties. No plugin means zero royalties. The client cannot supply royalty rates. Core processes its transfer rule set on the transfer CPI. These rules govern transfers through Luster. Collection owners control the transfer policy for other programs. [Core royalties](https://www.metaplex.com/docs/smart-contracts/core/plugins/royalties)
 
-For price `P`, fee `F = floor(P × fee_bps / 10000)`, royalty `R = floor(P × royalty_bps / 10000)`, and seller proceeds `P − F − R`. Intermediate multiplication uses u128. Each creator before the last receives `floor(R × percentage / 100)`. The last receives the remainder. Percentages must sum to 100 for a nonempty creator list. With a price of 100,003, a 250 bps fee, 500 bps royalties and shares 33/67, the treasury receives 2,500, creators receive 1,650 and 3,350, and the seller receives 92,503. The program rejects a negative net or one below the seller's minimum. Core/network fees and account rent are separate.
+For price `P`, fee `F = floor(P × fee_bps / 10000)`, royalty `R = floor(P × royalty_bps / 10000)`, and seller proceeds `P − F − R`. Intermediate multiplication uses u128. Each creator before the last receives `floor(R × percentage / 100)`. The last receives the remainder. Percentages must sum to 100 for a nonempty creator list. With a price of 100,003, a 250 bps fee, 500 bps royalties and shares 33/67, the treasury receives 2,500, creators receive 1,650 and 3,350, and the seller receives 92,503. The program rejects a negative net or one below the seller's minimum. The `Sold.royalty` and `fee` fields are gross allocations. A buyer who is also a creator or treasury retains their own allocated share on a direct purchase. Core/network fees and account rent are separate.
 
 ## Events
 
@@ -42,7 +44,7 @@ Each successful instruction emits the event below. Accept emits both `OfferAccep
 | OfferAccepted | Order, asset, buyer, seller |
 | Sold | Order, asset, collection, design, seller, buyer, mint, price, fee, total royalty, Unix timestamp |
 
-Design uses SHA-256 of the concatenation of UTF-8 `luster-design-v1`, the 32-byte collection key, and the Core name after stripping a trailing space, hash and decimal serial (e.g. `Theron Owl #01` becomes `Theron Owl`). Standalone assets use their own public key as namespace. Display the resulting 32 bytes as base58. Choose distinct names for different designs inside one collection. A rename changes the design of future sales. Prior sales retain the identity observed at settlement.
+Design uses SHA-256 of the concatenation of UTF-8 `luster-design-v1`, the 32-byte collection key, and the Core name after stripping a trailing space, hash and decimal serial (e.g. `Theron Owl #01` becomes `Theron Owl`). Standalone assets use their own public key as namespace. Display the resulting 32 bytes as base58. Choose distinct names for different designs inside one collection. A rename changes the design of future sales. If a rename changes the design of an escrowed listing, the seller must delist and relist under the new design. Prior sales retain the identity observed at settlement.
 
 ## Authorities and threat model
 

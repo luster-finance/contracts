@@ -11,6 +11,8 @@ import {
 import { publicKey, lamports } from '@metaplex-foundation/umi';
 import {
   createMint,
+  AuthorityType,
+  setAuthority,
   createInitializeTransferFeeConfigInstruction,
   createInitializeMintInstruction,
   ExtensionType,
@@ -255,9 +257,14 @@ await assert.rejects(send([bidder], await buy(asset)), /Paused/);
 await send([admin], await delist(asset, seller), ['delisted']);
 assert.equal(await owner(asset.asset), seller.toBase58());
 await send([admin], await configure(policy), ['configUpdated']);
-await send([admin], await list(asset), ['listed']);
+await send([admin], await list(asset, native, future, price, new BN(93000)), ['listed']);
+await assert.rejects(send([bidder], await buy(asset)), /Price/);
+await send([admin], await reprice(asset, seller, price), ['listingUpdated']);
+const sellerBefore = await c.getBalance(seller);
+const listingRent = await c.getBalance(listingKey(asset.asset));
 const before = await Promise.all([treasury, first, last].map((k) => c.getBalance(k)));
 const firstSale = await send([bidder], await buy(asset), ['sold']);
+assert.equal((await c.getBalance(seller)) - sellerBefore, 92503 + listingRent);
 assert.deepEqual(
   await Promise.all([treasury, first, last].map(async (k, i) => (await c.getBalance(k)) - before[i])),
   [2500, 1650, 3350],
@@ -297,7 +304,13 @@ const cancel = (nonce: number, currency: Currency, caller: PublicKey, buyerToken
       funds: { ...funds(currency, offerKey(nonce)), buyerToken },
     })
     .instruction();
-const accept = (nonce: number, coin: Coin, currency: Currency, net = min) =>
+const accept = (
+  nonce: number,
+  coin: Coin,
+  currency: Currency,
+  net = min,
+  buyerToken = ata(currency, buyer),
+) =>
   program.methods
     .acceptOffer(price, net)
     .accountsStrict({
@@ -306,7 +319,7 @@ const accept = (nonce: number, coin: Coin, currency: Currency, net = min) =>
       market,
       coin,
       offer: offerKey(nonce),
-      funds: funds(currency, offerKey(nonce)),
+      funds: { ...funds(currency, offerKey(nonce)), buyerToken },
       systemProgram,
     })
     .remainingAccounts(recipients(currency))
@@ -322,6 +335,13 @@ await send([admin], await accept(1, other, native), ['offerAccepted', 'sold']);
 assert.equal(await owner(other.asset), buyer.toBase58());
 assert.equal(await c.getAccountInfo(offerKey(1)), null);
 let nonce = 2;
+async function waitForExpiry(ends: BN) {
+  const deadline = Date.now() + 60000;
+  while ((await now()) < ends.toNumber()) {
+    assert.ok(Date.now() < deadline, 'Validator clock stopped');
+    await Bun.sleep(300);
+  }
+}
 for (const tokenProgram of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
   const mint = await createMint(c, admin, seller, null, 6, undefined, undefined, tokenProgram);
   const currency = { mint, tokenProgram },
@@ -391,6 +411,43 @@ for (const tokenProgram of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
   assert.equal((await getAccount(c, alternate, 'confirmed', tokenProgram)).amount, 100003n);
   assert.equal(await balance(buyer), 699991n);
   nonce++;
+  if (tokenProgram.equals(TOKEN_PROGRAM_ID)) {
+    await send([admin], await configure(policy), ['configUpdated']);
+    const exact = nonce++,
+      expire = nonce++,
+      gift = await coin();
+    for (const n of [exact, expire])
+      await getOrCreateAssociatedTokenAccount(
+        c,
+        admin,
+        mint,
+        offerKey(n),
+        true,
+        'confirmed',
+        undefined,
+        tokenProgram,
+      );
+    await send([bidder], await make(exact, gift.asset, false, currency), ['offerMade']);
+    const end = new BN((await now()) + 20);
+    await send([bidder], await make(expire, gift.asset, false, currency, end), ['offerMade']);
+    await setAuthority(
+      c,
+      bidder,
+      ata(currency, buyer)!,
+      bidder,
+      AuthorityType.AccountOwner,
+      seller,
+      [],
+      undefined,
+      tokenProgram,
+    );
+    await send([admin], await accept(exact, gift, currency, min, null), ['offerAccepted', 'sold']);
+    assert.equal(await c.getAccountInfo(ata(currency, offerKey(exact))!), null);
+    await waitForExpiry(end);
+    await assert.rejects(send([admin], await cancel(expire, currency, seller)), /Recipient/);
+    await send([admin], await cancel(expire, currency, seller, alternate), ['offerCancelled']);
+    assert.equal((await getAccount(c, alternate, 'confirmed', tokenProgram)).amount, 200006n);
+  }
 }
 const feeMint = Keypair.generate();
 const space = getMintLen([ExtensionType.TransferFeeConfig]);
@@ -454,14 +511,10 @@ const delegated = await coin([
   { plugin: { __kind: 'PermanentTransferDelegate', fields: [{}] }, authority: null },
 ]);
 await assert.rejects(send([admin], await list(delegated)), /Asset/);
-const ends = new BN((await now()) + 6);
+const ends = new BN((await now()) + 20);
 await send([admin], await list(another, native, ends), ['listed']);
 await send([bidder], await make(nonce, asset.asset, false, native, ends), ['offerMade']);
-const deadline = Date.now() + 30000;
-while ((await now()) < ends.toNumber()) {
-  assert.ok(Date.now() < deadline, 'Validator clock stopped');
-  await Bun.sleep(300);
-}
+await waitForExpiry(ends);
 await assert.rejects(send([bidder], await buy(another)), /Terms/);
 await send([bidder], await delist(another, buyer), ['delisted']);
 await send([admin], await cancel(nonce, native, seller), ['offerCancelled']);
@@ -469,12 +522,28 @@ assert.equal(await owner(another.asset), seller.toBase58());
 assert.equal(await c.getAccountInfo(offerKey(nonce)), null);
 if (process.env.INDEXER_TEST_URL) {
   const base = process.env.INDEXER_TEST_URL;
-  const chart = await fetch(
-    base + '/v1/price-history/coin/' + asset.asset.toBase58() + '?mint=' + systemProgram.toBase58(),
-  );
-  assert.equal(chart.status, 200);
-  const snapshot: import('../indexer/model').Snapshot<import('../indexer/model').PriceHistory> =
-    await chart.json();
+  const saleTx = await c.getTransaction(firstSale, {
+    commitment: 'confirmed',
+    maxSupportedTransactionVersion: 0,
+  });
+  assert.ok(saleTx);
+  const path =
+    base + '/v1/price-history/coin/' + asset.asset.toBase58() + '?mint=' + systemProgram.toBase58();
+  const deadline = Date.now() + 20000;
+  async function readChart() {
+    while (Date.now() < deadline) {
+      const chart = await fetch(path, { signal: AbortSignal.timeout(3000) });
+      if (chart.status !== 503) {
+        assert.equal(chart.status, 200);
+        const snapshot: import('../indexer/model').Snapshot<import('../indexer/model').PriceHistory> =
+          await chart.json();
+        if (snapshot.head && snapshot.head.slot >= saleTx!.slot) return snapshot;
+      }
+      await Bun.sleep(150);
+    }
+    throw Error('Indexer did not reach confirmed marketplace sale');
+  }
+  const snapshot = await readChart();
   assert.deepEqual(
     snapshot.data.sales.items.map((s) => [s.signature, s.price, s.fee, s.royalty]),
     [[firstSale, '100003', '2500', '5000']],

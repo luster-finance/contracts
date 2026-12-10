@@ -39,7 +39,12 @@ impl<'info> Currency<'info> {
         match (&self.mint, &self.token_program, a) {
             (None, None, None) => Ok(()),
             (Some(m), Some(p), Some(t))
-                if (!canonical || t.key() == self.destination(owner))
+                if (t.key() == self.destination(owner)
+                    || (!canonical
+                        && t.delegate.is_none()
+                        && t.close_authority.is_none()
+                        && t.to_account_info().data_len()
+                            == anchor_spl::token::TokenAccount::LEN))
                     && t.owner == owner
                     && t.mint == m.key()
                     && t.to_account_info().owner == &p.key() =>
@@ -95,16 +100,8 @@ impl<'info> Currency<'info> {
 }
 
 impl<'info> OfferFunds<'info> {
-    pub fn check(
-        &self,
-        buyer: Pubkey,
-        offer: Pubkey,
-        mint: Pubkey,
-        canonical_refund: bool,
-    ) -> Result<()> {
+    pub fn validate_vault(&self, offer: Pubkey, mint: Pubkey) -> Result<()> {
         require_keys_eq!(self.currency.key_checked()?, mint, MarketError::Currency);
-        self.currency
-            .token(buyer, &self.buyer_token, canonical_refund)?;
         self.currency.token(offer, &self.vault, true)
     }
     pub fn deposit(
@@ -113,6 +110,7 @@ impl<'info> OfferFunds<'info> {
         offer: &AccountInfo<'info>,
         price: u64,
     ) -> Result<()> {
+        self.currency.token(*buyer.key, &self.buyer_token, true)?;
         let destination = self
             .vault
             .as_ref()
@@ -127,16 +125,14 @@ impl<'info> OfferFunds<'info> {
         spent: u64,
         seeds: &[&[&[u8]]],
     ) -> Result<()> {
-        if let (Some(v), Some(to), Some(p)) =
-            (&self.vault, &self.buyer_token, &self.currency.token_program)
-        {
-            self.currency.pay(
-                offer,
-                Some(v),
-                &to.to_account_info(),
-                v.amount.checked_sub(spent).ok_or(MarketError::Split)?,
-                seeds,
-            )?;
+        if let (Some(v), Some(p)) = (&self.vault, &self.currency.token_program) {
+            let refund = v.amount.checked_sub(spent).ok_or(MarketError::Split)?;
+            if refund > 0 {
+                self.currency.token(*buyer.key, &self.buyer_token, false)?;
+                let to = self.buyer_token.as_ref().ok_or(MarketError::Recipient)?;
+                self.currency
+                    .pay(offer, Some(v), &to.to_account_info(), refund, seeds)?;
+            }
             token_interface::close_account(CpiContext::new_with_signer(
                 p.key(),
                 CloseAccount {
