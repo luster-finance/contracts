@@ -195,9 +195,9 @@ mod tests {
                 p.insert(tier, position, 10).unwrap();
             }
         }
-        assert_eq!(p.select(&[0; 64]).unwrap(), (0, 127));
-        assert_eq!(p.select(&[1; 64]).unwrap(), (1, 32));
-        assert_eq!(p.select(&[3; 64]).unwrap(), (0, 0));
+        assert_eq!(p.select(&[0; 64]).unwrap(), (0, 32));
+        assert_eq!(p.select(&[4; 64]).unwrap(), (1, 0));
+        assert_eq!(p.select(&[6; 64]).unwrap(), (0, 127));
         for tier in 0..3 {
             for position in [0, 32, 127] {
                 p.remove(&Prize {
@@ -211,7 +211,7 @@ mod tests {
                 .unwrap();
             }
         }
-        assert_eq!(p.select(&[0; 64]).unwrap(), (3, 127));
+        assert_eq!(p.select(&[0; 64]).unwrap(), (3, 32));
         assert_eq!(p.total_value, [0, 0, 0, 30]);
         assert_eq!(p.remaining, [0, 0, 0, 3]);
     }
