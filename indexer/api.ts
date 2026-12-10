@@ -82,10 +82,15 @@ function stream(db: Store, after: number, ready: () => boolean) {
 }
 export function api(db: Store, ready: () => boolean) {
   return (req: Request) => {
-    const url = new URL(req.url),
-      parts = url.pathname.split('/').slice(1);
-    const [version, resource, id, sub] = parts;
     if (req.method !== 'GET') return error(405, 'GET required');
+    const url = new URL(req.url);
+    let parts: string[];
+    try {
+      parts = url.pathname.split('/').slice(1).map(decodeURIComponent);
+    } catch {
+      return error(400, 'Malformed path');
+    }
+    const [version, resource, id, sub] = parts;
     if (version !== 'v1' || parts.length > 4) return error(404, 'Unknown route');
     if (resource === 'health')
       return Response.json(

@@ -24,7 +24,7 @@ Import the TypeScript types from [model.ts](model.ts). Each successful query ret
 | GET under `/v1` | Type of `data` | Meaning |
 | --- | --- | --- |
 | `/pools`, `/pools/{pool}` | `Page<Pool>`, `Pool` | Availability, reservations, settlements, capacity and configured ticket price |
-| `/pools/{pool}/odds` | `TierOdds[]` | Exact tier probability as numerator/denominator. Empty tiers contribute zero. Within a tier each available prize has probability `numerator / (denominator × remaining)`. Zero denominator means empty pool. Check `pool.open` for admission. |
+| `/pools/{pool}/odds` | `TierOdds[]` | Tier weights over unsettled escrow stock as numerator/denominator. Empty tiers contribute zero. Zero denominator means empty pool. Check `pool.open` for admission. These are the next ticket's exact odds, with each available prize at `numerator / (denominator × remaining)`, only while the pool has no pending or fulfilled reservation. A V3 prize stays available until settlement, yet FIFO settlement gives it to an earlier fulfilled reservation, so a later ticket cannot win it. |
 | `/pools/{pool}/tiers`, `/pools/{pool}/prizes`, `/pools/{pool}/remaining-prizes` | `Page<Tier>`, `Page<Prize>`, `Page<Prize>` | Registry and remaining draw inventory. V2 mints on demand and has counts only for unminted prizes. |
 | `/recent-draws?limit=10`, `/pools/{pool}/draws` | `Draw[]`, `Page<Draw>` | Latest reservations across pools and pool history |
 | `/draws/{receipt}` | `Draw` | Buyer, payment, request slot, randomness, result, settlement and payment claim |
@@ -52,7 +52,7 @@ event: update
 data: {"cursor":201,"slot":531163494,"action":"update","keys":{"draw":["BkX7XsGjo89w4eD96Vc3d3RCJDKB3NLxkWdYA5soHea4"]}}
 ```
 
-A `rollback` invalidates all cached state above its slot. Refetch active snapshots even when `keys` is empty. The feed retains the last 10,000 changed-block or rollback notifications. A cursor outside the replay window receives `event: reset` and the stream closes. Close the old EventSource, take a new snapshot and subscribe with its cursor. Omit the cursor only for a tail-only subscription. A slow subscriber reads bounded batches and can recover using the same reset path.
+A `rollback` invalidates all cached state above its slot. Refetch active snapshots even when `keys` is empty. The feed retains the last 10,000 changed-block or rollback notifications. A cursor outside the replay window receives `event: reset` and the stream closes. Close the old EventSource, take a new snapshot and subscribe with its cursor. Omit the cursor only for a tail-only subscription. Each process start, including one from a restored backup, begins a new cursor generation above every earlier cursor. Any cursor from before the start receives `reset`, so a subscriber never replays across a database it has not seen. A slow subscriber reads bounded batches and can recover using the same reset path.
 
 ### Result lifecycle
 

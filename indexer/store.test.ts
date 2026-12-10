@@ -100,6 +100,9 @@ test('all weighted IDL events update odds, inventory, claims, refunds and buybac
         [0, 8],
       ]);
       expect(db.require('pool', pool).open).toBe(false);
+      const tier = await read(new Request('http://local/v1/tiers/' + encodeURIComponent(pool + ':0'))).json();
+      expect(tier.data.id).toBe(pool + ':0');
+      expect(read(new Request('http://local/v1/tiers/%E0%A4%A')).status).toBe(400);
     }
   }
   const final = db.require('pool', pool);
@@ -167,8 +170,12 @@ test('restart, atomic block failure, fork replacement and finality floor', () =>
     db.db.close();
     db = new Store(path, 'unit', 1);
     expect(db.head()).toEqual({ slot: 2, hash: 'b' });
+    expect(db.changesSince(before)).toBeNull();
+    expect(db.changesSince(db.cursor() - 1)).toBeNull();
+    const reopened = db.cursor();
+    expect(reopened).toBeGreaterThan(before);
     db.rollback(1);
-    expect(db.changesSince(before)?.[0].action).toBe('rollback');
+    expect(db.changesSince(reopened)?.[0].action).toBe('rollback');
     expect(db.get('prize', 'old')).toBeNull();
     expect(db.require('pool', 'pool').seeded).toBe(0);
     expect(() =>

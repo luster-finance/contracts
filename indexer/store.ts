@@ -48,6 +48,10 @@ export class Store {
         if (!config) this.db.query('INSERT INTO config VALUES(?,?,1)').run(genesis, start);
         else if (config.genesis !== genesis || config.start !== start || config.version !== 1)
           throw Error('Database network, start slot or schema differs');
+        // Each open starts a feed generation above any cursor an earlier process or backup could have issued.
+        const generation = Math.max(this.cursor() + 1, Date.now());
+        this.db.query("INSERT INTO feed VALUES(?,?,'reset','{}')").run(generation, this.head()?.slot ?? 0);
+        this.db.query('DELETE FROM feed WHERE cursor<?').run(generation);
       })
       .immediate();
   }
@@ -202,11 +206,18 @@ export class Store {
   changesSince(after: number): StreamChange[] | null {
     const first = this.db.query<{ n: number | null }, []>('SELECT min(cursor) n FROM feed').get()!.n;
     if (after > this.cursor() || (first !== null && after < first - 1)) return null;
-    return this.db
-      .query<{ cursor: number; slot: number; action: StreamChange['action']; payload: string }, [number]>(
-        'SELECT * FROM feed WHERE cursor>? ORDER BY cursor LIMIT 100',
-      )
-      .all(after)
-      .map((r) => ({ cursor: r.cursor, slot: r.slot, action: r.action, keys: JSON.parse(r.payload) }));
+    const rows = this.db
+      .query<
+        { cursor: number; slot: number; action: StreamChange['action'] | 'reset'; payload: string },
+        [number]
+      >('SELECT * FROM feed WHERE cursor>? ORDER BY cursor LIMIT 100')
+      .all(after);
+    if (rows.some((r) => r.action === 'reset')) return null;
+    return rows.map((r) => ({
+      cursor: r.cursor,
+      slot: r.slot,
+      action: r.action as StreamChange['action'],
+      keys: JSON.parse(r.payload),
+    }));
   }
 }
