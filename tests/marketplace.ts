@@ -43,9 +43,10 @@ import { coreProgram } from '../client/coin-nft.mjs';
 const url = process.env.ANCHOR_PROVIDER_URL!;
 assert.equal(new URL(url).hostname, '127.0.0.1');
 const c = new Connection(url, 'confirmed');
-const admin = Keypair.fromSecretKey(
+const genesis = Keypair.fromSecretKey(
   Uint8Array.from(JSON.parse(readFileSync(process.env.ANCHOR_WALLET!, 'utf8'))),
 );
+const admin = Keypair.generate();
 const bidder = Keypair.generate(),
   seller = admin.publicKey,
   buyer = bidder.publicKey;
@@ -93,6 +94,10 @@ const programData = PublicKey.findProgramAddressSync(
   [programId.toBuffer()],
   new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'),
 )[0];
+await send(
+  [genesis],
+  SystemProgram.transfer({ fromPubkey: genesis.publicKey, toPubkey: seller, lamports: 3_000_000_000 }),
+);
 await send([admin], SystemProgram.transfer({ fromPubkey: seller, toPubkey: buyer, lamports: 1_000_000_000 }));
 for (const recipient of [first, last, treasury])
   await send(
@@ -105,8 +110,8 @@ const initialize = (authority: PublicKey) =>
     .accountsStrict({ authority, market, program: programId, programData, systemProgram })
     .instruction();
 await assert.rejects(send([bidder], await initialize(buyer)), /ConstraintRaw/);
-await send([admin], await initialize(seller), ['configUpdated']);
-await assert.rejects(send([admin], await initialize(seller)));
+await send([genesis], await initialize(genesis.publicKey), ['configUpdated']);
+await assert.rejects(send([genesis], await initialize(genesis.publicKey)));
 const configure = (newPolicy: typeof policy, admin = seller) =>
   program.methods.configure(newPolicy).accountsStrict({ market, admin }).instruction();
 await assert.rejects(send([bidder], await configure(policy, buyer)), /Authority/);
