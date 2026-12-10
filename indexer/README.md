@@ -4,28 +4,29 @@ The Web API can read pool state, published odds, remaining prizes, draw results 
 
 ## Run
 
-Install Bun 1.4.4 and run `bun install --frozen-lockfile` at the repository root. Set the expected genesis hash independently of the RPC URL. Devnet defaults to slot **531130815**, the V2 deployment. The V3 deployment follows at **531159468**. For another cluster supply the earliest deployment slot of the programs you want to index. Use a full-history endpoint with transaction logs and inner instructions available back to that slot.
+Install Bun 1.4.4 and run `bun install --frozen-lockfile` at the repository root. Set the expected genesis hash independently of the RPC URL. Set `INDEXER_START_SLOT` to the earliest initialization for the current deployment and use a fresh database. Use a full-history endpoint with transaction logs and inner instructions available back to that slot.
 
 ```sh
 mkdir -p .demo/indexer
 INDEXER_RPC_URL="$ARCHIVE_RPC_URL" \
 INDEXER_GENESIS=EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG \
-INDEXER_DB=.demo/indexer/devnet.sqlite bun indexer/main.ts
+INDEXER_START_SLOT="$INITIALIZATION_SLOT" \
+INDEXER_DB=.demo/indexer/draws.sqlite bun indexer/main.ts
 ```
 
 The process binds to `127.0.0.1:8080`. Set `INDEXER_HOST` and `INDEXER_PORT` for a private network. Run one supervised writer with a local filesystem supporting SQLite locks. A second writer on the same database path fails at startup. The Web server should proxy this private origin over TLS with buffering and caching disabled for SSE. Keep the RPC credential on the indexer. The service has no signing key.
 
-`GET /v1/health` reports HTTP 200 when the index is within eight slots of the sampled RPC tip, a successful pass ran in the previous ten seconds, and the RPC tip advanced in the previous fifteen seconds. Reads and new streams return 503 while catching up. Failed polls back off from 250 ms to ten seconds. Monitor readiness, process restarts, persistent-disk capacity and the gap between RPC and indexed slots.
+`GET /health` reports HTTP 200 when the index is within eight slots of the sampled RPC tip, a successful pass ran in the previous ten seconds, and the RPC tip advanced in the previous fifteen seconds. Reads and new streams return 503 while catching up. Failed polls back off from 250 ms to ten seconds. Monitor readiness, process restarts, persistent-disk capacity and the gap between RPC and indexed slots.
 
 ## Web contract
 
 Import the TypeScript types from [model.ts](model.ts). Each successful query returns `Snapshot<T>` with `{head, finalized, cursor, data}`. Each head contains a slot and block hash. The data reflects `head`. A change at or below `finalized.slot` is durable. A query and its stream cursor are read in the same synchronous request. Monetary amounts, chain u64 configuration values and prices are decimal strings in the mint's smallest units.
 
-| GET under `/v1` | Type of `data` | Meaning |
+| GET path | Type of `data` | Meaning |
 | --- | --- | --- |
 | `/pools`, `/pools/{pool}` | `Page<Pool>`, `Pool` | Availability, reservations, settlements, capacity and configured ticket price |
-| `/pools/{pool}/odds` | `TierOdds[]` | Tier weights over unsettled escrow stock as numerator/denominator. Empty tiers contribute zero. Zero denominator means empty pool. Check `pool.open` for admission. These are the next ticket's exact odds, with each available prize at `numerator / (denominator × remaining)`, only while the pool has no pending or fulfilled reservation. A V3 prize stays available until settlement, yet FIFO settlement gives it to an earlier fulfilled reservation, so a later ticket cannot win it. |
-| `/pools/{pool}/tiers`, `/pools/{pool}/prizes`, `/pools/{pool}/remaining-prizes` | `Page<Tier>`, `Page<Prize>`, `Page<Prize>` | Registry and remaining draw inventory. V2 mints on demand and has counts only for unminted prizes. |
+| `/pools/{pool}/odds` | `TierOdds[]` | Tier weights over unsettled escrow stock as numerator/denominator. Empty tiers contribute zero. Zero denominator means empty pool. Check `pool.open` for admission. These are the next ticket's exact odds, with each available prize at `numerator / (denominator × remaining)`, only while the pool has no pending or fulfilled reservation. An inventory prize stays available until settlement, yet FIFO settlement gives it to an earlier fulfilled reservation, so a later ticket cannot win it. |
+| `/pools/{pool}/tiers`, `/pools/{pool}/prizes`, `/pools/{pool}/remaining-prizes` | `Page<Tier>`, `Page<Prize>`, `Page<Prize>` | Registry and remaining draw inventory. |
 | `/recent-draws?limit=10`, `/pools/{pool}/draws` | `Draw[]`, `Page<Draw>` | Latest reservations across pools and pool history |
 | `/draws/{receipt}` | `Draw` | Buyer, payment, request slot, randomness, result, settlement and payment claim |
 | `/users/{wallet}/pulls`, `/users/{wallet}/inventory` | `Page<Draw>`, `Page<Prize>` | Purchase history and currently held indexed assets, including subsequent Core transfers and burns |
@@ -34,7 +35,7 @@ Import the TypeScript types from [model.ts](model.ts). Each successful query ret
 Each entity also supports `/{plural}` and `/{plural}/{id}` for pools, tiers, prizes, draws, buybacks, refunds and users. Prize IDs are Core asset addresses. Tier IDs are `{pool}:{0..3}` or `{pool}:uniform`. Pages accept `limit` (1–100, default 50) and `after` (the previous page's `next`). Pages use ascending IDs. Each page is a current snapshot. Restart a multi-page read after a rollback or relevant changes. Unknown IDs return 404 and invalid limits/cursors return 400.
 
 ```sh
-base=http://127.0.0.1:8080/v1
+base=http://127.0.0.1:8080
 pool=EUr22n9XtnfKPqJoZCQNj4W1fLQ3TEY5QHpWQ3t9svsr
 curl -fsS "$base/pools/$pool/odds"
 curl -fsS "$base/draws/BkX7XsGjo89w4eD96Vc3d3RCJDKB3NLxkWdYA5soHea4"
@@ -46,7 +47,7 @@ curl -N "$base/stream?cursor=$cursor"
 
 All routes use the same snapshot, pagination and fork semantics as draws. Sale and activity IDs sort by slot, transaction index and event position, in ascending chain order. Filter monetary queries by mint. SOL is `11111111111111111111111111111111`. Amounts and Unix timestamps are decimal strings. [Program events and design IDs](../docs/MARKETPLACE.md)
 
-| GET under `/v1` | Type of `data` | Behavior |
+| GET path | Type of `data` | Behavior |
 | --- | --- | --- |
 | `/market` | Current config or null | Current admin, fee, treasury, allowed payment mints and pause state |
 | `/listings?asset=…`, `/listings?collection=…&tier=…&mint=…` | `Page<Listing>` | Executable orders by indexed terms. Tier uses the machine's `pool:tier` ID if registered. A pause or removed currency hides orders. Clock expiry is applied as timestamped blocks arrive. |
@@ -60,7 +61,7 @@ All routes use the same snapshot, pagination and fork semantics as draws. Sale a
 Use `sales.next` or `nextReference` as `after` on the same price-history route. A reference is a horizontal guide in the machine's currency. An unknown declared value produces an empty array. A per-design reference requires an observed association between the asset and that design. Filter a Luster collection using its verified public key. A display name alone does not establish issuer identity.
 
 ```sh
-base=http://127.0.0.1:8080/v1
+base=http://127.0.0.1:8080
 sol=11111111111111111111111111111111
 curl -fsS "$base/listings?collection=$collection&tier=$pool:0&mint=$sol"
 curl -fsS "$base/floor?collection=$collection&mint=$sol"
@@ -69,11 +70,11 @@ curl -fsS "$base/price-history/coin/$asset?mint=$sol"
 curl -fsS "$base/users/$wallet/activity?limit=20"
 ```
 
-The existing `/v1/stream` publishes `listing`, `offer`, `sale`, `activity`, `identity` and `market` keys. Refresh active books after a `market` change. Expiry updates and chain rollbacks use the same feed. Recorded marketplace fixtures cover the pinned local validator's actual instruction and event bytes.
+The existing `/stream` publishes `listing`, `offer`, `sale`, `activity`, `identity` and `market` keys. Refresh active books after a `market` change. Expiry updates and chain rollbacks use the same feed. Recorded marketplace fixtures cover the pinned local validator's actual instruction and event bytes.
 
 ### Live updates
 
-Read the initial snapshot, then open `/v1/stream?cursor={snapshot.cursor}`. SSE frames use a monotonic database sequence for `id`. Reconnect with `Last-Event-ID` (takes precedence) or the last consumed cursor. Each `update` carries a `StreamChange` containing changed entity IDs. Refresh affected detail pages and lists, including inventory lists after a prize owner change. One example frame is shown below.
+Read the initial snapshot, then open `/stream?cursor={snapshot.cursor}`. SSE frames use a monotonic database sequence for `id`. Reconnect with `Last-Event-ID` (takes precedence) or the last consumed cursor. Each `update` carries a `StreamChange` containing changed entity IDs. Refresh affected detail pages and lists, including inventory lists after a prize owner change. One example frame is shown below.
 
 ```text
 id: 201
@@ -85,12 +86,11 @@ A `rollback` invalidates all cached state above its slot. Refetch active snapsho
 
 ### Result lifecycle
 
-- V2 draws settle in the issuance transaction. The optional NFT issuer CPI belongs to the same draw.
-- Current V3 starts at `pending`. The ORAO quorum's `Fulfill` event sets `fulfilled` and exposes the 64-byte output as hex. FIFO determines which coins are still available. The indexer predicts the asset once all preceding outputs are known. `settled` records the escrow transfer. Individual oracle responses never reveal a winner.
-- A LUS-42 machine accepts one pending ticket. The locked registry and weights determine the tier and position as soon as ORAO fulfills. The buyback offer follows the on-chain award. Ticket states include `refunded` and `boughtBack`. A timeout refund and the buyer claiming escrow are separate transactions. The indexed event layouts are pinned to the [producer IDL](https://github.com/luster-finance/contracts/blob/1cd1deefc8d2f075568a0637f9af43a35da112e1/client/idl/inventory_draw.json).
+- An inventory reservation starts at `pending`. The ORAO quorum's `Fulfill` event sets `fulfilled` and exposes the 64-byte output as hex. FIFO determines which coins are still available. The indexer predicts the asset once all preceding outputs are known. `settled` records the escrow transfer. Individual oracle responses never reveal a winner.
+- A LUS-42 machine accepts one pending ticket. The locked registry and weights determine the tier and position as soon as ORAO fulfills. The buyback offer follows the on-chain award. Ticket states include `refunded` and `boughtBack`. A timeout refund and the buyer claiming escrow are separate transactions. The indexed event layouts are pinned to the [producer IDL](../client/idl/inventory_draw.json).
 
 ## Verification
 
-`bun test indexer` exercises recorded Devnet transactions, IDL-encoded weighted event fixtures, atomic failure, cursor replay, restart, rollback and finalized history. The three Devnet JSON files are RPC `getTransaction` responses for the first V3 reservation, ORAO quorum and settlement in the [recorded draw](../client/inventory-first-draw.json). The weighted fixture consists of synthetic Anchor/Borsh event bytes encoded against the linked IDL.
+`bun test indexer` exercises recorded Devnet transactions, IDL-encoded weighted event fixtures, atomic failure, cursor replay, restart, rollback and finalized history. The three Devnet JSON files are RPC `getTransaction` responses for the first recorded inventory reservation, ORAO quorum and settlement in the [recorded draw](../client/inventory-first-draw.json). The weighted fixture consists of synthetic Anchor/Borsh event bytes encoded against the linked IDL.
 
-`just verify` also builds V1–V3, boots the ephemeral validator and starts the actual indexer with an empty database. The V3 suite subscribes over HTTP, confirms two ORAO transactions in reverse queue order and checks the indexed output before settlement. It compares 100 purchases, two settled assets, payment amount and remaining inventory to the validator run. Its latency measurement starts when the submitting client observes RPC confirmation and ends when the subscriber receives the update and verifies the draw GET. See CI output for both samples.
+`just verify` builds the contracts, boots the ephemeral validator and starts the actual indexer with an empty database. The inventory suite subscribes over HTTP, confirms two ORAO transactions in reverse queue order and checks the indexed output before settlement. It compares 100 purchases, two settled assets, payment amount and remaining inventory to the validator run. Its latency measurement starts when the submitting client observes RPC confirmation and ends when the subscriber receives the update and verifies the draw GET. See CI output for both samples.

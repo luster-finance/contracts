@@ -31,7 +31,7 @@ test('recorded market events project fills, references, wallet activity, paginat
   const db = new Store(':memory:', 'local', 1);
   const serve = api(db, () => true);
   const query = async <T>(path: string) =>
-    ((await serve(new Request('http://local/v1/' + path)).json()) as Snapshot<T>).data;
+    ((await serve(new Request('http://local/' + path)).json()) as Snapshot<T>).data;
   let slot = 0;
   function apply(txs: ({ signature: string } & ({ facts: Fact[] } | { raw: unknown }))[], blockTime = 1) {
     const parent = { slot, hash: String(slot) };
@@ -124,8 +124,8 @@ test('recorded market events project fills, references, wallet activity, paginat
   const activity = await query<Page<WalletActivity>>('users/' + sale.buyer + '/activity');
   expect(activity.items.map((x) => x.kind)).toContain('OfferCancelled');
   expect(db.changesSince(cursor)?.some((x) => x.keys.sale?.length)).toBe(true);
-  expect(serve(new Request('http://x/v1/floor')).status).toBe(400);
-  expect(serve(new Request('http://x/v1/price-history/coin/' + list.asset)).status).toBe(400);
+  expect(serve(new Request('http://x/floor')).status).toBe(400);
+  expect(serve(new Request('http://x/price-history/coin/' + list.asset)).status).toBe(400);
   db.db.close();
 });
 test('transaction decoder rejects a missing sale and discards failed market calls', () => {

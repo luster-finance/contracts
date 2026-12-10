@@ -44,7 +44,7 @@ Each successful instruction emits the event below. Accept emits both `OfferAccep
 | OfferAccepted | Order, asset, buyer, seller |
 | Sold | Order, asset, collection, design, seller, buyer, mint, price, fee, total royalty, Unix timestamp |
 
-Design uses SHA-256 of the concatenation of UTF-8 `luster-design-v1`, the 32-byte collection key, and the Core name after stripping a trailing space, hash and decimal serial (e.g. `Theron Owl #01` becomes `Theron Owl`). Standalone assets use their own public key as namespace. Display the resulting 32 bytes as base58. Choose distinct names for different designs inside one collection. A rename changes the design of future sales. If a rename changes the design of an escrowed listing, the seller must delist and relist under the new design. Prior sales retain the identity observed at settlement.
+Design uses SHA-256 of the concatenation of UTF-8 `luster-design`, the 32-byte collection key, and the Core name after stripping a trailing space, hash and decimal serial (e.g. `Theron Owl #01` becomes `Theron Owl`). Standalone assets use their own public key as namespace. Display the resulting 32 bytes as base58. Choose distinct names for different designs inside one collection. A rename changes the design of future sales. If a rename changes the design of an escrowed listing, the seller must delist and relist under the new design. Prior sales retain the identity observed at settlement.
 
 ## Authorities and threat model
 

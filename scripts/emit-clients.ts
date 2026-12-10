@@ -3,7 +3,7 @@ import ts from 'typescript';
 
 // Web vendors these modules and IDLs directly. Emit each public entrypoint without bundling dependencies.
 const check = process.argv.includes('--check');
-for (const name of ['gacha', 'coin-nft', 'inventory-draw']) {
+for (const name of ['payments', 'inventory-draw']) {
   const source = await readFile(`client/${name}.mts`, 'utf8');
   const path = `client/${name}.mjs`;
   const { outputText } = ts.transpileModule(source, {

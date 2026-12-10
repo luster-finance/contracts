@@ -101,7 +101,7 @@ impl<'info> Coin<'info> {
             .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
             .map_or(base.name.as_str(), |(s, _)| s);
         let design = Pubkey::new_from_array(
-            hashv(&[b"luster-design-v1", namespace.as_ref(), name.as_bytes()]).to_bytes(),
+            hashv(&[b"luster-design", namespace.as_ref(), name.as_bytes()]).to_bytes(),
         );
         Ok(Identity {
             collection,

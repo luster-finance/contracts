@@ -39,7 +39,7 @@ import {
 } from '@solana/web3.js';
 import type { Marketplace } from '../client/types/marketplace';
 import idl from '../client/idl/marketplace.json' with { type: 'json' };
-import { coreProgram } from '../client/coin-nft.mjs';
+import { coreProgram } from '../client/payments.mjs';
 const url = process.env.ANCHOR_PROVIDER_URL!;
 assert.equal(new URL(url).hostname, '127.0.0.1');
 const c = new Connection(url, 'confirmed');
@@ -532,8 +532,7 @@ if (process.env.INDEXER_TEST_URL) {
     maxSupportedTransactionVersion: 0,
   });
   assert.ok(saleTx);
-  const path =
-    base + '/v1/price-history/coin/' + asset.asset.toBase58() + '?mint=' + systemProgram.toBase58();
+  const path = base + '/price-history/coin/' + asset.asset.toBase58() + '?mint=' + systemProgram.toBase58();
   const deadline = Date.now() + 20000;
   async function readChart() {
     while (Date.now() < deadline) {

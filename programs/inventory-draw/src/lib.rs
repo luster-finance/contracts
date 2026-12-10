@@ -1,10 +1,10 @@
 use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
-use coin_draw::PaidConfig;
 use mpl_core::instructions::{
     CreateCollectionV2CpiBuilder, CreateV2CpiBuilder, TransferV1CpiBuilder,
 };
 use orao_solana_vrf::{self as vrf, state::RandomnessV2};
+use payments::PaidConfig;
 use solana_sha256_hasher::hashv;
 
 pub mod events;
@@ -18,7 +18,7 @@ use machine_accounts::*;
 declare_id!("23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf");
 
 pub const SIZE: u8 = 100;
-const METADATA: &str = "https://testnet.luster.finance/inventory/v3";
+const METADATA: &str = "https://testnet.luster.finance/inventory";
 const FULL: u128 = (1u128 << SIZE) - 1;
 
 #[program]
@@ -91,7 +91,7 @@ pub mod inventory_draw {
             .payer(&a.admin)
             .update_authority(Some(&a.pool.to_account_info()))
             .system_program(&a.system_program)
-            .name("Luster Demo Edition V3".into())
+            .name("Luster Demo Edition".into())
             .uri(format!("{METADATA}/collection.json"))
             .invoke_signed(&[&[b"collection", &[ctx.bumps.collection]]])?;
         a.pool.admin = a.admin.key();
@@ -129,7 +129,7 @@ pub mod inventory_draw {
                 &[b"pool", &[ctx.bumps.pool]],
             ])?;
         a.pool.root = hashv(&[
-            b"luster-v3/inventory",
+            b"luster-inventory/inventory",
             &a.pool.root,
             &[serial],
             a.asset.key.as_ref(),
@@ -162,7 +162,7 @@ pub mod inventory_draw {
                 .as_ref()
                 .ok_or(InventoryError::MissingPaidAccount)?;
             require_keys_eq!(config.treasury, treasury.key());
-            let price = coin_draw::validate_quote(
+            let price = payments::validate_quote(
                 &bytes,
                 crate::ID,
                 a.buyer.key(),
@@ -170,7 +170,7 @@ pub mod inventory_draw {
                 config,
                 &a.instructions,
             )?;
-            coin_draw::pay(
+            payments::pay(
                 &a.buyer,
                 treasury,
                 &a.system_program,
@@ -183,8 +183,12 @@ pub mod inventory_draw {
             a.receipt.payment_mint = price.mint;
             a.receipt.amount = price.amount;
         }
-        let seed =
-            hashv(&[b"luster-v3/request", &a.pool.root, a.receipt.key().as_ref()]).to_bytes();
+        let seed = hashv(&[
+            b"luster-inventory/request",
+            &a.pool.root,
+            a.receipt.key().as_ref(),
+        ])
+        .to_bytes();
         vrf::cpi::request_v2(
             CpiContext::new(
                 a.vrf_program.key(),
@@ -248,7 +252,7 @@ fn select(output: &[u8; 64], mask: u128) -> Result<u8> {
     require!(n > 0, InventoryError::SoldOut);
     let threshold = n.wrapping_neg() % n;
     for round in 0u32.. {
-        let hash = hashv(&[b"luster-v3/select", output, &round.to_le_bytes()]).to_bytes();
+        let hash = hashv(&[b"luster-inventory/select", output, &round.to_le_bytes()]).to_bytes();
         for &bytes in hash.as_chunks::<4>().0 {
             let value = u32::from_le_bytes(bytes);
             if value >= threshold {
@@ -352,7 +356,7 @@ pub struct Request<'info> {
     #[account(address=solana_sdk_ids::sysvar::instructions::ID)]
     pub instructions: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
-    #[account(seeds=[b"paid-config"], bump, seeds::program=coin_draw::ID)]
+    #[account(seeds=[b"paid-config"], bump, seeds::program=payments::ID)]
     pub config: Option<Box<Account<'info, PaidConfig>>>,
     /// CHECK: Validated against paid config in request.
     #[account(mut)]
@@ -379,7 +383,7 @@ pub struct Settle<'info> {
     /// CHECK: Derived from the selected serial in settle.
     #[account(mut)]
     pub asset: UncheckedAccount<'info>,
-    /// CHECK: Canonical V3 collection, validated by Core.
+    /// CHECK: Canonical inventory collection, validated by Core.
     #[account(seeds=[b"collection"], bump)]
     pub collection: UncheckedAccount<'info>,
     /// CHECK: Pinned Core executable.

@@ -24,7 +24,7 @@ export function projectMachine(db: Store, slot: number, signature: string, e: Ma
     weights(e.weights);
     save({
       id,
-      version: 'weighted',
+      kind: 'weighted',
       capacity: 512,
       seeded: 0,
       requested: 0,
@@ -197,7 +197,7 @@ export function weightedWinner(db: Store, pool: string, hex: string): string | n
   function sample(domain: string, n: number) {
     const bound = BigInt(n),
       threshold = (1n << 64n) % bound;
-    const hash = digest('luster-machine/v1/select', domain, Buffer.from(hex, 'hex'));
+    const hash = digest('luster-machine/select', domain, Buffer.from(hex, 'hex'));
     for (let i = 0; i < 32; i += 8) {
       const value = hash.readBigUInt64LE(i);
       if (value >= threshold) return Number(value % bound);

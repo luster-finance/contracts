@@ -26,7 +26,7 @@ import {
   TransactionInstruction,
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
-import { coreProgram, nativeMint } from '../client/coin-nft.mjs';
+import { coreProgram, nativeMint } from '../client/payments.mjs';
 import {
   encodeBuybackOffer,
   encodeMachineQuote,
@@ -344,11 +344,11 @@ export async function testMachines(
   assert.deepEqual(replayMachineDraw(output, ticket), { tier, position: pos });
   const threePositions = new BN(((1n << 127n) | (1n << 32n) | 1n).toString());
   assert.deepEqual(
-    replayMachineDraw(Buffer.alloc(64, 1), {
+    replayMachineDraw(Buffer.alloc(64, 4), {
       availableBefore: Array(4).fill(threePositions),
       weights: [80, 15, 4, 1],
     }),
-    { tier: 1, position: 32 },
+    { tier: 1, position: 0 },
   );
   assert.equal(await readOwner(asset), wallet.toString());
   const exchange = new Program<Marketplace>(marketIdl, { connection: c });
