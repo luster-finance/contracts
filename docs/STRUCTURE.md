@@ -19,7 +19,7 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 - [Inventory reservations, oracle proofs and escrow transfers](../client/INVENTORY-DRAW.md).
 - [Weighted machine instructions, signed quotes, odds and event contract](../client/MACHINES.md).
 
-Web vendors the generated ESM modules from `client/payments.mts` and `client/inventory-draw.mts`, together with the corresponding IDLs. The remaining TypeScript runs with Bun. `scripts/test-validator.sh` owns local validator startup and cleanup.
+`client/payments.mts` and `client/inventory-draw.mts` are the SDK sources. The checked-in `.mjs` files serve JavaScript consumers. Web uses TypeScript copies with local imports and vendors the IDLs. `scripts/test-validator.sh` owns local validator startup and cleanup.
 
 ## Off-chain indexer
 

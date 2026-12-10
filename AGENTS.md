@@ -8,7 +8,7 @@ Run `just verify` after the last code change or rebase. CI and the pre-push hook
 
 ## Editing contracts
 
-- Write on-chain programs in Rust. Author clients in TypeScript ESM (`.mts`) and scripts and tests in `.ts`. Web vendors the generated `client/*.mjs` modules. Run `bun run generate:clients` when their source changes.
+- Write on-chain programs in Rust. Author clients in TypeScript ESM (`.mts`) and scripts and tests in `.ts`. Web vendors the clients and IDLs. Run `bun run generate:clients` when their source changes.
 - Treat instruction and account order, discriminator, PDA seeds, account owner, serialized data and quote bytes as public interfaces. Keep the program ID that can sign for existing assets and pools. Coordinate Web changes before enabling a new instruction or account.
 - Update [STRUCTURE](docs/STRUCTURE.md) with file moves and [TECHNOLOGY](docs/TECHNOLOGY.md) with changes to program boundaries, toolchains or release steps. Update the matching [client guide](docs/STRUCTURE.md#web-interfaces) and generated IDL/types when changing a client contract.
 - Local validators use ephemeral wallets. Deployment, config updates, seeding and demo draws on Devnet require explicit authorization. Keep signing files outside the checkout and publish only public deployment receipts.

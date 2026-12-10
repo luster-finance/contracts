@@ -1,6 +1,6 @@
 # Gacha read architecture
 
-Use one private **Solana archive RPC → Bun/SQLite → HTTP + SSE** service for the Web API. A read after the corresponding SSE notification sees the committed block. This choice supports the current Devnet deployment, ephemeral validators and the future weighted pools with the same decoder. The latency target is **within about two seconds of observed confirmation** for an already caught-up subscriber, including the follow-up read. A live Web deployment and production RPC load test are still required to establish a percentile SLO. [Service, query contract and local tests](../indexer/README.md)
+Use one private **Solana archive RPC → Bun/SQLite → HTTP + SSE** service for the Web API. A read after the corresponding SSE notification sees the committed block. Start the decoder at initialization on a deployment using the same draw domains. The latency target is **within about two seconds of observed confirmation** for an already caught-up subscriber, including the follow-up read. A live Web deployment and production RPC load test are still required to establish a percentile SLO. [Service, query contract and local tests](../indexer/README.md)
 
 ## Alternatives and costs
 
