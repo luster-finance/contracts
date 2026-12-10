@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Program } from '@anchor-lang/core';
 import {
   createAssociatedTokenAccountIdempotentInstruction,
   createInitializeMintInstruction,
@@ -13,14 +14,18 @@ import {
 import {
   ComputeBudgetProgram,
   Connection,
+  Ed25519Program,
   Keypair,
   PublicKey,
   SystemProgram,
   Transaction,
+  TransactionInstruction,
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
 import payments from '../client/idl/payments.json';
-import { associatedTokenAddress } from '../client/payments.mjs';
+import inventory from '../client/idl/inventory_draw.json';
+import type { InventoryDraw } from '../client/types/inventory_draw';
+import { associatedTokenAddress, encodeQuote, programId as paymentsProgram } from '../client/payments.mjs';
 import {
   encodeInventoryQuote,
   oracleAddress,
@@ -88,14 +93,15 @@ export async function testTokenReservations(
       (await getAccount(c, account, 'confirmed', tokenProgram)).amount;
     const id = crypto.getRandomValues(new Uint8Array(16));
     const receipt = receiptAddress(buyer.publicKey, id);
-    const quote = encodeInventoryQuote({
+    const fields = {
       buyer: buyer.publicKey,
       treasury,
       mint: mint.publicKey,
       amount,
       requestId: id,
       expiresAt: Math.floor(Date.now() / 1000) + 600,
-    });
+    };
+    const quote = encodeInventoryQuote(fields);
     const instructions = await requestInstructions(c, buyer.publicKey, id, {
       quote,
       signature: signQuote(quote),
@@ -104,6 +110,40 @@ export async function testTokenReservations(
     });
     const before = await readPool(c);
     assert.ok(before);
+    if (!feeMint) {
+      // Keep the real SPL accounts and request ID fixed while checking each signed field on-chain.
+      const request = instructions[1];
+      const coder = new Program<InventoryDraw>(inventory, { connection: c }).coder.instruction;
+      const cases = [
+        [encodeQuote(paymentsProgram, fields), /WrongProgram/],
+        [encodeInventoryQuote({ ...fields, buyer: admin.publicKey }), /WrongBuyer/],
+        [
+          encodeInventoryQuote({ ...fields, requestId: crypto.getRandomValues(new Uint8Array(16)) }),
+          /WrongRequest/,
+        ],
+        [encodeInventoryQuote({ ...fields, treasury: buyer.publicKey }), /WrongTreasury/],
+        [encodeInventoryQuote({ ...fields, mint: paymentsProgram }), /WrongMint/],
+      ] as const;
+      for (const [message, expected] of cases) {
+        const tx = new Transaction().add(
+          Ed25519Program.createInstructionWithPublicKey({
+            publicKey: admin.publicKey.toBytes(),
+            message,
+            signature: signQuote(message),
+          }),
+          new TransactionInstruction({
+            keys: request.keys,
+            programId: request.programId,
+            data: coder.encode('request', { requestId: Array.from(id), quote: message }),
+          }),
+        );
+        await assert.rejects(sendAndConfirmTransaction(c, tx, [buyer]), expected);
+      }
+      assert.deepEqual(await readPool(c), before);
+      assert.equal(await readReceipt(c, receipt), null);
+      assert.equal(await balance(source), amount);
+      assert.equal(await balance(destination), 0n);
+    }
     const block = await c.getLatestBlockhash('confirmed');
     const tx = new Transaction({ ...block, feePayer: buyer.publicKey }).add(
       ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),

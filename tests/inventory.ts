@@ -194,16 +194,22 @@ await assert.rejects(send(buyer, ...expiredRequest), /QuoteExpired/);
 await assert.rejects(send(buyer, requests[1][1]), /MissingQuoteSignature/);
 assert.equal((await readPool(c))?.queue.length, 0);
 assert.equal(await c.getBalance(treasury.publicKey), baseline);
-await Promise.all(requests.map((ix) => send(buyer, ...ix)));
+const [, competing] = await Promise.all([
+  send(buyer, ...requests[0]),
+  Promise.allSettled(
+    [1, 2].map((microLamports) =>
+      send(buyer, ComputeBudgetProgram.setComputeUnitPrice({ microLamports }), ...requests[1]),
+    ),
+  ),
+]);
+assert.equal(competing.filter((r) => r.status === 'fulfilled').length, 1);
+const duplicate = competing.find((r) => r.status === 'rejected');
+assert.match(String(duplicate?.reason), /already in use|InstructionError.*"Custom":0/);
 const pool = await readPool(c);
 assert.ok(pool);
 assert.equal(pool.queue.length, 2);
 assert.equal(await c.getBalance(treasury.publicKey), baseline + 615000);
 assert.equal(await nextSettlement(c, admin.publicKey), null);
-await assert.rejects(
-  send(buyer, ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 2 }), ...requests[1]),
-);
-assert.equal(await c.getBalance(treasury.publicKey), baseline + 615000);
 for (const address of pool.queue.toReversed()) {
   const observe = await observeFulfillment(address.toBase58());
   const receipt = await readReceipt(c, address);

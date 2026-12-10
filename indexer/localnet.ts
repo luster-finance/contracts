@@ -1,4 +1,4 @@
-// Driven by the existing ephemeral Anchor validator in scripts/test-nft.sh.
+// Driven by the ephemeral Anchor validator in scripts/test-validator.sh.
 import assert from 'node:assert/strict';
 import type { Draw, Page, Pool, Prize, Snapshot, StreamChange } from './model';
 
