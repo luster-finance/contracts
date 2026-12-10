@@ -33,6 +33,7 @@ solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "
   --mint "$payer" --upgradeable-program "$program" target/deploy/coin_draw.so "$payer" \
   --bpf-program "$(bun -p "(await Bun.file('client/idl/coin_nft.json').json()).address")" target/deploy/coin_nft.so \
   --upgradeable-program 23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf target/deploy/inventory_draw.so "$payer" \
+  --upgradeable-program 3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4 target/deploy/marketplace.so "$payer" \
   --bpf-program VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y "$orao" \
   --bpf-program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d "$core" >"$scratch/validator.log" 2>&1 &
 pid=$!

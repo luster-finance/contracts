@@ -6,6 +6,7 @@
 | V2 gacha (`coin_draw`) | `8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2` | Devnet [free](../client/nft-devnet.json) and [paid](../client/paid-devnet.json) deployment records. The split CPI is exercised locally. |
 | V2 NFT issuer (`coin_nft`) | `4DKuZt1wUe9Y3scQh5MiC21jbk546FzGmfcJAAcPTkh8` | Local genesis address only, declared under `programs.localnet`. |
 | V3 inventory (`inventory_draw`) | `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` | [Recorded Devnet collection, escrow and 100 pre-mints](../client/inventory-devnet.json). |
+| Marketplace | `3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4` | Local genesis identity. Listing and offer PDAs have independent custody. [Account and authority guide](MARKETPLACE.md) |
 | Metaplex Core | `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d` | Owns the on-chain NFT accounts. Their Core data names the collector or escrow as asset owner. |
 
 ## V2 issuance and authority
@@ -27,11 +28,11 @@ Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt a
 | `just verify` | CI and pre-push gate. Runs `quality`, `check` and `check-nft`. |
 | `just quality` | Frozen Bun install, formatting, lint, strict typecheck, generated ESM comparison and Rust Clippy. |
 | `just check` | V1 SBF build, host test and local validator depletion of all 32 allocations. |
-| `just check-nft` | Three Anchor SBF builds, byte comparison of all three IDLs and both Web type files, Rust workspace tests and local integration with pinned Core and ORAO binaries. |
+| `just check-nft` | Four Anchor SBF builds, byte comparison of all four IDLs and three Web type files, Rust workspace tests and local integration with pinned Core and ORAO binaries. |
 | `anchor build -p coin_nft --ignore-keys --arch v3 --tools-version v1.57` | Builds the NFT binary and its IDL independently. Use `-p coin_draw` for gacha. |
 | `bun run format` | Formats authored TS/Rust and regenerates public ESM. |
 
-Anchor artifacts land in `target/deploy`, `target/idl` and `target/types`. After an intentional ABI change, update the corresponding checked-in file under `client/idl` and, for V2 gacha or V3, under `client/types`. The V1 build writes to `legacy/gacha-v1/target/deploy`. Validator fixtures live in ignored `.demo/nft`. On a cold run, the harness downloads the pinned Core release and reads the ORAO program from Devnet, then checks their SHA-256 hashes. Validator wallets, transactions and ledgers are local.
+Anchor artifacts land in `target/deploy`, `target/idl` and `target/types`. After an intentional ABI change, update the corresponding checked-in file under `client/idl` and, for V2 gacha, V3 or the marketplace, under `client/types`. The V1 build writes to `legacy/gacha-v1/target/deploy`. Validator fixtures live in ignored `.demo/nft`. On a cold run, the harness downloads the pinned Core release and reads the ORAO program from Devnet, then checks their SHA-256 hashes. Validator wallets, transactions and ledgers are local.
 
 ## Activating an issuer on Devnet
 

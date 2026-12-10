@@ -1,4 +1,4 @@
-# Luster gacha indexer
+# Luster gacha and marketplace indexer
 
 The Web API can read pool state, published odds, remaining prizes, draw results and wallet inventory from one HTTP service. Solana RPC supplies confirmed blocks. Bun projects successful instructions and Anchor events into SQLite on persistent disk. A committed block wakes SSE subscribers. The same process serves reads and streams, so an update is queryable before its notification arrives. [Architecture, costs and rollout](../docs/INDEXING.md)
 
@@ -41,6 +41,35 @@ curl -fsS "$base/draws/BkX7XsGjo89w4eD96Vc3d3RCJDKB3NLxkWdYA5soHea4"
 cursor=$(curl -fsS "$base/pools/$pool" | jq -r .cursor)
 curl -N "$base/stream?cursor=$cursor"
 ```
+
+### Marketplace reads
+
+All routes use the same snapshot, pagination and fork semantics as draws. Sale and activity IDs sort by slot, transaction index and event position, in ascending chain order. Filter monetary queries by mint. SOL is `11111111111111111111111111111111`. Amounts and Unix timestamps are decimal strings. [Program events and design IDs](../docs/MARKETPLACE.md)
+
+| GET under `/v1` | Type of `data` | Behavior |
+| --- | --- | --- |
+| `/market` | Current config or null | Current admin, fee, treasury, allowed payment mints and pause state |
+| `/listings?asset=…`, `/listings?collection=…&tier=…&mint=…` | `Page<Listing>` | Executable orders by indexed terms. Tier uses the machine's `pool:tier` ID if registered. A pause or removed currency hides orders. Clock expiry is applied as timestamped blocks arrive. |
+| `/floor?collection=…&tier=…&mint=…` | `Listing \| null` | Cheapest active listing in the required mint. Comparisons preserve all u64 digits. |
+| `/offers?asset=…`, `/offers?collection=…`, `/offers?wallet=…` | `Page<Offer>` | Active offers. For collection-wide bids, check `collectionBid` and `target`. For item bids, collection is available when previously observed at creation of the offer. |
+| `/sales?asset=…`, `/sales?design=…&mint=…` | `Page<Sale>` | Settled sales with price, fee, royalty, wallets, signature and time. Includes accepted offers. |
+| `/price-history/coin/{asset}?mint=…`, `/price-history/design/{design}?mint=…` | `PriceHistory` | `sales.items` is the chart series. If the selected currency has no sales, `references` contains machine-declared values labelled `declared-value` in that mint. A design may have different reference values for its constituent assets. |
+| `/users/{wallet}/activity` | `Page<WalletActivity>` | Listings, updates, returns, bids, cancellations, acceptances and fills involving the wallet |
+| `/listings/{order}`, `/offers/{order}`, `/sales/{id}` | `Listing`, `Offer`, `Sale` | Details, including inactive orders. Reusing a PDA replaces its detail entry. Activity retains previous lifecycles. |
+
+Use `sales.next` or `nextReference` as `after` on the same price-history route. A reference is a horizontal guide in the machine's currency. An unknown declared value produces an empty array. A per-design reference requires an observed association between the asset and that design. Filter a Luster collection using its verified public key. A display name alone does not establish issuer identity.
+
+```sh
+base=http://127.0.0.1:8080/v1
+sol=11111111111111111111111111111111
+curl -fsS "$base/listings?collection=$collection&tier=$pool:0&mint=$sol"
+curl -fsS "$base/floor?collection=$collection&mint=$sol"
+curl -fsS "$base/offers?asset=$asset"
+curl -fsS "$base/price-history/coin/$asset?mint=$sol"
+curl -fsS "$base/users/$wallet/activity?limit=20"
+```
+
+The existing `/v1/stream` publishes `listing`, `offer`, `sale`, `activity`, `identity` and `market` keys. Refresh active books after a `market` change. Expiry updates and chain rollbacks use the same feed. Recorded marketplace fixtures cover the pinned local validator's actual instruction and event bytes.
 
 ### Live updates
 

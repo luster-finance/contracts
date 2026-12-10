@@ -40,6 +40,8 @@ import {
   readOracleOutput,
   replayMachineDraw,
 } from '../client/inventory-draw.mjs';
+import marketIdl from '../client/idl/marketplace.json' with { type: 'json' };
+import type { Marketplace } from '../client/types/marketplace';
 import type { InventoryDraw } from '../client/types/inventory_draw';
 import idl from '../client/idl/inventory_draw.json' with { type: 'json' };
 
@@ -349,6 +351,36 @@ export async function testMachines(
     { tier: 1, position: 32 },
   );
   assert.equal(await readOwner(asset), wallet.toString());
+  const exchange = new Program<Marketplace>(marketIdl, { connection: c });
+  const market = PublicKey.findProgramAddressSync([Buffer.from('market')], exchange.programId)[0];
+  const listing = PublicKey.findProgramAddressSync(
+    [Buffer.from('listing'), asset.toBuffer()],
+    exchange.programId,
+  )[0];
+  const coin = core(asset);
+  await send(
+    [buyer],
+    await exchange.methods
+      .list(new BN(10000), new BN(9000), new BN('4102444800'))
+      .accountsStrict({
+        seller: wallet,
+        market,
+        coin,
+        listing,
+        currency: { mint: null, tokenProgram: null },
+        systemProgram,
+      })
+      .instruction(),
+  );
+  assert.equal(await readOwner(asset), listing.toBase58());
+  await send(
+    [buyer],
+    await exchange.methods
+      .delist()
+      .accountsStrict({ caller: wallet, seller: wallet, listing, coin, systemProgram })
+      .instruction(),
+  );
+  assert.equal(await readOwner(asset), wallet.toBase58());
   assert.equal((await program.account.machine.fetch(pool)).remaining[tier], 0);
   await reject(/InvalidState/, [admin], await paid.refund());
   await reject(/InvalidPayment/, [admin], await paid.claim(wallet));

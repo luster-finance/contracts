@@ -10,6 +10,8 @@ import { oraoProgram } from '../client/inventory-draw.mjs';
 import { decodeEvent, type MachineEvent } from './events';
 import type { Payment } from './model';
 
+import { decodeMarketEvent, expectedMarketEvents, marketProgram, type MarketEvent } from './market-events';
+
 const index = z.number().int().nonnegative();
 const ix = z.object({ programIdIndex: index, accounts: z.array(index), data: z.string() });
 const keys = z.array(z.string());
@@ -51,10 +53,11 @@ const machineInstructions = new Map(
     event,
   ]),
 );
-const watched = new Set([gacha.address, inventory.address, nft.address, oracle, core]);
+const watched = new Set([marketProgram, gacha.address, inventory.address, nft.address, oracle, core]);
 const fulfillTag = createHash('sha256').update('event:Fulfill').digest().subarray(0, 8);
 const native: Payment = { mint: '11111111111111111111111111111111', amount: '0' };
 export type Fact =
+  | { kind: 'market'; event: MarketEvent }
   | { kind: 'paidConfig'; quoteSigner: string; treasury: string; pool: string }
   | { kind: 'machine'; event: MachineEvent }
   | { kind: 'initialize'; id: string; version: 'v2' | 'v3' }
@@ -163,7 +166,12 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
       const program = addresses[i.programIdIndex];
       if (program === core) return known.prize(addresses[i.accounts[0]]);
       if (program === oracle) return i.accounts.length >= 4 && known.randomness(addresses[i.accounts[3]]);
-      return program === gacha.address || program === inventory.address || program === nft.address;
+      return (
+        program === marketProgram ||
+        program === gacha.address ||
+        program === inventory.address ||
+        program === nft.address
+      );
     })
   )
     return [];
@@ -171,7 +179,13 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
   if (!logs || !tx.meta.innerInstructions || logs.some((line) => line === 'Log truncated'))
     throw Error('Incomplete RPC execution trace');
   type Action = () => Fact[];
-  const frames: { program: string; actions: Action[]; expected?: string; emitted: string[] }[] = [];
+  const frames: {
+    program: string;
+    actions: Action[];
+    expected?: string;
+    marketInstruction?: Buffer;
+    emitted: string[];
+  }[] = [];
   const committed: Action[] = [];
   let cursor = 0;
   for (const line of logs) {
@@ -193,6 +207,7 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
           program === inventory.address
             ? machineInstructions.get(bytes.subarray(0, 8).toString('hex'))
             : undefined,
+        marketInstruction: program === marketProgram ? bytes : undefined,
         emitted: [],
         actions: watched.has(program)
           ? [
@@ -215,6 +230,12 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
     ) {
       frames.pop();
       if (line.endsWith(' success')) {
+        if (frame.marketInstruction)
+          frame.actions.push(() => {
+            const expected = expectedMarketEvents(frame.marketInstruction!);
+            if (expected.join() !== frame.emitted.join()) throw Error('Incomplete marketplace events');
+            return [];
+          });
         if (frame.expected)
           frame.actions.push(() => {
             if (!frame.emitted.includes(frame.expected!))
@@ -228,6 +249,12 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
         const event = decodeEvent(Buffer.from(line.slice(14), 'base64'));
         frame.emitted.push(event.kind);
         return [{ kind: 'machine', event }];
+      });
+    } else if (frame.program === marketProgram && line.startsWith('Program data: ')) {
+      frame.actions.push(() => {
+        const event = decodeMarketEvent(Buffer.from(line.slice(14), 'base64'));
+        frame.emitted.push(event.kind);
+        return [{ kind: 'market', event }];
       });
     } else if (frame.program === oracle && line.startsWith('Program data: ')) {
       frame.actions.push(() => {

@@ -1,5 +1,6 @@
 import { assetAddress, selectSerial, digest } from '../client/inventory-draw.mjs';
 import { PublicKey } from '@solana/web3.js';
+import { projectMarket } from './market';
 import { projectMachine, weightedWinner } from './machine';
 import type { Store } from './store';
 import type { Fact } from './decode';
@@ -30,8 +31,10 @@ function v2Serial(pool: Pool, slot: number, buyer: string, requestId: string) {
   return available[hash.readUInt32LE(0) % available.length];
 }
 
-export function project(db: Store, slot: number, signature: string, f: Fact) {
+export function project(db: Store, slot: number, signature: string, f: Fact, position: string) {
   switch (f.kind) {
+    case 'market':
+      return projectMarket(db, slot, signature, position, f.event);
     case 'paidConfig':
       db.put(slot, 'pool', {
         ...db.require('pool', f.pool),

@@ -4,7 +4,7 @@ import type { Head } from './model';
 
 const slotSchema = z.number().int().nonnegative().safe();
 const header = z.object({ blockhash: z.string(), parentSlot: slotSchema, previousBlockhash: z.string() });
-const rawBlock = header.extend({ transactions: z.array(z.unknown()) });
+const rawBlock = header.extend({ blockTime: slotSchema.nullable(), transactions: z.array(z.unknown()) });
 const sig = z.object({ transaction: z.object({ signatures: z.array(z.string()).min(1) }) });
 type Commitment = 'confirmed' | 'finalized';
 
@@ -65,6 +65,7 @@ export class Rpc {
     }));
     return {
       slot,
+      blockTime: data.blockTime,
       hash: data.blockhash,
       parent: { slot: data.parentSlot, hash: data.previousBlockhash },
       transactions,

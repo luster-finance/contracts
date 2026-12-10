@@ -7,12 +7,15 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 | `programs/gacha/` | Anchor crate `coin-draw`. V2 free/paid admission, payment verification and transfer, bitmap allocation, receipt creation and asset PDA signing. V3 imports its quote and payment checks. |
 | `programs/nft/` | Anchor crate `coin-nft`. V2 edition metadata and Metaplex Core asset issuance. Exposes the local CPI entrypoint and the same Core implementation for the original draw account list. |
 | `programs/inventory-draw/` | Anchor crate `inventory-draw`. V3 sealed inventory and FIFO settlement, plus weighted machines, registered Core prizes, ticket escrow and buyback. |
+| `programs/marketplace/` | Anchor Core marketplace. Fixed-price listings, funded item and collection offers, settlement and royalties. |
 | `legacy/gacha-v1/` | Standalone Pinocchio Cargo manifest and lockfile for the original 32-slot allocation program. |
 | `client/` | Public interfaces, generated ESM clients, IDLs, Anchor-generated Web types and recorded cluster evidence. |
 | `scripts/` | TypeScript operator commands, client generation, and shell-managed validator lifecycles. |
 | `tests/` | Anchor validator suites. Free and paid V2 issuance run before the V3 escrow suite, which uses the initialized V2 paid config. |
 
 ## Web interfaces
+
+- [Marketplace accounts, events, fee splits and custody](MARKETPLACE.md).
 
 - [V1 allocation](../client/GACHA.md) and [cluster records](../client/clusters.json).
 - [V2 free draw and ownership lookup](../client/COIN-NFT.md) and [paid quote and settlement](../client/PAID-DRAW.md).
