@@ -3,9 +3,9 @@ import { lstatSync, readFileSync } from 'node:fs';
 
 const retired =
   /legacy|旧版|(?:^|[^a-z\d])v\d+(?=$|[^a-z\d])|(?:draw|inventory|gacha|luster|pool|edition|demo|coin)v\d+|\bv\d+(?:draw|inventory|gacha|serial|pool)|\bLUSQUOT\d\b/i;
-// These identifiers belong to Agave, ORAO, GitHub Actions and the Solana RPC format.
+// These identifiers belong to Agave, ORAO, GitHub Actions, LiteLLM and the Solana RPC format.
 const external =
-  /\bsolana-v\d+\b|\b(?:request|fulfill)_v2\b|--arch v3\b|\bv\d+\.\d+(?:\.\d+)?\b|(?:actions\/(?:checkout|setup-node)|oven-sh\/setup-bun|extractions\/setup-just)@v\d+\b/g;
+  /\bsolana-v\d+\b|\b(?:request|fulfill)_v2\b|--arch v3\b|\bv\d+\.\d+(?:\.\d+)?\b|(?:actions\/(?:checkout|setup-node)|oven-sh\/setup-bun|extractions\/setup-just|pullfrog\/pullfrog)@v\d+\b|https:\/\/litellm\.example\.com\/v1\b/g;
 const paths = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
 let failed = false;
 for (const path of paths) {
