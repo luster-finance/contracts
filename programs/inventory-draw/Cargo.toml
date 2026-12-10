@@ -20,6 +20,7 @@ custom-heap = []
 custom-panic = []
 
 [dependencies]
+borsh = "1"
 anchor-lang = "=1.2.2"
 anchor-spl = { version = "=1.2.2", default-features = false, features = ["associated_token", "token", "token_2022", "solana-v3"] }
 coin-draw = { path = "../gacha", features = ["cpi"] }

@@ -7,6 +7,14 @@ use mpl_core::instructions::{
 use orao_solana_vrf::{self as vrf, state::RandomnessV2};
 use solana_sha256_hasher::hashv;
 
+pub mod events;
+pub mod machine;
+pub mod machine_accounts;
+mod registry;
+mod tickets;
+use machine::Policy;
+use machine_accounts::*;
+
 declare_id!("23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf");
 
 pub const SIZE: u8 = 100;
@@ -16,6 +24,65 @@ const FULL: u128 = (1u128 << SIZE) - 1;
 #[program]
 pub mod inventory_draw {
     use super::*;
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_machine(
+        ctx: Context<CreateMachine>,
+        pool_id: u64,
+        admin: Pubkey,
+        quote_signer: Pubkey,
+        treasury: Pubkey,
+        price: u64,
+        policy: Policy,
+    ) -> Result<()> {
+        registry::create(ctx, pool_id, admin, quote_signer, treasury, price, policy)
+    }
+    pub fn update_machine(
+        ctx: Context<ManageMachine>,
+        admin: Pubkey,
+        quote_signer: Pubkey,
+        treasury: Pubkey,
+        policy: Policy,
+        paused: bool,
+    ) -> Result<()> {
+        registry::update(ctx, admin, quote_signer, treasury, policy, paused)
+    }
+    pub fn set_ticket_price(ctx: Context<ManageMachine>, price: u64) -> Result<()> {
+        registry::set_price(ctx, price)
+    }
+    pub fn register_prize(
+        ctx: Context<RegisterPrize>,
+        tier: u8,
+        position: u8,
+        declared_value: u64,
+    ) -> Result<()> {
+        registry::register(ctx, tier, position, declared_value)
+    }
+    pub fn remove_prize(ctx: Context<RemovePrize>) -> Result<()> {
+        registry::remove(ctx)
+    }
+    pub fn request_ticket(
+        ctx: Context<RequestTicket>,
+        request_id: [u8; 16],
+        quote: Vec<u8>,
+    ) -> Result<()> {
+        tickets::request(ctx, request_id, quote)
+    }
+    pub fn fulfill_ticket(ctx: Context<FulfillTicket>) -> Result<()> {
+        tickets::fulfill(ctx)
+    }
+    pub fn refund_ticket(ctx: Context<RefundTicket>) -> Result<()> {
+        tickets::refund(ctx)
+    }
+    pub fn claim_payment(ctx: Context<ClaimPayment>) -> Result<()> {
+        tickets::claim(ctx)
+    }
+    pub fn buyback(ctx: Context<Buyback>, position: u8, expires_slot: u64) -> Result<()> {
+        tickets::buyback(ctx, position, expires_slot)
+    }
+    pub fn withdraw_treasury(ctx: Context<WithdrawTreasury>, amount: u64) -> Result<()> {
+        tickets::withdraw(ctx, amount)
+    }
 
     pub fn initialize(ctx: Context<Initialize>) -> Result<()> {
         let a = ctx.accounts;
@@ -341,4 +408,26 @@ pub enum InventoryError {
     WrongProof,
     #[msg("Incorrect selected asset")]
     WrongAsset,
+    #[msg("Invalid configuration, authority, or ticket price")]
+    InvalidPolicy,
+    #[msg("This pool has a committed draw")]
+    DrawInProgress,
+    #[msg("The pool is paused")]
+    Paused,
+    #[msg("There are no available prizes")]
+    Empty,
+    #[msg("Invalid tier, position, asset, or declared value")]
+    InvalidPrize,
+    #[msg("Unsafe Core authority, collection, plugin, or custody")]
+    UnsafeAsset,
+    #[msg("State arithmetic overflow")]
+    Overflow,
+    #[msg("All unbiased sampling words were rejected")]
+    SamplingExhausted,
+    #[msg("Oracle or ticket state does not allow this operation")]
+    InvalidState,
+    #[msg("Payment mint or account is unsupported")]
+    InvalidPayment,
+    #[msg("Buyback offer unavailable")]
+    NoBuyback,
 }

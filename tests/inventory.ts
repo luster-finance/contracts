@@ -1,3 +1,4 @@
+import { testMachines } from './machines';
 import assert from 'node:assert/strict';
 import { checkInventory, observeFulfillment } from '../indexer/localnet';
 import { readFileSync } from 'node:fs';
@@ -101,6 +102,27 @@ await send(
     args,
   ),
 );
+async function fulfillOracle(seed: Uint8Array, randomness: PublicKey) {
+  const sig = signBytes(oracle, Buffer.from(seed));
+  await send(
+    admin,
+    Ed25519Program.createInstructionWithPublicKey({
+      publicKey: oracle.publicKey.toBytes(),
+      message: Uint8Array.from(seed),
+      signature: sig,
+    }),
+    oracleIx('fulfill_v2', [
+      meta(admin.publicKey, true, true),
+      meta(SYSVAR_INSTRUCTIONS_PUBKEY),
+      meta(oracleNetwork, true),
+      meta(randomness, true),
+      meta(buyer.publicKey, true),
+      meta(SystemProgram.programId),
+    ]),
+  );
+  return sig;
+}
+await testMachines(c, admin, buyer, treasury.publicKey, fulfillOracle);
 await send(
   admin,
   await initializeInventory(c, admin.publicKey),
@@ -157,23 +179,7 @@ for (const address of pool.queue.toReversed()) {
   const observe = await observeFulfillment(address.toBase58());
   const receipt = await readReceipt(c, address);
   assert.ok(receipt);
-  const sig = signBytes(oracle, Buffer.from(receipt.seed));
-  await send(
-    admin,
-    Ed25519Program.createInstructionWithPublicKey({
-      publicKey: oracle.publicKey.toBytes(),
-      message: Uint8Array.from(receipt.seed),
-      signature: sig,
-    }),
-    oracleIx('fulfill_v2', [
-      meta(admin.publicKey, true, true),
-      meta(SYSVAR_INSTRUCTIONS_PUBKEY),
-      meta(oracleNetwork, true),
-      meta(receipt.randomness, true),
-      meta(buyer.publicKey, true),
-      meta(SystemProgram.programId),
-    ]),
-  );
+  const sig = await fulfillOracle(Uint8Array.from(receipt.seed), receipt.randomness);
   assert.deepEqual(await readOracleOutput(c, receipt), sig);
   if (address.equals(pool.queue[1])) assert.equal(await nextSettlement(c, admin.publicKey), null);
   const expected = address.equals(pool.queue[0])
