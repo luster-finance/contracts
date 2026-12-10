@@ -20,3 +20,7 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 - [Weighted machine instructions, signed quotes, odds and event contract](../client/MACHINES.md).
 
 The source files `client/gacha.mts`, `client/coin-nft.mts` and `client/inventory-draw.mts` compile to their corresponding `.mjs` files. Those three files are the JavaScript distribution for existing Web imports and are the only tracked JavaScript. The remaining TypeScript runs directly with Bun. The two shell scripts own validator startup, isolation and cleanup.
+
+## Off-chain indexer
+
+[`indexer/`](../indexer/README.md) owns the Solana block reader, event decoding, durable query state, HTTP API, SSE feed and replay fixtures. [Read architecture and operational costs](INDEXING.md)

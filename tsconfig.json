@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "types": ["bun", "node"]
   },
-  "include": ["client/*.mts", "scripts/*.ts", "tests/*.ts"]
+  "include": ["client/*.mts", "scripts/*.ts", "tests/*.ts", "indexer/*.ts"]
 }

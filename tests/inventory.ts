@@ -1,5 +1,6 @@
 import { testMachines } from './machines';
 import assert from 'node:assert/strict';
+import { checkInventory, observeFulfillment } from '../indexer/localnet';
 import { readFileSync } from 'node:fs';
 import { createPrivateKey, sign } from 'node:crypto';
 import {
@@ -46,13 +47,17 @@ const admin = Keypair.fromSecretKey(
 const buyer = Keypair.generate(),
   oracle = Keypair.generate(),
   treasury = Keypair.generate();
+let confirmation = { signature: '', at: 0 };
 const send = (payer: Keypair, ...ix: TransactionInstruction[]) =>
   sendAndConfirmTransaction(
     c,
     new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ...ix),
     [payer],
     { commitment: 'confirmed' },
-  );
+  ).then((signature) => {
+    confirmation = { signature, at: performance.now() };
+    return signature;
+  });
 const signBytes = (key: Keypair, data: Uint8Array) =>
   sign(
     null,
@@ -171,13 +176,18 @@ await assert.rejects(
 );
 assert.equal(await c.getBalance(treasury.publicKey), baseline + 615000);
 for (const address of pool.queue.toReversed()) {
+  const observe = await observeFulfillment(address.toBase58());
   const receipt = await readReceipt(c, address);
   assert.ok(receipt);
   const sig = await fulfillOracle(Uint8Array.from(receipt.seed), receipt.randomness);
   assert.deepEqual(await readOracleOutput(c, receipt), sig);
   if (address.equals(pool.queue[1])) assert.equal(await nextSettlement(c, admin.publicKey), null);
+  const expected = address.equals(pool.queue[0])
+    ? assetAddress(selectSerial(sig, pool.available)).toBase58()
+    : null;
+  await observe?.(confirmation, sig.toString('hex'), expected);
 }
-const winners = new Set();
+const winners = new Set<string>();
 for (const address of pool.queue) {
   const settlement = await nextSettlement(c, admin.publicKey);
   assert.ok(settlement);
@@ -216,6 +226,7 @@ await assert.rejects(
   send(buyer, ...(await requestInstructions(c, buyer.publicKey, crypto.getRandomValues(new Uint8Array(16))))),
 );
 assert.equal((await readPool(c))?.queue.length, 100);
+await checkInventory(poolAddress.toBase58(), buyer.publicKey.toBase58(), winners);
 assert.equal(await c.getBalance(treasury.publicKey), before);
 console.log(
   'V3 minted 100, validated concurrent free/paid reservations, reverse oracle fulfillment, FIFO transfer, retry and exhaustion.',
