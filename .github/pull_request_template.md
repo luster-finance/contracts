@@ -1,38 +1,56 @@
+## ELI5
+
+<!-- Explain in plain language what this change means to someone unfamiliar with the project. -->
+
+## What Changed
+
+<!-- Describe what people saw before, what they will see now, and how the change produces that result. -->
+
 ## Why
 
-<!-- Describe the problem and who hits it in 1–2 sentences. Link the issue or spec (Closes #N). -->
+<!-- What problem does this solve? Which alternative did you consider, and why did you choose this approach? -->
 
-## What changed
+## Linked Issue
 
-| Area | Before | After |
-| ---- | ------ | ----- |
+<!-- Link the related Linear issue (LUS-123). If none is linked, write N/A and explain why. -->
 
-## How it works
+## Visual Proof
 
-<!-- Use a Mermaid diagram when a flow across three or more components changes. In GitHub's editor, omit this section if no such flow changed. With create-pr, keep every heading in order and give the reason if this section does not apply. -->
-
-## Screenshots
-
-<!-- For visible UI changes, embed actual screenshots in the PR body using Markdown image syntax. Put the before and after images side by side in the table below. In GitHub's editor, omit this section only when there is no visible UI change. With create-pr, keep every heading in order and state when there is no visible UI change. -->
+<!-- For a visible or interaction change, embed the before and after screenshots or recordings side by side. Use seeded data, fixtures, or mockups only. Upload attachments to the PR. If there is no visual or interaction change, replace the table with N/A and a reason. -->
 
 | Before | After |
 | ------ | ----- |
+|        |       |
 
-## Review guide
+## Testing
 
-1. Start at <!-- the entry point or relevant hunk -->.
-2. Risk: <!-- what needs careful review -->.
-3. Skip: <!-- generated, moved, or renamed files; omit this item if none -->.
+<!-- List the local steps, commands, and results so a reviewer can repeat them. For program changes, record the transaction or account behavior verified on the local validator. -->
 
-## Verification
+- [ ] I tested the change locally.
+- [ ] I added or updated automated tests, or explained why none were needed.
+- [ ] I confirmed every added test fails without the change, or noted that I added no tests.
 
-| Check | How | Result |
-| ----- | --- | ------ |
+## Performance
 
-## Risk / rollout
+<!-- Describe the cost, including how you measured or estimated it. If there is no impact, complete the sentence below. -->
 
-<!-- Breaking changes, migrations, configuration, flags, rollback. Write None when there is none. -->
+None, because
 
-## Out of scope
+## Risk
 
-<!-- List known gaps and follow-ups. In GitHub's editor, omit this section when there are none. With create-pr, keep every heading in order and state when there are no gaps or follow-ups. -->
+**Level:** <!-- Low, Medium, or High. -->
+<!-- State what could break, who would notice, and how to roll back. Mention effects a revert cannot undo. -->
+
+## Notes
+
+<!-- Call out changes to signing authority, account layout, instruction order, program IDs, or generated clients. Identify any change that needs coordination with the web client. -->
+
+## Checklist
+
+- [ ] This PR is small and focused.
+- [ ] I explained what changed, how it works, and why I chose it.
+- [ ] I described the risk and how to roll back.
+- [ ] I attached before and after evidence or gave a reason for N/A.
+- [ ] All screenshots and recordings use seeded data, fixtures, or mockups only.
+- [ ] I reviewed the change for correctness, security, and performance.
+- [ ] `just verify` passes.
