@@ -7,7 +7,7 @@ Luster's Solana programs allocate fictional coin serials, issue Metaplex Core NF
 
 Install Agave 4.4.2, Anchor CLI 1.2.2, Rust, Bun 1.4.4, Node 24+ and just. Run `just verify` for all programs and clients. For V1 alone, run `just check` to build the sBPF v3 program, start an isolated local validator, and exercise assignment, exhaustion and stale requests. The validator uses RPC port 18899 and reserves the following 54 ports for its other services. Set `DEMO_LOCAL_PORT` to choose a different starting port.
 
-Pull requests are reviewed by Pullfrog, which runs from the [Pullfrog workflow](.github/workflows/review.yml).
+Pull requests are reviewed by Pullfrog, which runs from the [Pullfrog workflow](.github/workflows/pullfrog.yml).
 
 ## Run one Devnet demo draw
 
@@ -24,6 +24,8 @@ For a deployment, run `just build` and `just deploy-devnet`. The recipe checks t
 The root [Anchor workspace](Anchor.toml) issues 32 fictional **Demo V2** coins as Metaplex Core NFTs. Each successful draw assigns a serial, creates the NFT in the signing wallet and records a permanent receipt in one transaction. This edition has its own program and inventory. The V1 addresses, history and client remain usable.
 
 Install Anchor CLI 1.2.2 alongside the existing tools, then run `just check-nft`. This builds the Anchor programs, compares generated IDLs and client types to the Web copies and runs the draw tests on an isolated validator with a checksum-pinned Metaplex Core release. The test uses a temporary funded wallet. `DEMO_NFT_LOCAL_PORT` sets the start of its port range (default 19899).
+
+To rerun only the Anchor build and NFT tests, use `just test-nft`.
 
 For Web integration, Devnet deployment and the demo randomness model, see [the NFT client guide](client/COIN-NFT.md).
 
