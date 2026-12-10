@@ -25,6 +25,7 @@ Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt a
 
 | Command | Result |
 | --- | --- |
+| `just doctor` | Prints the validator and Anchor CLI versions on `PATH`. |
 | `just verify` | CI and pre-push gate. Runs `quality`, `check` and `check-nft`. |
 | `just quality` | Frozen Bun install, formatting, lint, strict typecheck, generated ESM comparison and Rust Clippy. |
 | `just check` | V1 SBF build, host test and local validator depletion of all 32 allocations. |

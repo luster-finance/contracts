@@ -1,6 +1,11 @@
 set dotenv-load
 set positional-arguments
 
+# Print the on-chain tool versions on PATH.
+doctor:
+    solana-test-validator --version
+    anchor --version
+
 build:
     cd legacy/gacha-v1 && cargo build-sbf --arch v3 --tools-version v1.57 -- --locked
 
