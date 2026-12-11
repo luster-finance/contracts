@@ -11,6 +11,14 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 | `scripts/` | TypeScript operator commands, client generation, and the local validator lifecycle. |
 | `tests/unit/`, `tests/integration/`, `tests/e2e/` | Offline SDK tests, Rust LiteSVM transactions, and SDK-to-validator and indexer scenarios. [Commands and coverage by instruction](CONTRACT-TESTS.md) |
 
+## Inventory settlement
+
+The fixed inventory's `settle` handler in [lib.rs](../programs/inventory-draw/src/lib.rs) checks the FIFO head, ORAO proof and selected asset PDA. The weighted machine's `fulfill` handler in [tickets.rs](../programs/inventory-draw/src/tickets.rs) checks the pending ticket, ORAO proof and registered prize. Both allow any payer to deliver the prize to the buyer on the receipt.
+
+- [selection.rs](../programs/inventory-draw/src/selection.rs) maps oracle output to a live fixed serial or a weighted tier and occupied position.
+- [custody.rs](../programs/inventory-draw/src/custody.rs) transfers Core prizes with the fixed pool or machine PDA signature.
+- [settlement.rs](../programs/inventory-draw/src/settlement.rs) records the result after transfer. A fixed draw clears one serial and advances the queue. A weighted draw removes the prize, advances the odds version, clears the pending ticket and records its win and buyback terms.
+
 ## Web interfaces
 
 - [Marketplace accounts, events, fee splits and custody](MARKETPLACE.md).

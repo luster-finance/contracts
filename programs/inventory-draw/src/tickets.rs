@@ -155,19 +155,7 @@ pub fn fulfill(ctx: Context<FulfillTicket>) -> Result<()> {
         MachineError::InvalidPrize
     );
     a.core.release(&a.payer, p, &a.buyer, &a.system_program)?;
-    p.remove(prize)?;
-    p.pending = None;
-    t.state = TicketState::Won;
-    t.tier = tier;
-    t.position = position;
-    t.asset = prize.asset;
-    t.declared_value = prize.declared_value;
-    t.buyback_amount =
-        ((u128::from(prize.declared_value) * u128::from(p.policy.buyback_bps)) / 10_000) as u64;
-    t.buyback_until = Clock::get()?
-        .slot
-        .checked_add(216_000)
-        .ok_or(MachineError::Overflow)?;
+    p.record_win(t, prize, Clock::get()?.slot)?;
     emit!(DrawFulfilled {
         pool: p.key(),
         receipt: t.key(),
