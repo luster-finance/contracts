@@ -39,6 +39,14 @@ export type Prize = {
   declaredValue?: string;
 };
 export type Draw = {
+  provider?: 'magicblock' | 'orao';
+  replayRule?: 'magicblock-1' | 'orao-1';
+  queue?: string;
+  root?: string;
+  availableBefore?: string[];
+  weights?: number[];
+  selectionInventory?: string;
+  seed?: string;
   id: string;
   pool: string;
   buyer: string;

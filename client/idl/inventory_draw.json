@@ -247,6 +247,86 @@
       ]
     },
     {
+      "name": "fulfill_magic_ticket",
+      "discriminator": [
+        216,
+        12,
+        51,
+        217,
+        80,
+        195,
+        109,
+        241
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "relations": [
+            "receipt",
+            "prize"
+          ]
+        },
+        {
+          "name": "receipt",
+          "writable": true,
+          "relations": [
+            "randomness"
+          ]
+        },
+        {
+          "name": "randomness",
+          "relations": [
+            "receipt"
+          ]
+        },
+        {
+          "name": "buyer",
+          "relations": [
+            "receipt"
+          ]
+        },
+        {
+          "name": "prize",
+          "writable": true
+        },
+        {
+          "name": "rent_payer",
+          "writable": true,
+          "relations": [
+            "prize"
+          ]
+        },
+        {
+          "name": "core",
+          "accounts": [
+            {
+              "name": "asset",
+              "writable": true
+            },
+            {
+              "name": "core_program",
+              "address": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
+            },
+            {
+              "name": "collection",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "fulfill_ticket",
       "discriminator": [
         22,
@@ -395,6 +475,106 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "record_magic",
+      "discriminator": [
+        127,
+        183,
+        249,
+        213,
+        86,
+        91,
+        114,
+        46
+      ],
+      "accounts": [
+        {
+          "name": "vrf_program_identity",
+          "docs": [
+            "Scoped VRF identity PDA, bound to this program. Its presence as a signer proves",
+            "the callback was issued by the VRF program for this program."
+          ],
+          "signer": true,
+          "address": "FHxKJict9byj1WywDa8v5kdSURZzNXAv4Lu895swJuH5"
+        },
+        {
+          "name": "randomness",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "output",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "seed",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "refund_magic",
+      "discriminator": [
+        24,
+        18,
+        96,
+        34,
+        71,
+        52,
+        88,
+        149
+      ],
+      "accounts": [
+        {
+          "name": "receipt",
+          "writable": true,
+          "relations": [
+            "randomness"
+          ]
+        },
+        {
+          "name": "randomness",
+          "relations": [
+            "receipt"
+          ]
+        },
+        {
+          "name": "inventory",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "machine",
+          "writable": true,
+          "optional": true
         }
       ],
       "args": []
@@ -763,6 +943,247 @@
       ]
     },
     {
+      "name": "request_magic",
+      "discriminator": [
+        221,
+        162,
+        76,
+        243,
+        155,
+        209,
+        217,
+        184
+      ],
+      "accounts": [
+        {
+          "name": "buyer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "receipt",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  105,
+                  99,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "pool_key"
+              },
+              {
+                "kind": "account",
+                "path": "buyer"
+              },
+              {
+                "kind": "arg",
+                "path": "request_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "randomness",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  103,
+                  105,
+                  99,
+                  45,
+                  114,
+                  101,
+                  115,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "receipt"
+              }
+            ]
+          }
+        },
+        {
+          "name": "oracle_queue",
+          "writable": true
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "inventory",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "config",
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  97,
+                  105,
+                  100,
+                  45,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                107,
+                13,
+                124,
+                116,
+                136,
+                234,
+                42,
+                43,
+                100,
+                119,
+                57,
+                34,
+                177,
+                22,
+                61,
+                89,
+                113,
+                35,
+                166,
+                37,
+                64,
+                40,
+                161,
+                163,
+                143,
+                66,
+                142,
+                36,
+                36,
+                102,
+                224,
+                189
+              ]
+            }
+          }
+        },
+        {
+          "name": "machine",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "payment_mint",
+          "optional": true
+        },
+        {
+          "name": "buyer_token",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "escrow_token",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "token_program",
+          "optional": true
+        },
+        {
+          "name": "program_identity",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  105,
+                  100,
+                  101,
+                  110,
+                  116,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "vrf_program",
+          "address": "Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz"
+        },
+        {
+          "name": "slot_hashes",
+          "address": "SysvarS1otHashes111111111111111111111111111"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "pool_key",
+          "type": "pubkey"
+        },
+        {
+          "name": "request_id",
+          "type": {
+            "array": [
+              "u8",
+              16
+            ]
+          }
+        },
+        {
+          "name": "quote",
+          "type": "bytes"
+        }
+      ]
+    },
+    {
       "name": "request_ticket",
       "discriminator": [
         148,
@@ -1095,6 +1516,88 @@
       "args": []
     },
     {
+      "name": "settle_magic",
+      "discriminator": [
+        30,
+        29,
+        58,
+        68,
+        150,
+        122,
+        123,
+        131
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          },
+          "relations": [
+            "receipt"
+          ]
+        },
+        {
+          "name": "receipt",
+          "writable": true,
+          "relations": [
+            "randomness"
+          ]
+        },
+        {
+          "name": "randomness",
+          "writable": true,
+          "relations": [
+            "receipt"
+          ]
+        },
+        {
+          "name": "buyer",
+          "relations": [
+            "receipt"
+          ]
+        },
+        {
+          "name": "core",
+          "accounts": [
+            {
+              "name": "asset",
+              "writable": true
+            },
+            {
+              "name": "core_program",
+              "address": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
+            },
+            {
+              "name": "collection",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "update_machine",
       "discriminator": [
         107,
@@ -1213,6 +1716,19 @@
       ]
     },
     {
+      "name": "MagicResult",
+      "discriminator": [
+        138,
+        164,
+        250,
+        184,
+        156,
+        14,
+        134,
+        17
+      ]
+    },
+    {
       "name": "Pool",
       "discriminator": [
         241,
@@ -1316,6 +1832,45 @@
         94,
         93,
         75
+      ]
+    },
+    {
+      "name": "MagicBound",
+      "discriminator": [
+        131,
+        29,
+        147,
+        51,
+        131,
+        20,
+        192,
+        108
+      ]
+    },
+    {
+      "name": "MagicDelivery",
+      "discriminator": [
+        235,
+        220,
+        144,
+        38,
+        208,
+        129,
+        184,
+        39
+      ]
+    },
+    {
+      "name": "MagicFixedSettled",
+      "discriminator": [
+        97,
+        206,
+        37,
+        135,
+        0,
+        141,
+        239,
+        206
       ]
     },
     {
@@ -1867,6 +2422,169 @@
               "array": [
                 "u128",
                 4
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "MagicBound",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "receipt",
+            "type": "pubkey"
+          },
+          {
+            "name": "queue",
+            "type": "pubkey"
+          },
+          {
+            "name": "root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "available",
+            "type": {
+              "array": [
+                "u128",
+                4
+              ]
+            }
+          },
+          {
+            "name": "weights",
+            "type": {
+              "array": [
+                "u32",
+                4
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "MagicDelivery",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "randomness",
+            "type": "pubkey"
+          },
+          {
+            "name": "receipt",
+            "type": "pubkey"
+          },
+          {
+            "name": "output",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "accepted",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MagicFixedSettled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "receipt",
+            "type": "pubkey"
+          },
+          {
+            "name": "asset",
+            "type": "pubkey"
+          },
+          {
+            "name": "before",
+            "type": "u128"
+          },
+          {
+            "name": "serial",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MagicResult",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "receipt",
+            "type": "pubkey"
+          },
+          {
+            "name": "queue",
+            "type": "pubkey"
+          },
+          {
+            "name": "seed",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "deadline_slot",
+            "type": "u64"
+          },
+          {
+            "name": "accepted_slot",
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "selection_inventory",
+            "type": {
+              "option": "u128"
+            }
+          },
+          {
+            "name": "output",
+            "type": {
+              "array": [
+                "u8",
+                32
               ]
             }
           }

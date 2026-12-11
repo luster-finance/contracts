@@ -2,8 +2,8 @@
 import { Program } from '@anchor-lang/core';
 import { sha256 } from '@noble/hashes/sha256';
 import { Buffer } from 'buffer';
-import { Ed25519Program, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, } from '@solana/web3.js';
-import { associatedTokenAddress, coreProgram, decodeQuote, encodeQuote, nativeMint, paidConfigAddress, } from './payments.mjs';
+import { Ed25519Program, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, SYSVAR_SLOT_HASHES_PUBKEY, } from '@solana/web3.js';
+import { associatedTokenAddress, coreProgram, decodeQuote, encodeQuote, nativeMint, paidConfigAddress, readPaidConfig, } from './payments.mjs';
 import idl from './idl/inventory_draw.json' with { type: 'json' };
 export const inventoryProgram = new PublicKey(idl.address);
 export const oraoProgram = new PublicKey('VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y');
@@ -86,19 +86,27 @@ export function encodeMachineQuote(pool, state, fields) {
     return encodeInventoryQuote({ ...fields, treasury, requestId: commitment.subarray(0, 16) });
 }
 /** Replay the two independent rejection samples using the receipt's pre-draw inventory. */
-export function replayMachineDraw(output, ticket) {
-    if (output.length !== 64)
+export function replayMachineDraw(output, ticket, provider = 'orao') {
+    if (provider === 'magicblock') {
+        if (output.length !== 32)
+            throw new RangeError('Expected 32 MagicBlock bytes');
+    }
+    else if (output.length !== 64)
         throw new RangeError('Expected 64 ORAO bytes');
-    const sample = (domain, bound) => {
+    function sample(domain, bound) {
         const n = BigInt(bound), threshold = (1n << 64n) % n;
-        const hash = digest('luster-machine/select', domain, output);
-        for (let i = 0; i < 32; i += 8) {
-            const value = hash.readBigUInt64LE(i);
-            if (value >= threshold)
-                return Number(value % n);
+        let hash = digest('luster-machine/select', domain, output);
+        for (;;) {
+            for (let i = 0; i < 32; i += 8) {
+                const value = hash.readBigUInt64LE(i);
+                if (value >= threshold)
+                    return Number(value % n);
+            }
+            if (provider === 'orao')
+                throw new Error('Sampling exhausted');
+            hash = digest('luster-machine/magic-retry', hash);
         }
-        throw new Error('Sampling exhausted');
-    };
+    }
     const masks = ticket.availableBefore.map((m) => BigInt(m.toString()));
     const sum = ticket.weights.reduce((n, w, i) => n + (masks[i] ? w : 0), 0);
     if (!sum)
@@ -216,7 +224,31 @@ export async function nextSettlement(connection, payer) {
     const address = pool?.queue[pool.settled];
     if (!address)
         return null;
-    const receipt = await readReceipt(connection, address);
+    const info = await connection.getAccountInfo(address);
+    if (!info?.owner.equals(inventoryProgram))
+        throw new Error('Invalid queued receipt');
+    if (info.data.subarray(0, 8).equals(digest('account:Ticket').subarray(0, 8))) {
+        const ticket = await program(connection).account.ticket.fetch(address);
+        const result = await readMagicResult(connection, address);
+        if (!result.acceptedSlot)
+            return null;
+        const serial = selectSerial(Uint8Array.from(result.output), pool.available);
+        const asset = assetAddress(serial);
+        const instruction = await program(connection)
+            .methods.settleMagic()
+            .accountsStrict({
+            payer,
+            pool: poolAddress,
+            receipt: address,
+            randomness: ticket.randomness,
+            buyer: ticket.buyer,
+            core: { asset, coreProgram, collection: collectionAddress },
+            systemProgram: SystemProgram.programId,
+        })
+            .instruction();
+        return { receipt: address, serial, asset, instruction };
+    }
+    const receipt = program(connection).coder.accounts.decode('receipt', info.data);
     if (!receipt)
         throw new Error('Queued receipt is unavailable');
     const output = await readOracleOutput(connection, receipt);
@@ -239,4 +271,118 @@ export async function nextSettlement(connection, payer) {
     })
         .instruction();
     return { receipt: address, serial, asset, instruction };
+}
+export const magicProgram = new PublicKey('Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz');
+export const magicResultAddress = (receipt) => pda(inventoryProgram, bytes('magic-result'), receipt.toBytes());
+export function readMagicResult(connection, receipt) {
+    return program(connection).account.magicResult.fetch(magicResultAddress(receipt));
+}
+/** The price signer chooses the queue and commits to the proceeds wallet and pool terms. */
+export async function encodeMagicQuote(connection, pool, queue, fields) {
+    const fixed = pool.equals(poolAddress);
+    const receipt = machineTicket(pool, fields.buyer, fields.requestId);
+    const state = fixed ? null : await program(connection).account.machine.fetch(pool);
+    const inventory = fixed ? await readPool(connection) : null;
+    const treasury = state?.treasury ?? (await readPaidConfig(connection))?.treasury;
+    if (!treasury || (fixed && !inventory))
+        throw new Error('Pool or payment configuration unavailable');
+    const seed = digest('luster/magic-request', pool.toBytes(), receipt.toBytes(), queue.toBytes(), treasury.toBytes(), inventory?.root ?? new Uint8Array(32), le64(BigInt(state?.version.toString() ?? 0)), le64(BigInt(state?.policy.timeoutSlots.toString() ?? 96)), (state?.currencyMint ?? PublicKey.default).toBytes(), [state?.decimals ?? 0], le64(BigInt(state?.price.toString() ?? 0)));
+    return encodeInventoryQuote({ ...fields, treasury: receipt, requestId: seed.subarray(0, 16) });
+}
+export async function requestMagicInstructions(connection, pool, buyer, requestId, queue, paid) {
+    const receipt = machineTicket(pool, buyer, requestId);
+    const q = decodeQuote(paid.quote);
+    if (!q.program.equals(inventoryProgram) || !q.treasury.equals(receipt) || !q.buyer.equals(buyer))
+        throw new Error('Quote belongs to another ticket');
+    const spl = !q.mint.equals(nativeMint);
+    if (spl && !paid.tokenProgram)
+        throw new Error('SPL quote requires mint token program');
+    const fixed = pool.equals(poolAddress);
+    return [
+        Ed25519Program.createInstructionWithPublicKey({
+            publicKey: paid.quoteSigner.toBytes(),
+            message: paid.quote,
+            signature: paid.signature,
+        }),
+        await program(connection)
+            .methods.requestMagic(pool, Array.from(requestId), bytes(paid.quote))
+            .accountsStrict({
+            buyer,
+            receipt,
+            randomness: magicResultAddress(receipt),
+            oracleQueue: queue,
+            inventory: fixed ? pool : null,
+            config: fixed ? paidConfigAddress : null,
+            machine: fixed ? null : pool,
+            instructions: SYSVAR_INSTRUCTIONS_PUBKEY,
+            programIdentity: pda(inventoryProgram, bytes('identity')),
+            vrfProgram: magicProgram,
+            slotHashes: SYSVAR_SLOT_HASHES_PUBKEY,
+            systemProgram: SystemProgram.programId,
+            paymentMint: spl ? q.mint : null,
+            buyerToken: spl ? associatedTokenAddress(buyer, q.mint, paid.tokenProgram) : null,
+            escrowToken: spl ? associatedTokenAddress(receipt, q.mint, paid.tokenProgram) : null,
+            tokenProgram: spl ? paid.tokenProgram : null,
+        })
+            .instruction(),
+    ];
+}
+export function refundMagicInstruction(connection, pool, receipt) {
+    const fixed = pool.equals(poolAddress);
+    return program(connection)
+        .methods.refundMagic()
+        .accountsStrict({
+        receipt,
+        randomness: magicResultAddress(receipt),
+        inventory: fixed ? pool : null,
+        machine: fixed ? null : pool,
+    })
+        .instruction();
+}
+export async function fulfillMagicInstruction(connection, payer, receipt, collection) {
+    const p = program(connection);
+    const [ticket, result] = await Promise.all([
+        p.account.ticket.fetch(receipt),
+        readMagicResult(connection, receipt),
+    ]);
+    if (!result.acceptedSlot)
+        throw new Error('MagicBlock result is pending');
+    const { tier, position } = replayMachineDraw(Uint8Array.from(result.output), ticket, 'magicblock');
+    const prize = machinePrize(ticket.pool, tier, position);
+    const slot = await p.account.prize.fetch(prize);
+    return p.methods
+        .fulfillMagicTicket()
+        .accountsStrict({
+        payer,
+        pool: ticket.pool,
+        receipt,
+        randomness: ticket.randomness,
+        buyer: ticket.buyer,
+        prize,
+        rentPayer: slot.rentPayer,
+        core: { asset: slot.asset, coreProgram, collection },
+        systemProgram: SystemProgram.programId,
+    })
+        .instruction();
+}
+export async function claimTicketInstruction(connection, receipt) {
+    const p = program(connection), ticket = await p.account.ticket.fetch(receipt);
+    const recipient = 'refunded' in ticket.state ? ticket.buyer : ticket.treasury;
+    const mint = ticket.paymentMint.equals(nativeMint) ? null : ticket.paymentMint;
+    const tokenProgram = mint ? (await connection.getAccountInfo(mint))?.owner : null;
+    if (mint && !tokenProgram)
+        throw new Error('Missing escrow mint');
+    return p.methods
+        .claimPayment()
+        .accountsStrict({
+        pool: ticket.pool,
+        receipt,
+        buyer: ticket.buyer,
+        recipient,
+        paymentMint: mint,
+        escrowToken: mint ? associatedTokenAddress(receipt, mint, tokenProgram) : null,
+        recipientToken: mint ? associatedTokenAddress(recipient, mint, tokenProgram) : null,
+        tokenProgram: tokenProgram ?? null,
+    })
+        .instruction();
 }

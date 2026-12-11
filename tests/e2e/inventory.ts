@@ -135,7 +135,6 @@ async function fulfillOracle(seed: Uint8Array, randomness: PublicKey) {
   );
   return sig;
 }
-await testMachines(c, admin, buyer, treasury.publicKey, fulfillOracle);
 // A regular wallet cannot initialize either singleton or fund its accounts.
 await assert.rejects(send(buyer, await initializeInventory(c, buyer.publicKey)), /ConstraintRaw/);
 assert.equal(await readPool(c), null);
@@ -241,6 +240,7 @@ assert.ok(pool);
 assert.equal(pool.queue.length, 2);
 assert.equal(await c.getBalance(treasury.publicKey), baseline + 615000);
 assert.equal(await nextSettlement(c, admin.publicKey), null);
+await testMachines(c, admin, buyer, treasury.publicKey, fulfillOracle);
 for (const address of pool.queue.toReversed()) {
   const observe = await views.observeFulfillment(address.toBase58());
   const receipt = await readReceipt(c, address);

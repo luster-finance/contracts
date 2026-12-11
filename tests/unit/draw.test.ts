@@ -17,3 +17,13 @@ test('weighted replay ignores empty tiers and selects the highest occupied posit
     'Empty machine',
   );
 });
+
+test('MagicBlock replay checks the provider and uses the 32 verified bytes', () => {
+  const output = new Uint8Array(32);
+  const ticket = { weights: [1, 0, 0, 0], availableBefore: [new BN(4), new BN(0), new BN(0), new BN(0)] };
+  expect(replayMachineDraw(output, ticket, 'magicblock')).toEqual({ tier: 0, position: 2 });
+  expect(() => replayMachineDraw(output, ticket)).toThrow('Expected 64 ORAO bytes');
+  expect(() => replayMachineDraw(new Uint8Array(64), ticket, 'magicblock')).toThrow(
+    'Expected 32 MagicBlock bytes',
+  );
+});

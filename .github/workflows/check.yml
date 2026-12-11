@@ -8,9 +8,11 @@ permissions:
 jobs:
   program:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
@@ -31,5 +33,10 @@ jobs:
           echo "e2c35a973bcfe476f3a89b120e99820f917229faf33d3e71f6625bd94199e741  $RUNNER_TEMP/anchor" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/anchor"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Install oracle build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y protobuf-compiler libudev-dev
+          rustup toolchain install 1.98.0 --profile minimal
       - name: Check clients and run unit, LiteSVM integration and indexer E2E tests
         run: just verify

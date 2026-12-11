@@ -49,6 +49,36 @@ export function decodeEvent(data: Buffer) {
   const r = new Reader(data);
   let event;
   switch (data.subarray(0, 8).toString('hex')) {
+    case 'ebdc9026d081b827':
+      event = {
+        kind: 'MagicDelivery' as const,
+        randomness: r.pubkey(),
+        receipt: r.pubkey(),
+        output: r.bytes(32),
+        accepted: r.bool(),
+      };
+      break;
+    case '831d93338314c06c':
+      event = {
+        kind: 'MagicBound' as const,
+        pool: r.pubkey(),
+        receipt: r.pubkey(),
+        queue: r.pubkey(),
+        root: r.bytes(32),
+        available: Array.from({ length: 4 }, () => r.u128()),
+        weights: Array.from({ length: 4 }, () => r.u32()),
+      };
+      break;
+    case '61ce2587008defce':
+      event = {
+        kind: 'MagicFixedSettled' as const,
+        pool: r.pubkey(),
+        receipt: r.pubkey(),
+        asset: r.pubkey(),
+        before: r.u128(),
+        serial: r.u8(),
+      };
+      break;
     case '966d9d0a7c1826bd':
       event = {
         kind: 'BuybackExecuted' as const,

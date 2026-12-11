@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ $# == 0 ]]; then
+  bash scripts/vrf-fixtures.sh
+  bash "$0" orao
+  exec bash "$0" magic
+fi
+case "$1" in
+  orao) inventory=.demo/vrf/pr18/inventory_draw.so; suite=tests/e2e/run.ts ;;
+  magic) inventory=target/deploy/inventory_draw.so; suite=tests/e2e/magic.ts ;;
+  *) exit 2 ;;
+esac
 shasum -a 256 -c tests/fixtures/web/SHA256SUMS
 bash scripts/test-fixtures.sh
 core=.demo/nft/core-release.so
@@ -20,8 +30,9 @@ payer=$(solana-keygen pubkey "$scratch/payer.json")
 program=$(bun -p "(await Bun.file('client/idl/payments.json').json()).address")
 solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" \
   --mint "$payer" --upgradeable-program "$program" target/deploy/payments.so "$payer" \
-  --upgradeable-program 23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf target/deploy/inventory_draw.so "$payer" \
+  --upgradeable-program 23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf "$inventory" "$payer" \
   --upgradeable-program 3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4 target/deploy/marketplace.so "$payer" \
+  --upgradeable-program Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz .demo/vrf/cacbdd8213727fbf1747a52bb394a32f5f881e4d/target/deploy/solana_vrf_program.so "$payer" \
   --bpf-program VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y "$orao" \
   --bpf-program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d "$core" >"$scratch/validator.log" 2>&1 &
 pid=$!
@@ -44,4 +55,4 @@ for ((i=0; i<30; i++)); do
   sleep 1
 done
 if ! curl -fs "$INDEXER_TEST_URL/health" >/dev/null; then cat "$scratch/index.log"; exit 1; fi
-bun tests/e2e/run.ts || { tail -50 "$scratch/index.log"; exit 1; }
+bun "$suite" || { tail -50 "$scratch/index.log"; exit 1; }

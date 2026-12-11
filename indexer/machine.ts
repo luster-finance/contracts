@@ -3,7 +3,12 @@ import type { Store } from './store';
 import type { MachineEvent } from './events';
 import type { Pool } from './model';
 
-export function projectMachine(db: Store, slot: number, signature: string, e: MachineEvent) {
+export function projectMachine(
+  db: Store,
+  slot: number,
+  signature: string,
+  e: Exclude<MachineEvent, { kind: 'MagicDelivery' | 'MagicBound' | 'MagicFixedSettled' }>,
+) {
   const id = e.pool;
   function weights(values: number[]) {
     values.forEach((weight, i) => {
@@ -142,6 +147,9 @@ export function projectMachine(db: Store, slot: number, signature: string, e: Ma
         buyer: e.buyer,
         sequence: pool.requested,
         requestId: e.request_id,
+        seed: e.seed,
+        provider: 'orao',
+        replayRule: 'orao-1',
         randomness: e.randomness,
         output: null,
         asset: null,
@@ -197,12 +205,15 @@ export function weightedWinner(db: Store, pool: string, hex: string): string | n
   function sample(domain: string, n: number) {
     const bound = BigInt(n),
       threshold = (1n << 64n) % bound;
-    const hash = digest('luster-machine/select', domain, Buffer.from(hex, 'hex'));
-    for (let i = 0; i < 32; i += 8) {
-      const value = hash.readBigUInt64LE(i);
-      if (value >= threshold) return Number(value % bound);
+    let hash = digest('luster-machine/select', domain, Buffer.from(hex, 'hex'));
+    for (;;) {
+      for (let i = 0; i < 32; i += 8) {
+        const value = hash.readBigUInt64LE(i);
+        if (value >= threshold) return Number(value % bound);
+      }
+      if (hex.length !== 64) return null;
+      hash = digest('luster-machine/magic-retry', hash);
     }
-    return null; // Finite sampler exhausted. The ticket can be refunded at its deadline.
   }
   const active = db.page('tier', 4, '', { field: 'pool', value: pool }).items.filter((t) => t.remaining > 0);
   let roll = sample(

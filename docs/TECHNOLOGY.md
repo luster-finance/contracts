@@ -17,6 +17,8 @@ Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt a
 
 Anchor writes binaries to `target/deploy`, IDLs to `target/idl` and TypeScript types to `target/types`. Commit the generated IDLs and types under `client/` after an ABI change. Run `bun run generate:clients` for the distributed JavaScript.
 
+The [MagicBlock protocol and localnet guide](MAGICBLOCK.md) lists the quote commitment, callback authority, refund deadline and pinned upstream build. The public clients retain their ORAO entry points.
+
 ## Cluster cutover
 
 The recorded Devnet deployment has 100 pre-minted Core assets and a sealed root. Its first confirmed transfer awarded serial 10. Its recorded metadata URLs, names, root, signatures and randomness are immutable evidence. [Deployment, mint manifest and proofs](https://github.com/luster-finance/contracts/tree/b8907b97675587d2180729f8c69209019826a218/client)

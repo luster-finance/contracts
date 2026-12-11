@@ -5,9 +5,9 @@ use crate::{
 use anchor_lang::prelude::*;
 
 impl Pool {
-    pub(super) fn check_head(&self, receipt: &Receipt) -> Result<()> {
+    pub(super) fn check_head(&self, receipt: Pubkey) -> Result<()> {
         require!(
-            receipt.serial == 0 && self.settled == receipt.sequence,
+            self.queue.get(usize::from(self.settled)) == Some(&receipt),
             InventoryError::WaitForHead
         );
         Ok(())
@@ -16,6 +16,11 @@ impl Pool {
     pub(super) fn record_settlement(&mut self, receipt: &mut Receipt, serial: u8) {
         receipt.before = self.available;
         receipt.serial = serial;
+        receipt.sequence = self.settled;
+        self.take_serial(serial);
+    }
+
+    pub(super) fn take_serial(&mut self, serial: u8) {
         self.available &= !(1u128 << (serial - 1));
         self.settled += 1;
     }

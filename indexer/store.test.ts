@@ -64,6 +64,7 @@ test('all weighted IDL events update odds, inventory, claims, refunds and buybac
     const f = facts[0];
     if (f.kind !== 'machine') throw Error('Expected machine event');
     expect(fixtures[i].name).toBe(f.event.kind);
+    if (f.event.kind === 'MagicDelivery') throw Error('Unexpected provider');
     pool = f.event.pool;
     if (f.event.kind === 'DrawFulfilled') {
       const receipt = f.event.receipt;

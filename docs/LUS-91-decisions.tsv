@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-11T11:20:25Z	replay	Keep the ORAO default and accept 32 bytes only for explicit MagicBlock replay	Old callers use 64 bytes and the SDK previously rejected the verified callback	tests/unit/draw.test.ts	red: Expected 64 ORAO bytes
+2026-12-11T11:32:54Z	escrow	Use the signed quote to select the official queue and a per-ticket escrow	The payment signer can authorize the queue with existing quote bytes and principal remains available on timeout	programs/inventory-draw/src/magic.rs	request and callback finalized
+2026-12-11T11:32:55Z	compatibility	Use FIFO addresses and compact only refunded reservations	Stored ORAO accounts must finish without migration and later buyers must keep their order	tests/e2e/upgrade.ts	six account byte strings preserved and three pending draws settled
+2026-12-11T11:32:55Z	accounting	Measure the SOL recipient credit in the finalized claim transaction	A simultaneous token refund returned ATA rent to the same buyer and the whole-wallet delta included both	tests/e2e/magic.ts	initial aggregate 2194080 lamports included 2074080 rent and 120000 principal

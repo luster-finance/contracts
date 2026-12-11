@@ -2,6 +2,8 @@
 
 The Web API can read pool state, published odds, remaining prizes, draw results and wallet inventory from one HTTP service. Solana RPC supplies confirmed blocks. Bun projects successful instructions and Anchor events into SQLite on persistent disk. A committed block wakes SSE subscribers. The same process serves reads and streams, so an update is queryable before its notification arrives. [Architecture, costs and rollout](../docs/INDEXING.md)
 
+MagicBlock draw records include the signed queue, acceptance output, replay rule, purchase snapshot and terminal payment. See the [draw protocol](../docs/MAGICBLOCK.md).
+
 ## Run
 
 Install Bun 1.4.4 and run `bun install --frozen-lockfile` at the repository root. Set the expected genesis hash independently of the RPC URL. Set `INDEXER_START_SLOT` to the earliest initialization for the current deployment and use a fresh database. Use a full-history endpoint with transaction logs and inner instructions available back to that slot.
