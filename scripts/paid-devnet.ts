@@ -1,9 +1,7 @@
 import type { TransactionInstruction } from '@solana/web3.js';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import {
   Connection,
-  Keypair,
   PublicKey,
   SystemProgram,
   Transaction,
@@ -19,16 +17,13 @@ import {
   updatePaidConfigInstruction,
 } from '../client/payments.mjs';
 import clusters from '../client/clusters.json' with { type: 'json' };
+import { devnetPayer } from './devnet-payer.ts';
 
 export const devnetUsdc = new PublicKey('4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU');
-const readKey = (path: string | undefined) => {
-  assert.ok(path, 'Provide the signing key path');
-  return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(path, 'utf8'))));
-};
 const conn = new Connection(clusters.devnet.rpc, 'confirmed');
 assert.equal(await conn.getGenesisHash(), clusters.devnet.genesisHash);
 assert.ok((await conn.getAccountInfo(programId))?.executable, 'Missing Devnet executable ' + programId);
-const payer = readKey(process.env.DEMO_PAYER);
+const payer = devnetPayer();
 const send = (...instructions: TransactionInstruction[]) =>
   sendAndConfirmTransaction(conn, new Transaction().add(...instructions), [payer], {
     commitment: 'finalized',

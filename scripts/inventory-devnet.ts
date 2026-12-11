@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
 import {
   Connection,
-  Keypair,
   PublicKey,
   Transaction,
   ComputeBudgetProgram,
@@ -16,6 +15,7 @@ import {
 } from '@metaplex-foundation/mpl-core';
 import { publicKey, lamports } from '@metaplex-foundation/umi';
 import clusters from '../client/clusters.json' with { type: 'json' };
+import { devnetPayer } from './devnet-payer.ts';
 import {
   inventoryProgram,
   oracleNetwork,
@@ -142,9 +142,7 @@ const save = () => {
   renameSync(journalPath + '.tmp', journalPath);
 };
 if (command === 'seed') {
-  const admin = Keypair.fromSecretKey(
-    Uint8Array.from(JSON.parse(readFileSync(process.env.DEMO_PAYER!, 'utf8'))),
-  );
+  const admin = devnetPayer();
   const send = (...ix: TransactionInstruction[]) =>
     sendAndConfirmTransaction(
       c,

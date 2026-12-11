@@ -34,7 +34,7 @@ verify-devnet-inventory:
 quality:
     bun install --frozen-lockfile --ignore-scripts
     bun run check
-    bun test indexer scripts/verify-inventory-draw.test.ts
+    bun test indexer scripts/*.test.ts
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 verify: quality check
