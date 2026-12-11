@@ -1,6 +1,8 @@
 // Generated from gacha.mts by bun run generate:clients.
 import { Program } from '@anchor-lang/core';
 import { verifyVRF, vrfProofToHash } from '@collectorcrypt/ecvrf';
+import { deserializeAssetV1, Key } from '@metaplex-foundation/mpl-core';
+import { lamports, publicKey as umiPublicKey } from '@metaplex-foundation/umi';
 import { ed25519 } from '@noble/curves/ed25519';
 import { sha256 } from '@noble/hashes/sha256';
 import bs58 from 'bs58';
@@ -487,8 +489,7 @@ export function ecvrfWinner(snapshot, output) {
         ? { tier: 0, position: selectSerial(seed, integer(snapshot.masks[0])) }
         : replayMachineDraw(seed, { availableBefore: snapshot.masks.map(integer), weights: snapshot.weights }, 'magicblock');
 }
-/** Replay a delivery against an independently fetched finalized admission and registry snapshot. */
-export function verifyEcvrfDelivery(draw, delivered, candidates) {
+function verifyEcvrfAward(draw, delivered) {
     const input = verifyEcvrfAdmission(draw);
     const ticket = new PublicKey(draw.ticket);
     const pool = new PublicKey(draw.pool);
@@ -498,31 +499,10 @@ export function verifyEcvrfDelivery(draw, delivered, candidates) {
         throw new Error('Invalid RFC 9381 proof');
     const output = bytes(vrfProofToHash(proof));
     const { tier, position } = ecvrfWinner(draw, output);
-    const remaining = draw.masks.map(integer);
-    let winner;
-    const assetKeys = new Set();
-    for (const candidate of candidates) {
-        const asset = new PublicKey(candidate.asset).toBase58();
-        const fixed = draw.kind === 'inventory';
-        const prize = fixed
-            ? assetAddress(candidate.position)
-            : machinePrize(pool, candidate.tier, candidate.position);
-        const bit = 1n << BigInt(candidate.position - Number(fixed));
-        if ((fixed && (candidate.tier !== 0 || candidate.asset !== candidate.prize)) ||
-            (remaining[candidate.tier] & bit) === 0n ||
-            candidate.prize !== prize.toBase58() ||
-            assetKeys.has(asset))
-            throw new Error('Invalid or duplicate snapshot candidate');
-        remaining[candidate.tier] ^= bit;
-        assetKeys.add(asset);
-        if (candidate.tier === tier && candidate.position === position)
-            winner = candidate;
-    }
-    if (remaining.some(Boolean))
-        throw new Error('Incomplete snapshot candidates');
-    if (!winner ||
-        winner.asset !== delivered.asset ||
-        winner.prize !== delivered.prize ||
+    const fixed = draw.kind === 'inventory';
+    const prize = (fixed ? assetAddress(position) : machinePrize(pool, tier, position)).toBase58();
+    if (prize !== delivered.prize ||
+        (fixed && delivered.asset !== prize) ||
         tier !== delivered.tier ||
         position !== delivered.position ||
         !output.equals(fixedHex(delivered.output, 64)) ||
@@ -534,6 +514,33 @@ export function verifyEcvrfDelivery(draw, delivered, candidates) {
     const commitment = digest('luster/gacha/ecvrf/commit/1', gachaProgram.toBytes(), fixedHex(draw.deployment, 32), pool.toBytes(), ticket.toBytes(), publicKey, input, fixedHex(draw.snapshot, 32), proof, output, [tier], [position], new PublicKey(delivered.asset).toBytes()).toString('hex');
     if (commitment !== delivered.commitment)
         throw new Error('ECVRF delivery commitment mismatch');
+    return { tier, position, prize, asset: delivered.asset };
+}
+/** Replay a delivery against an independently fetched finalized admission and registry snapshot. */
+export function verifyEcvrfDelivery(draw, delivered, candidates) {
+    const winner = verifyEcvrfAward(draw, delivered);
+    const remaining = draw.masks.map(integer);
+    const pool = new PublicKey(draw.pool);
+    const fixed = draw.kind === 'inventory';
+    const assetKeys = new Set();
+    for (const candidate of candidates) {
+        const asset = new PublicKey(candidate.asset).toBase58();
+        const prize = fixed
+            ? assetAddress(candidate.position)
+            : machinePrize(pool, candidate.tier, candidate.position);
+        const bit = 1n << BigInt(candidate.position - Number(fixed));
+        if ((fixed && (candidate.tier !== 0 || candidate.asset !== candidate.prize)) ||
+            (remaining[candidate.tier] & bit) === 0n ||
+            candidate.prize !== prize.toBase58() ||
+            assetKeys.has(asset))
+            throw new Error('Invalid or duplicate snapshot candidate');
+        if (candidate.tier === winner.tier && candidate.position === winner.position && asset !== winner.asset)
+            throw new Error('ECVRF result does not match delivered prize');
+        remaining[candidate.tier] ^= bit;
+        assetKeys.add(asset);
+    }
+    if (remaining.some(Boolean))
+        throw new Error('Incomplete snapshot candidates');
     return winner;
 }
 export function readEcvrfRecord(connection, receipt) {
@@ -635,8 +642,18 @@ export async function readEcvrfAdmissionState(connection, draw) {
     return { input, ticket, record };
 }
 export async function verifyEcvrfFinalizedDelivery(connection, draw, delivered, candidates) {
-    const { ticket, record } = await readEcvrfAdmissionState(connection, draw);
     const winner = verifyEcvrfDelivery(draw, delivered, candidates);
+    await verifyEcvrfDeliveryState(connection, draw, delivered);
+    return winner;
+}
+/** Verify the on-chain winner when the full historical asset mapping is unavailable. */
+export async function verifyEcvrfFinalizedAward(connection, draw, delivered) {
+    const award = verifyEcvrfAward(draw, delivered);
+    await verifyEcvrfDeliveryState(connection, draw, delivered);
+    return { award, candidateInventory: 'unavailable' };
+}
+async function verifyEcvrfDeliveryState(connection, draw, delivered) {
+    const { ticket, record } = await readEcvrfAdmissionState(connection, draw);
     const settled = record.settlement;
     const tx = await connection.getTransaction(delivered.signature, {
         commitment: 'finalized',
@@ -657,9 +674,10 @@ export async function verifyEcvrfFinalizedDelivery(connection, draw, delivered, 
         !executedInstructions(tx).some((ix) => ix.program?.equals(gachaProgram) &&
             ix.data.equals(Buffer.concat([settleTag, fixedHex(delivered.proof, 80)])) &&
             ix.accounts[1] === draw.ticket &&
-            ix.accounts[2] === delivered.record))
+            ix.accounts[2] === delivered.record &&
+            ix.accounts[8] === delivered.asset &&
+            (draw.kind === 'inventory' || ix.accounts[6] === delivered.prize)))
         throw new Error('ECVRF delivery differs from finalized receipt and transaction');
-    return winner;
 }
 export function configureEcvrfInstruction(connection, admin, pool, deployment, publicKey) {
     const fixed = pool.equals(poolAddress);
@@ -775,6 +793,26 @@ export async function settleEcvrfInstruction(connection, payer, receipt, proof, 
     }, vrfProofToHash(proof));
     const prize = fixed ? null : machinePrize(ticket.pool, tier, position);
     const slot = prize ? await sdk.account.prize.fetch(prize, 'finalized') : null;
+    const asset = slot?.asset ?? assetAddress(position);
+    let prizeCollection = collectionAddress;
+    if (slot) {
+        const account = await connection.getAccountInfo(asset, 'finalized');
+        if (!account?.owner.equals(coreProgram))
+            throw new Error('Missing Core prize asset');
+        const core = deserializeAssetV1({
+            data: account.data,
+            executable: account.executable,
+            publicKey: umiPublicKey(asset.toBase58()),
+            owner: umiPublicKey(account.owner.toBase58()),
+            lamports: lamports(account.lamports),
+        });
+        if (core.key !== Key.AssetV1 || core.owner !== ticket.pool.toBase58())
+            throw new Error('Prize asset is outside pool custody');
+        const member = core.updateAuthority.type === 'Collection' ? core.updateAuthority.address : null;
+        if (collection && collection.toBase58() !== member)
+            throw new Error('Prize collection mismatch');
+        prizeCollection = member ? new PublicKey(member) : null;
+    }
     return sdk.methods
         .settleEcvrf(Array.from(proof))
         .accountsStrict({
@@ -787,8 +825,8 @@ export async function settleEcvrfInstruction(connection, payer, receipt, proof, 
         prize,
         rentPayer: slot?.rentPayer ?? null,
         core: {
-            asset: slot?.asset ?? assetAddress(position),
-            collection: fixed ? collectionAddress : collection,
+            asset,
+            collection: prizeCollection,
             coreProgram,
         },
         systemProgram: SystemProgram.programId,

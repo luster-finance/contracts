@@ -10,6 +10,7 @@ import {
   settleEcvrfInstruction,
   refundEcvrfInstruction,
   verifyEcvrfDelivery,
+  verifyEcvrfFinalizedAward,
   verifyEcvrfFinalizedDelivery,
   type EcvrfAdmission,
   type EcvrfCandidate,
@@ -111,6 +112,21 @@ const builders = {
       assert.equal(
         (await verifyEcvrfFinalizedDelivery(connection, admission, settlement, candidates)).asset,
         settlement.asset,
+      );
+      const { award, candidateInventory } = await verifyEcvrfFinalizedAward(
+        connection,
+        admission,
+        settlement,
+      );
+      assert.equal(award.asset, settlement.asset);
+      assert.equal(candidateInventory, 'unavailable');
+      await assert.rejects(
+        verifyEcvrfFinalizedAward(connection, admission, { ...settlement, signature: admission.signature }),
+        /differs from finalized receipt and transaction/,
+      );
+      await assert.rejects(
+        verifyEcvrfFinalizedDelivery(connection, admission, settlement, []),
+        /Incomplete snapshot candidates/,
       );
       assert.throws(() =>
         verifyEcvrfDelivery(admission, { ...settlement, proof: '00'.repeat(80) }, candidates),

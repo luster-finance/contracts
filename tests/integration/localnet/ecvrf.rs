@@ -12,10 +12,19 @@ use gacha::{
     machine::{Machine, Prize, Ticket, TicketState},
     InventoryError, Pool,
 };
+use mpl_core::{
+    accounts::BaseAssetV1,
+    instructions::{
+        CreateCollectionV2, CreateCollectionV2InstructionArgs, CreateV2, CreateV2InstructionArgs,
+        UpdateCollectionV1, UpdateCollectionV1InstructionArgs,
+    },
+    types::{DataState, UpdateAuthority},
+};
 use serde_json::{json, Value};
 use solana_ecvrf::{Proof, SecretKey};
 use solana_instruction::Instruction;
 use solana_keypair::Keypair;
+use solana_signer::Signer;
 
 const PRICE: u64 = 120_000;
 const DEPLOYMENT: [u8; 32] = [97; 32];
@@ -259,6 +268,11 @@ impl Order {
         (asset, prize, rent_payer): (Pubkey, Option<Pubkey>, Option<Pubkey>),
     ) -> Instruction {
         let fixed = self.pool == pool();
+        let base = BaseAssetV1::from_bytes(&net.account(asset, "confirmed").data).unwrap();
+        let collection = match base.update_authority {
+            UpdateAuthority::Collection(address) => Some(address),
+            _ => None,
+        };
         ix(
             DRAW,
             accounts::SettleEcvrf {
@@ -271,7 +285,7 @@ impl Order {
                 prize,
                 rent_payer,
                 core: accounts::CoreAsset {
-                    collection: fixed.then(collection),
+                    collection,
                     ..core(asset)
                 },
                 system_program: SYSTEM,
@@ -403,6 +417,107 @@ fn fixed_admission(net: &Localnet, stage: &str, slot: u64, remaining: u32, block
         "Fixed ECVRF admission {stage}: txSlot={slot} finalizedSlot={} remaining={remaining} admission={}",
         snapshot["finalized"]["slot"], indexed["ecvrfAdmission"]
     );
+}
+
+fn deliver_collection_prize(net: &Localnet, currency: Currency) {
+    let machine = create_machine(net, 92, currency, PRICE, 96);
+    let collection = Keypair::new();
+    let asset = Keypair::new();
+    let address = collection.pubkey();
+    let asset_key = asset.pubkey();
+    let registry = prize(machine, 0, 0);
+    let admin = net.admin();
+    net.send(
+        &net.admin,
+        &[&collection, &asset],
+        &[
+            CreateCollectionV2 {
+                collection: address,
+                update_authority: Some(admin),
+                payer: admin,
+                system_program: SYSTEM,
+            }
+            .instruction(CreateCollectionV2InstructionArgs {
+                name: "Weighted prize collection".into(),
+                uri: "https://example.org/collection".into(),
+                plugins: None,
+                external_plugin_adapters: None,
+            }),
+            CreateV2 {
+                asset: asset_key,
+                collection: Some(address),
+                authority: Some(admin),
+                payer: admin,
+                owner: Some(admin),
+                update_authority: None,
+                system_program: SYSTEM,
+                log_wrapper: None,
+            }
+            .instruction(CreateV2InstructionArgs {
+                data_state: DataState::AccountState,
+                name: "Collection prize".into(),
+                uri: "https://example.org/prize".into(),
+                plugins: None,
+                external_plugin_adapters: None,
+            }),
+            UpdateCollectionV1 {
+                collection: address,
+                payer: admin,
+                authority: Some(admin),
+                new_update_authority: Some(machine),
+                system_program: SYSTEM,
+                log_wrapper: None,
+            }
+            .instruction(UpdateCollectionV1InstructionArgs {
+                new_name: None,
+                new_uri: None,
+            }),
+            ix(
+                DRAW,
+                accounts::RegisterPrize {
+                    payer: admin,
+                    admin,
+                    pool: machine,
+                    prize: registry,
+                    core: accounts::CoreAsset {
+                        collection: Some(address),
+                        ..core(asset_key)
+                    },
+                    system_program: SYSTEM,
+                },
+                instruction::RegisterPrize {
+                    tier: 0,
+                    position: 0,
+                    declared_value: 200_000,
+                },
+            ),
+            configuration(machine, admin, KEY.public_key().0),
+        ],
+    );
+    let order = Order::new(net, machine, currency, &net.admin, PRICE);
+    let purchase = net.send(&net.buyer, &[], &order.build(net));
+    let ticket = order.admitted(net, &net.success(&purchase.signature, "finalized"));
+    let (proof, output) = order.proof_output(&ticket);
+    let selected = (asset_key, Some(registry), Some(admin));
+    assert_eq!(order.select(net, &ticket, &output), selected);
+    let built = net.sdk(
+        "ecvrf delivery",
+        json!({"payer":admin.to_string(), "receipt":order.receipt.to_string(), "proof":hex(&proof.0)}),
+        &[order.deliver_ix(net, proof.0, selected)],
+    );
+    let tx = net.send(&net.admin, &[], &built);
+    let tx = net.success(&tx.signature, "finalized");
+    order.delivered(net, &tx, asset_key, Some(registry), (proof, output));
+    let delivered = BaseAssetV1::from_bytes(&net.account(asset_key, "finalized").data).unwrap();
+    assert_eq!(
+        delivered.update_authority,
+        UpdateAuthority::Collection(address)
+    );
+    tx.report(
+        "ECVRF collection prize delivered",
+        json!({"asset":asset_key.to_string(),"collection":address.to_string(),"owner":delivered.owner.to_string()}),
+    );
+    claim(net, order.receipt, currency, &tx, false);
 }
 
 pub fn run(net: &Localnet) {
@@ -658,5 +773,6 @@ pub fn run(net: &Localnet) {
     weighted.refund(net, &w);
     assert_eq!(net.owner(selected.0, "finalized"), pool());
     assert_eq!(net.read::<Machine>(machine, "finalized").pending, None);
-    println!("E2E PASS ecvrf_purchases_proof_delivery_and_refunds: fixed and weighted awards, purchase and settlement contention, invalid proof and payout, native and SPL principal refunds, buyback and indexer replay");
+    deliver_collection_prize(net, token);
+    println!("E2E PASS ecvrf_purchases_proof_delivery_and_refunds: fixed and weighted standalone and collection awards, purchase and settlement contention, invalid proof and payout, native and SPL principal refunds, buyback and indexer replay");
 }

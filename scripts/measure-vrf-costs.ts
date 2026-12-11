@@ -1,6 +1,7 @@
 import { ComputeBudgetProgram, Connection, Ed25519Program } from '@solana/web3.js';
 import { z } from 'zod';
 
+const MAX_COMPUTE_UNIT_LIMIT = 1_400_000;
 const transactionCase = z.object({
   case: z.string().min(1),
   signature: z.string().min(1),
@@ -53,7 +54,8 @@ export async function measureVrfTransaction(
   if (microLamports > 0n && units === undefined) {
     throw new Error('Use the same explicit compute-unit limit for priced transactions in each route');
   }
-  const priority = (BigInt(units ?? 0) * microLamports + 999_999n) / 1_000_000n;
+  const computeUnitLimit = units === undefined ? undefined : Math.min(units, MAX_COMPUTE_UNIT_LIMIT);
+  const priority = (BigInt(computeUnitLimit ?? 0) * microLamports + 999_999n) / 1_000_000n;
   const signatureFee = BigInt(meta.fee) - priority;
   if (signatureFee < 0n) throw new Error('Priority fee exceeds observed transaction fee');
   const rent = measured.rentAccounts.map(({ address, principalDeltaLamports = 0 }) => {
@@ -77,7 +79,7 @@ export async function measureVrfTransaction(
     feeLamports: meta.fee,
     signatureFeeLamports: Number(signatureFee),
     priorityFeeLamports: Number(priority),
-    computeUnitLimit: units,
+    computeUnitLimit,
     computeUnitPriceMicroLamports: microLamports.toString(),
     computeUnitsConsumed: meta.computeUnitsConsumed,
     oracleFeeLamports: oracleFee,
