@@ -1,3 +1,6 @@
+import { passed } from './outcomes';
+import { waitForSnapshot } from './indexer';
+import type { Draw, Redemption } from '../../indexer/model';
 import assert from 'node:assert/strict';
 import { BN, EventParser, Program } from '@anchor-lang/core';
 import {
@@ -26,7 +29,7 @@ import {
   TransactionInstruction,
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
-import { coreProgram, nativeMint } from '../client/payments.mjs';
+import { coreProgram, nativeMint } from '../../client/payments.mjs';
 import {
   encodeBuybackOffer,
   encodeMachineQuote,
@@ -39,11 +42,11 @@ import {
   oraoProgram,
   readOracleOutput,
   replayMachineDraw,
-} from '../client/inventory-draw.mjs';
-import marketIdl from '../client/idl/marketplace.json' with { type: 'json' };
-import type { Marketplace } from '../client/types/marketplace';
-import type { InventoryDraw } from '../client/types/inventory_draw';
-import idl from '../client/idl/inventory_draw.json' with { type: 'json' };
+} from '../../client/inventory-draw.mjs';
+import marketIdl from '../../client/idl/marketplace.json' with { type: 'json' };
+import type { Marketplace } from '../../client/types/marketplace';
+import type { InventoryDraw } from '../../client/types/inventory_draw';
+import idl from '../../client/idl/inventory_draw.json' with { type: 'json' };
 
 export async function testMachines(
   c: Connection,
@@ -83,7 +86,7 @@ export async function testMachines(
     const units = tx.meta.computeUnitsConsumed;
     assert.ok(units && units < 200_000);
     cu.set(event, [...(cu.get(event) ?? []), units]);
-    return events[0].data;
+    return { data: events[0].data, signature };
   }
   const reject = async (message: RegExp, signers: Keypair[], ...ix: TransactionInstruction[]) =>
     assert.rejects(send(signers, ...ix), message);
@@ -335,8 +338,13 @@ export async function testMachines(
   await waitUntilDeadline(paid.receipt);
   await reject(/InvalidState/, [admin], await paid.refund());
   await reject(/InvalidPrize/, [admin], await fulfill(other));
-  const result = await recorded('drawFulfilled', [admin], await fulfill(asset));
+  const { data: result, signature: won } = await recorded('drawFulfilled', [admin], await fulfill(asset));
   const ticket = await program.account.ticket.fetch(paid.receipt);
+  const wonView = await waitForSnapshot<Draw>('/draws/' + paid.receipt, (row) => row.signature === won);
+  assert.deepEqual(
+    [wonView.status, wonView.asset, wonView.buyer, wonView.payment],
+    ['settled', asset.toBase58(), wallet.toBase58(), { mint: currencyMint.toBase58(), amount: '4000000' }],
+  );
   assert.deepEqual(result.availableBefore, ticket.availableBefore);
   assert.equal(ticket.availableBefore[tier].toString(), (1n << 127n).toString());
   const output = await readOracleOutput(c, ticket);
@@ -403,10 +411,17 @@ export async function testMachines(
   assert.equal((await program.account.machine.fetch(pool)).remaining[tier], 0);
   await reject(/InvalidState/, [admin], await paid.refund());
   await reject(/InvalidPayment/, [admin], await paid.claim(wallet));
-  await recorded('paymentClaimed', [admin], await paid.claim(treasury));
+  const { signature: proceeds } = await recorded('paymentClaimed', [admin], await paid.claim(treasury));
+  const claimed = await waitForSnapshot<Draw>('/draws/' + paid.receipt, (row) => row.signature === proceeds);
+  assert.deepEqual(claimed.claim, {
+    recipient: treasury.toBase58(),
+    refunded: false,
+    payment: wonView.payment,
+  });
   assert.equal(await amount(treasuryCurrency), 4_000_000n);
   assert.equal(await c.getAccountInfo(paid.escrowToken!), null);
   await recorded('poolUpdated', [admin], await configure(false));
+  passed('weighted prize and proceeds', proceeds);
   const soldout = await order(nativeMint, 15_000n);
   await reject(/Empty/, [buyer], soldout.signed, soldout.ix);
   const expiresSlot = ticket.buybackUntil;
@@ -435,16 +450,34 @@ export async function testMachines(
   assert.equal(await readOwner(asset), wallet.toString());
   await mintTo(c, admin, currencyMint, vault, admin, 10_000_000);
   const beforeBuyback = await amount(buyerCurrency);
-  await recorded('buybackExecuted', [buyer], signedOffer, await buyback());
+  const { signature: boughtBack } = await recorded('buybackExecuted', [buyer], signedOffer, await buyback());
+  const repurchased = await waitForSnapshot<Draw>(
+    '/draws/' + paid.receipt,
+    (row) => row.signature === boughtBack,
+  );
+  assert.equal(repurchased.status, 'boughtBack');
+  const redemption = await waitForSnapshot<Redemption>('/buybacks/' + paid.receipt, () => true);
+  assert.deepEqual(
+    [redemption.buyer, redemption.payment],
+    [wallet.toBase58(), { mint: currencyMint.toBase58(), amount: '8500000' }],
+  );
   assert.equal(await readOwner(asset), pool.toString());
   assert.equal((await amount(buyerCurrency)) - beforeBuyback, 8_500_000n);
-  const withdraw = (destination: PublicKey) =>
+  passed('weighted buyback', boughtBack);
+  const withdraw = (destination: PublicKey, authority = owner) =>
     program.methods
       .withdrawTreasury(new BN(100_000))
-      .accountsStrict({ ...manage, payout: { ...payout, destination } })
+      .accountsStrict({ pool, admin: authority, payout: { ...payout, destination } })
       .instruction();
+  const vaultBefore = await amount(vault);
+  const treasuryBefore = await amount(treasuryCurrency);
+  await reject(/ConstraintHasOne/, [buyer], await withdraw(treasuryCurrency, wallet));
   await reject(/InvalidPayment/, [admin], await withdraw(buyerCurrency));
+  assert.equal(await amount(vault), vaultBefore);
+  assert.equal(await amount(treasuryCurrency), treasuryBefore);
   await recorded('treasuryWithdrawn', [admin], await withdraw(treasuryCurrency));
+  assert.equal(await amount(vault), vaultBefore - 100_000n);
+  assert.equal(await amount(treasuryCurrency), treasuryBefore + 100_000n);
   for (const mint of [nativeMint, testToken]) {
     const draw = await order(mint, 15_000n);
     await recorded('drawRequested', [buyer], draw.signed, draw.ix);
@@ -453,9 +486,20 @@ export async function testMachines(
     const balance = () =>
       mint.equals(nativeMint) ? c.getBalance(wallet).then(BigInt) : amount(buyerToken, TOKEN_2022_PROGRAM_ID);
     const before = await balance();
-    await recorded('paymentClaimed', [admin], await draw.claim(wallet));
+    const { signature } = await recorded('paymentClaimed', [admin], await draw.claim(wallet));
+    const refunded = await waitForSnapshot<Draw>(
+      '/draws/' + draw.receipt,
+      (row) => row.signature === signature,
+    );
+    const refund = await waitForSnapshot<Redemption>('/refunds/' + draw.receipt, () => true);
+    const payment = { mint: mint.toBase58(), amount: '15000' };
+    assert.deepEqual(
+      [refund.buyer, refund.payment, refunded.status, refunded.claim],
+      [wallet.toBase58(), payment, 'refunded', { recipient: wallet.toBase58(), refunded: true, payment }],
+    );
     assert.equal((await balance()) - before, 15_000n);
     await reject(/InvalidState/, [admin], await draw.refund());
+    passed(mint.equals(nativeMint) ? 'SOL ticket refund' : 'Token-2022 ticket refund', signature);
   }
   const last = await program.account.machine.fetch(pool);
   assert.equal(last.pending, null);

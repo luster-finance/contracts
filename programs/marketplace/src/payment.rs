@@ -217,3 +217,15 @@ impl Settlement<'_, '_> {
         Ok((fee, total))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::fraction;
+
+    #[test]
+    fn fee_rounds_down_at_one_lamport_and_full_width_prices() {
+        assert_eq!(fraction(39, 250, 10_000), 0);
+        assert_eq!(fraction(40, 250, 10_000), 1);
+        assert_eq!(fraction(u64::MAX, 1_000, 10_000), u64::MAX / 10);
+    }
+}

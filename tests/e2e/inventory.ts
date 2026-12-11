@@ -1,7 +1,10 @@
+import { TOKEN_2022_PROGRAM_ID } from '@solana/spl-token';
+import { passed } from './outcomes';
 import { testMachines } from './machines';
 import { testTokenReservations } from './inventory-payments';
+import payments from '../../client/idl/payments.json';
 import assert from 'node:assert/strict';
-import { checkInventory, observeFulfillment } from '../indexer/localnet';
+import * as views from './draw-views';
 import { readFileSync } from 'node:fs';
 import { createPrivateKey, sign } from 'node:crypto';
 import {
@@ -21,7 +24,7 @@ import {
   nativeMint,
   readPaidConfig,
   updatePaidConfigInstruction,
-} from '../client/payments.mjs';
+} from '../../client/payments.mjs';
 import {
   inventorySize,
   oracleNetwork,
@@ -39,7 +42,7 @@ import {
   poolAddress,
   assetAddress,
   collectionAddress,
-} from '../client/inventory-draw.mjs';
+} from '../../client/inventory-draw.mjs';
 import { deserializeAssetV1, MPL_CORE_PROGRAM_ID } from '@metaplex-foundation/mpl-core';
 import { publicKey, lamports } from '@metaplex-foundation/umi';
 
@@ -77,7 +80,11 @@ const signBytes = (key: Keypair, data: Uint8Array) =>
       ]),
     }),
   );
-const meta = (pubkey: PublicKey, isWritable = false, isSigner = false) => ({ pubkey, isWritable, isSigner });
+const meta = (pubkey: PublicKey, isWritable = false, isSigner = false) => ({
+  pubkey,
+  isWritable,
+  isSigner,
+});
 const oracleIx = (name: string, keys: ReturnType<typeof meta>[], args = Buffer.alloc(0)) =>
   new TransactionInstruction({
     programId: oraoProgram,
@@ -129,6 +136,15 @@ async function fulfillOracle(seed: Uint8Array, randomness: PublicKey) {
   return sig;
 }
 await testMachines(c, admin, buyer, treasury.publicKey, fulfillOracle);
+// A regular wallet cannot initialize either singleton or fund its accounts.
+await assert.rejects(send(buyer, await initializeInventory(c, buyer.publicKey)), /ConstraintRaw/);
+assert.equal(await readPool(c), null);
+assert.equal(await c.getAccountInfo(collectionAddress), null);
+await assert.rejects(
+  send(buyer, await initializePaidInstruction(c, buyer.publicKey, oracle.publicKey, treasury.publicKey)),
+  /Unauthorized/,
+);
+assert.equal(await readPaidConfig(c), null);
 await send(
   admin,
   await initializeInventory(c, admin.publicKey),
@@ -136,16 +152,31 @@ await send(
 );
 const initialConfig = await readPaidConfig(c);
 assert.ok(initialConfig);
-await assert.rejects(
-  send(buyer, await updatePaidConfigInstruction(c, buyer.publicKey, buyer.publicKey, buyer.publicKey)),
-  /Unauthorized/,
+// Confirm the rejection on-chain. The signing wallet pays the network fee.
+const block = await c.getLatestBlockhash('confirmed');
+const rotate = await updatePaidConfigInstruction(c, buyer.publicKey, buyer.publicKey, buyer.publicKey);
+const rejected = await c.sendTransaction(
+  new Transaction({ ...block, feePayer: buyer.publicKey }).add(rotate),
+  [buyer],
+  { skipPreflight: true },
 );
+const result = await c.confirmTransaction({ ...block, signature: rejected }, 'confirmed');
+const unauthorized = payments.errors.find((error) => error.name === 'Unauthorized');
+assert.ok(unauthorized);
+assert.deepEqual(result.value.err, { InstructionError: [0, { Custom: unauthorized.code }] });
 assert.deepEqual(await readPaidConfig(c), initialConfig);
 await send(admin, await updatePaidConfigInstruction(c, admin.publicKey, admin.publicKey, treasury.publicKey));
 const configured = await readPaidConfig(c);
 assert.ok(configured);
 assert.ok(configured.admin.equals(admin.publicKey));
 assert.ok(configured.quoteSigner.equals(admin.publicKey) && configured.treasury.equals(treasury.publicKey));
+const unseeded = await readPool(c);
+await assert.rejects(
+  send(buyer, await seedInstruction(c, buyer.publicKey, 1, 'Coin 1', digest('1'))),
+  /ConstraintHasOne/,
+);
+assert.deepEqual(await readPool(c), unseeded);
+assert.equal(await c.getAccountInfo(assetAddress(1)), null);
 for (let i = 1; i <= inventorySize; i += 5) {
   await send(
     admin,
@@ -211,7 +242,7 @@ assert.equal(pool.queue.length, 2);
 assert.equal(await c.getBalance(treasury.publicKey), baseline + 615000);
 assert.equal(await nextSettlement(c, admin.publicKey), null);
 for (const address of pool.queue.toReversed()) {
-  const observe = await observeFulfillment(address.toBase58());
+  const observe = await views.observeFulfillment(address.toBase58());
   const receipt = await readReceipt(c, address);
   assert.ok(receipt);
   const sig = await fulfillOracle(Uint8Array.from(receipt.seed), receipt.randomness);
@@ -220,7 +251,7 @@ for (const address of pool.queue.toReversed()) {
   const expected = address.equals(pool.queue[0])
     ? assetAddress(selectSerial(sig, pool.available)).toBase58()
     : null;
-  await observe?.(confirmation, sig.toString('hex'), expected);
+  await observe(confirmation, sig.toString('hex'), expected);
 }
 const winners = new Set<string>();
 for (const address of pool.queue) {
@@ -231,7 +262,8 @@ for (const address of pool.queue) {
   const before = await readAsset(serial);
   assert.equal(before.owner, poolAddress.toString());
   assert.equal(before.updateAuthority.address, collectionAddress.toString());
-  await send(admin, instruction);
+  const signature = await send(admin, instruction);
+  await views.checkSettlement(address.toBase58(), signature, asset.toBase58(), buyer.publicKey.toBase58());
   const after = await readAsset(serial);
   assert.equal(after.owner, buyer.publicKey.toString());
   assert.equal(after.name, before.name);
@@ -243,13 +275,16 @@ for (const address of pool.queue) {
   await assert.rejects(
     send(admin, ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 2 }), instruction),
   );
+  passed(saved.amount.isZero() ? 'free inventory draw' : 'SOL inventory draw', signature);
   winners.add(asset.toString());
 }
 assert.equal(winners.size, 2);
 assert.equal(await nextSettlement(c, admin.publicKey), null);
 // Reserve every remaining ticket; the 101st request must fail before the oracle fee.
-await testTokenReservations(c, admin, buyer, treasury.publicKey, (quote) => signBytes(admin, quote));
-for (let i = 3; i < inventorySize; i += 3) {
+const tokenReservations = await testTokenReservations(c, admin, buyer, treasury.publicKey, (quote) =>
+  signBytes(admin, quote),
+);
+for (let i = winners.size + tokenReservations.length; i < inventorySize; i += 3) {
   const batch = await Promise.all(
     Array.from({ length: Math.min(3, inventorySize - i) }, () =>
       requestInstructions(c, buyer.publicKey, crypto.getRandomValues(new Uint8Array(16))),
@@ -262,8 +297,30 @@ await assert.rejects(
   send(buyer, ...(await requestInstructions(c, buyer.publicKey, crypto.getRandomValues(new Uint8Array(16))))),
 );
 assert.equal((await readPool(c))?.queue.length, 100);
-await checkInventory(poolAddress.toBase58(), buyer.publicKey.toBase58(), winners);
+await views.checkInventory(poolAddress.toBase58(), buyer.publicKey.toBase58(), winners);
 assert.equal(await c.getBalance(treasury.publicKey), before);
 console.log(
   'Inventory minted 100, validated concurrent free/paid reservations, reverse oracle fulfillment, FIFO transfer, retry and exhaustion.',
 );
+
+for (const { receipt: splReceipt, tokenProgram } of tokenReservations) {
+  const pending = await readReceipt(c, splReceipt);
+  assert.ok(pending);
+  await fulfillOracle(Uint8Array.from(pending.seed), pending.randomness);
+  const splSettlement = await nextSettlement(c, admin.publicKey);
+  assert.ok(splSettlement && splSettlement.receipt.equals(splReceipt));
+  const splSignature = await send(admin, splSettlement.instruction);
+  const settled = await readReceipt(c, splReceipt);
+  assert.ok(settled && settled.serial === splSettlement.serial);
+  assert.equal((await readAsset(splSettlement.serial)).owner, buyer.publicKey.toBase58());
+  await views.checkSettlement(
+    splReceipt.toBase58(),
+    splSignature,
+    splSettlement.asset.toBase58(),
+    buyer.publicKey.toBase58(),
+  );
+  passed(
+    tokenProgram.equals(TOKEN_2022_PROGRAM_ID) ? 'Token-2022 inventory draw' : 'SPL inventory draw',
+    splSignature,
+  );
+}

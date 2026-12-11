@@ -5,7 +5,7 @@ Luster reserves coins from sealed inventory, settles weighted prize tickets and 
 
 ## Run locally
 
-Install Agave 4.4.2, Anchor CLI 1.2.2, Rust, Bun 1.4.4, Node 24+ and just. Run `just verify` for client generation checks, host tests, Anchor builds and transactions on an isolated validator with ephemeral wallets. Set `DEMO_NFT_LOCAL_PORT` to choose a port range (default 19899).
+Install Agave 4.4.2, Anchor CLI 1.2.2, Rust, Bun 1.4.4, Node 24+ and just. Run `just verify` for client generation checks, host tests, Anchor builds, Rust LiteSVM tests and transactions on an isolated validator with ephemeral wallets. Set `DEMO_NFT_LOCAL_PORT` to choose a port range (default 19899). [Run individual layers and inspect instruction coverage](docs/CONTRACT-TESTS.md).
 
 ## Operator commands
 

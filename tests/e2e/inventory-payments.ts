@@ -1,3 +1,6 @@
+import { passed } from './outcomes';
+import { waitForSnapshot } from './indexer';
+import type { Draw } from '../../indexer/model';
 import assert from 'node:assert/strict';
 import { Program } from '@anchor-lang/core';
 import {
@@ -22,10 +25,10 @@ import {
   TransactionInstruction,
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
-import payments from '../client/idl/payments.json';
-import inventory from '../client/idl/inventory_draw.json';
-import type { InventoryDraw } from '../client/types/inventory_draw';
-import { associatedTokenAddress, encodeQuote, programId as paymentsProgram } from '../client/payments.mjs';
+import payments from '../../client/idl/payments.json';
+import inventory from '../../client/idl/inventory_draw.json';
+import type { InventoryDraw } from '../../client/types/inventory_draw';
+import { associatedTokenAddress, encodeQuote, programId as paymentsProgram } from '../../client/payments.mjs';
 import {
   encodeInventoryQuote,
   oracleAddress,
@@ -33,7 +36,7 @@ import {
   readReceipt,
   receiptAddress,
   requestInstructions,
-} from '../client/inventory-draw.mjs';
+} from '../../client/inventory-draw.mjs';
 
 export async function testTokenReservations(
   c: Connection,
@@ -44,8 +47,12 @@ export async function testTokenReservations(
 ) {
   assert.equal(new URL(c.rpcEndpoint).hostname, '127.0.0.1');
   const amount = 2_500_000n;
-  for (const tokenProgram of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
-    const feeMint = tokenProgram.equals(TOKEN_2022_PROGRAM_ID);
+  const paidReceipts: { receipt: PublicKey; tokenProgram: PublicKey }[] = [];
+  for (const [tokenProgram, feeMint] of [
+    [TOKEN_PROGRAM_ID, false],
+    [TOKEN_2022_PROGRAM_ID, false],
+    [TOKEN_2022_PROGRAM_ID, true],
+  ] as const) {
     const mint = Keypair.generate();
     const space = getMintLen(feeMint ? [ExtensionType.TransferFeeConfig] : []);
     const source = associatedTokenAddress(buyer.publicKey, mint.publicKey, tokenProgram);
@@ -110,7 +117,7 @@ export async function testTokenReservations(
     });
     const before = await readPool(c);
     assert.ok(before);
-    if (!feeMint) {
+    if (tokenProgram.equals(TOKEN_PROGRAM_ID)) {
       // Keep the real SPL accounts and request ID fixed while checking each signed field on-chain.
       const request = instructions[1];
       const coder = new Program<InventoryDraw>(inventory, { connection: c }).coder.instruction;
@@ -160,6 +167,7 @@ export async function testTokenReservations(
       assert.equal(await c.getAccountInfo(oracleAddress(before.root, receipt).randomness), null);
       assert.equal(await balance(source), amount);
       assert.equal(await balance(destination), 0n);
+      passed('transfer-fee rollback', signature);
       console.log(
         'Fixed inventory rejected the transfer-fee shortfall and preserved pool, receipt, oracle and balances:',
         signature,
@@ -174,6 +182,16 @@ export async function testTokenReservations(
       assert.ok((await readPool(c))?.queue.at(-1)?.equals(receipt));
       assert.equal(await balance(source), 0n);
       assert.equal(await balance(destination), amount);
+      const view = await waitForSnapshot<Draw>('/draws/' + receipt, (row) => row.signature === signature);
+      assert.deepEqual(
+        [view.status, view.buyer, view.payment],
+        [
+          'pending',
+          buyer.publicKey.toBase58(),
+          { mint: mint.publicKey.toBase58(), amount: amount.toString() },
+        ],
+      );
+      paidReceipts.push({ receipt, tokenProgram });
       console.log(
         'Fixed inventory SPL reservation, treasury received',
         amount.toString(),
@@ -183,4 +201,6 @@ export async function testTokenReservations(
       );
     }
   }
+  assert.equal(paidReceipts.length, 2);
+  return paidReceipts;
 }
