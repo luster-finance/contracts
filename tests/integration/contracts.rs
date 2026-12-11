@@ -335,3 +335,243 @@ fn signed_wallet_cannot_record_a_magicblock_result() {
     rejected(submit(&mut svm, &buyer, callback), 2012);
     assert_eq!(svm.get_account(&result).unwrap(), pending);
 }
+
+#[test]
+fn magic_deadline_controls_refund_and_preserves_an_accepted_win() {
+    use anchor_lang::AccountSerialize;
+    use inventory_draw::{
+        accounts, instruction,
+        machine::{Ticket, TicketState},
+        magic::MagicResult,
+        InventoryError, Pool,
+    };
+    use solana_instruction::AccountMeta;
+
+    let vrf = "Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz"
+        .parse()
+        .unwrap();
+    let deadline = 100;
+    let principal = 120_000;
+    for slot in [deadline - 1, deadline, deadline + 1] {
+        let (mut svm, payer, buyer) = fixture();
+        let (pool, collection) = initialize_inventory(&mut svm, &payer);
+        svm.add_program_from_file(
+            vrf,
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/deploy/test_vrf_callback.so"),
+        )
+        .unwrap();
+        let asset = pda(inventory_draw::ID, &[b"coin", &[1]]);
+        submit(
+            &mut svm,
+            &payer,
+            ix(
+                inventory_draw::ID,
+                accounts::Seed {
+                    admin: payer.pubkey(),
+                    pool,
+                    asset,
+                    collection,
+                    core_program: mpl_core::ID,
+                    system_program: system_program::ID,
+                },
+                instruction::Seed {
+                    serial: 1,
+                    name: "Coin 1".into(),
+                    metadata_hash: [1; 32],
+                },
+            ),
+        )
+        .unwrap();
+        let request_id = [1; 16];
+        let (receipt, bump) = Pubkey::find_program_address(
+            &[
+                b"ticket",
+                pool.as_ref(),
+                buyer.pubkey().as_ref(),
+                &request_id,
+            ],
+            &inventory_draw::ID,
+        );
+        let result = pda(inventory_draw::ID, &[b"magic-result", receipt.as_ref()]);
+        let mut pool_account = svm.get_account(&pool).unwrap();
+        let mut inventory = Pool::try_deserialize(&mut pool_account.data.as_slice()).unwrap();
+        inventory.available = 1;
+        inventory.queue = vec![receipt];
+        inventory
+            .try_serialize(&mut pool_account.data.as_mut_slice())
+            .unwrap();
+        svm.set_account(pool, pool_account).unwrap();
+
+        // Model one funded, unanswered purchase. Admission and the official oracle run in localnet.
+        let treasury = Keypair::new().pubkey();
+        svm.airdrop(&treasury, 10_000_000).unwrap();
+        let seed = [3; 32];
+        let mut ticket_data = Vec::new();
+        Ticket {
+            pool,
+            buyer: buyer.pubkey(),
+            request_id,
+            bump,
+            odds_version: 0,
+            seed,
+            randomness: result,
+            deadline_slot: deadline,
+            payment_mint: "So11111111111111111111111111111111111111112"
+                .parse()
+                .unwrap(),
+            amount: principal,
+            treasury,
+            claimed: false,
+            state: TicketState::Pending,
+            asset: Pubkey::default(),
+            tier: 0,
+            position: 0,
+            declared_value: 0,
+            buyback_amount: 0,
+            buyback_until: 0,
+            available_before: [1, 0, 0, 0],
+            weights: [0; 4],
+        }
+        .try_serialize(&mut ticket_data)
+        .unwrap();
+        // Option fields in the result grow on delivery, exactly as in a live purchase.
+        let mut result_data = vec![0; 8 + <MagicResult as anchor_lang::Space>::INIT_SPACE];
+        MagicResult {
+            receipt,
+            queue: Pubkey::new_unique(),
+            seed,
+            root: inventory.root,
+            deadline_slot: deadline,
+            accepted_slot: None,
+            selection_inventory: None,
+            output: [0; 32],
+        }
+        .try_serialize(&mut result_data.as_mut_slice())
+        .unwrap();
+        let rent = svm.minimum_balance_for_rent_exemption(ticket_data.len());
+        for (key, data, extra) in [(receipt, ticket_data, principal), (result, result_data, 0)] {
+            let mut account = svm.get_account(&buyer.pubkey()).unwrap();
+            account.owner = inventory_draw::ID;
+            account.lamports = svm.minimum_balance_for_rent_exemption(data.len()) + extra;
+            account.data = data;
+            svm.set_account(key, account).unwrap();
+        }
+        let refund = ix(
+            inventory_draw::ID,
+            accounts::RefundMagic {
+                receipt,
+                randomness: result,
+                inventory: Some(pool),
+                machine: None,
+            },
+            instruction::RefundMagic {},
+        );
+        let deliver = ix(
+            inventory_draw::ID,
+            accounts::SettleMagic {
+                payer: payer.pubkey(),
+                pool,
+                receipt,
+                randomness: result,
+                buyer: buyer.pubkey(),
+                asset,
+                core_program: mpl_core::ID,
+                collection,
+                system_program: system_program::ID,
+            },
+            instruction::SettleMagic {},
+        );
+        let invalid = u32::from(InventoryError::InvalidState);
+        let watched = [pool, receipt, result, asset, buyer.pubkey(), treasury];
+        let snapshot = |svm: &LiteSVM| watched.map(|key| svm.get_account(&key).unwrap());
+        svm.warp_to_slot(deadline - 1);
+        let pending = snapshot(&svm);
+        rejected(submit(&mut svm, &payer, refund.clone()), invalid);
+        rejected(submit(&mut svm, &payer, deliver.clone()), invalid);
+        assert_eq!(snapshot(&svm), pending);
+
+        svm.warp_to_slot(slot);
+        let callback = Instruction {
+            program_id: vrf,
+            accounts: vec![
+                AccountMeta::new_readonly(
+                    pda(vrf, &[b"identity", inventory_draw::ID.as_ref()]),
+                    false,
+                ),
+                AccountMeta::new(result, false),
+                AccountMeta::new_readonly(inventory_draw::ID, false),
+            ],
+            data: instruction::RecordMagic {
+                output: [7; 32],
+                seed,
+            }
+            .data(),
+        };
+        submit(&mut svm, &payer, callback.clone()).unwrap();
+        let accepted = slot < deadline;
+        let result_account = svm.get_account(&result).unwrap();
+        let observed = MagicResult::try_deserialize(&mut result_account.data.as_slice()).unwrap();
+        assert_eq!(
+            observed.accepted_slot,
+            accepted.then_some(slot),
+            "callback at slot {slot}"
+        );
+        assert_eq!(observed.output, if accepted { [7; 32] } else { [0; 32] });
+
+        let recipient = if accepted {
+            svm.warp_to_slot(deadline + 1);
+            svm.expire_blockhash();
+            let before = snapshot(&svm);
+            rejected(submit(&mut svm, &payer, refund.clone()), invalid);
+            assert_eq!(snapshot(&svm), before);
+            submit(&mut svm, &payer, deliver).unwrap();
+            treasury
+        } else {
+            svm.expire_blockhash();
+            let before = snapshot(&svm);
+            rejected(submit(&mut svm, &payer, deliver), invalid);
+            assert_eq!(snapshot(&svm), before);
+            submit(&mut svm, &payer, refund).unwrap();
+            assert_eq!(svm.get_account(&asset).unwrap(), pending[3]);
+            buyer.pubkey()
+        };
+        let pool_account = svm.get_account(&pool).unwrap();
+        let after = Pool::try_deserialize(&mut pool_account.data.as_slice()).unwrap();
+        let asset_account = svm.get_account(&asset).unwrap();
+        assert_eq!(
+            mpl_core::accounts::BaseAssetV1::from_bytes(&asset_account.data)
+                .unwrap()
+                .owner,
+            if accepted { buyer.pubkey() } else { pool },
+        );
+        assert_eq!(after.available, u128::from(!accepted));
+        assert_eq!(after.queue.len(), usize::from(accepted));
+        assert_eq!(after.settled, u8::from(accepted));
+
+        let claim = ix(
+            inventory_draw::ID,
+            accounts::ClaimPayment {
+                pool,
+                receipt,
+                buyer: buyer.pubkey(),
+                recipient,
+                payment_mint: None,
+                escrow_token: None,
+                recipient_token: None,
+                token_program: None,
+            },
+            instruction::ClaimPayment {},
+        );
+        let before = svm.get_balance(&recipient).unwrap();
+        submit(&mut svm, &payer, claim.clone()).unwrap();
+        assert_eq!(svm.get_balance(&recipient).unwrap(), before + principal);
+        assert_eq!(svm.get_balance(&receipt).unwrap(), rent);
+        let terminal = snapshot(&svm);
+        svm.expire_blockhash();
+        rejected(submit(&mut svm, &payer, claim), invalid);
+        // The oracle still gets an acknowledgement at a late slot, without changing the drawn ticket.
+        submit(&mut svm, &payer, callback).unwrap();
+        assert_eq!(snapshot(&svm), terminal);
+        println!("LiteSVM deadline={deadline} callback_slot={slot} accepted={accepted} principal={principal}");
+    }
+}

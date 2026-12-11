@@ -38,5 +38,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y protobuf-compiler libudev-dev
           rustup toolchain install 1.98.0 --profile minimal
-      - name: Check clients and run unit, LiteSVM integration and indexer E2E tests
-        run: just verify
+      - name: Check clients and run unit, LiteSVM, Rust gacha and marketplace E2E tests
+        shell: bash
+        run: just verify 2>&1 | tee "$RUNNER_TEMP/contracts-verification.log"
+      - name: Save transaction evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: contracts-verification
+          path: ${{ runner.temp }}/contracts-verification.log
