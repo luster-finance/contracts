@@ -11,6 +11,7 @@ import {
   Keypair,
   PublicKey,
   SystemProgram,
+  SYSVAR_INSTRUCTIONS_PUBKEY,
   Transaction,
   TransactionInstruction,
   sendAndConfirmTransaction,
@@ -42,6 +43,7 @@ import {
   claimTicketInstruction,
   digest,
   encodeMagicQuote,
+  encodeBuybackOffer,
   fulfillMagicInstruction,
   initializeInventory,
   inventoryProgram,
@@ -62,7 +64,7 @@ import {
   seedInstruction,
   selectSerial,
 } from '../../client/inventory-draw.mjs';
-import type { Draw } from '../../indexer/model';
+import type { Draw, Entities } from '../../indexer/model';
 import { waitForSnapshot } from './indexer';
 import { startOrao } from './orao';
 
@@ -183,7 +185,7 @@ await send(
   await program.methods
     .createMachine(new BN(91), owner, owner, treasury, new BN(price.toString()), {
       weights: [1, 1, 1, 1],
-      buybackBps: 0,
+      buybackBps: 2500,
       timeoutSlots: new BN(87),
     })
     .accountsStrict({
@@ -207,7 +209,7 @@ await send(
       owner,
       owner,
       treasury,
-      { weights: [1, 1, 1, 1], buybackBps: 0, timeoutSlots: new BN(87) },
+      { weights: [1, 1, 1, 1], buybackBps: 2500, timeoutSlots: new BN(87) },
       false,
     )
     .accountsStrict({ pool: machine, admin: owner })
@@ -454,6 +456,7 @@ async function claim(o: Order, recipient: PublicKey, refunded: boolean, outcomeS
     'slot',
     outcome.slot,
   );
+  return indexed;
 }
 
 try {
@@ -536,7 +539,10 @@ try {
     JSON.parse(blocked.stdout.toString()).pendingOrUnclaimedMagicTickets.sort(),
     [fixed.receipt.toString(), weighted.receipt.toString()].sort(),
   );
-  await Promise.all([claim(fixed, treasury, false, fSig), claim(weighted, treasury, false, wSig)]);
+  const [, paidWin] = await Promise.all([
+    claim(fixed, treasury, false, fSig),
+    claim(weighted, treasury, false, wSig),
+  ]);
   console.log('Finalized delivery', fSig, wSig, fAsset.toString(), wAsset.toString());
   await stop();
   const fixedToken = await purchase(poolAddress, token22),
@@ -612,6 +618,67 @@ try {
   await finalized(nextSig);
   assert.equal(await ownerOf(next.asset), wallet.toString());
   await claim(newOrder, treasury, false, nextSig);
+  const ticket = await program.account.ticket.fetch(weighted.receipt, 'finalized');
+  const amount = BigInt(ticket.buybackAmount.toString());
+  assert.equal(amount, 50000n);
+  const vault = await ata(mint, machine);
+  await mintTo(c, admin, mint, vault, admin, amount, [], { commitment: 'finalized' });
+  const beforeBuyback = await accountBalance(mint, wallet);
+  const signedOffer = Ed25519Program.createInstructionWithPrivateKey({
+    privateKey: admin.secretKey,
+    message: encodeBuybackOffer(weighted.receipt, ticket, mint, BigInt(ticket.buybackUntil.toString())),
+  });
+  const buybackIx = await program.methods
+    .buyback(pick.position, ticket.buybackUntil)
+    .accountsStrict({
+      buyer: wallet,
+      pool: machine,
+      receipt: weighted.receipt,
+      prize: machinePrize(machine, pick.tier, pick.position),
+      core: { asset: wAsset, coreProgram, collection: null },
+      systemProgram,
+      payout: {
+        currencyMint: mint,
+        vault,
+        destination: associatedTokenAddress(wallet, mint, TOKEN_PROGRAM_ID),
+        tokenProgram: TOKEN_PROGRAM_ID,
+      },
+      instructions: SYSVAR_INSTRUCTIONS_PUBKEY,
+    })
+    .instruction();
+  const buybackSig = await send([buyer], signedOffer, buybackIx);
+  const bought = await finalized(buybackSig);
+  assert.equal(await ownerOf(wAsset), machine.toString());
+  assert.equal((await accountBalance(mint, wallet)) - beforeBuyback, amount);
+  const drawAfterBuyback = await waitForSnapshot<Draw>(
+    '/draws/' + weighted.receipt,
+    (d) => d.status === 'boughtBack',
+    bought.slot,
+  );
+  assert.deepEqual(drawAfterBuyback, { ...paidWin, status: 'boughtBack' });
+  const indexedBuyback = await waitForSnapshot<Entities['buyback']>(
+    '/buybacks/' + weighted.receipt,
+    (b) => b.signature === buybackSig,
+    bought.slot,
+  );
+  assert.equal(indexedBuyback.slot, bought.slot);
+  assert.deepEqual(indexedBuyback.payment, { mint: mint.toString(), amount: amount.toString() });
+  assert.notEqual(buybackSig, paidWin.signature);
+  assert.notEqual(buybackSig, paidWin.claim?.signature);
+  console.log(
+    'Finalized weighted buyback',
+    buybackSig,
+    'slot',
+    bought.slot,
+    'win',
+    paidWin.signature,
+    'slot',
+    paidWin.updatedSlot,
+    'claim',
+    paidWin.claim?.signature,
+    'slot',
+    paidWin.claim?.slot,
+  );
   const drained = drain();
   assert.equal(drained.exitCode, 0, drained.stderr.toString());
   assert.deepEqual(JSON.parse(drained.stdout.toString()), {

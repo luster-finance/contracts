@@ -122,11 +122,12 @@ export function projectMachine(
         });
       }
       if (e.kind === 'BuybackExecuted') {
+        const draw = db.require('draw', e.receipt);
+        const magic = draw.provider === 'magicblock';
         db.put(slot, 'draw', {
-          ...db.require('draw', e.receipt),
+          ...draw,
           status: 'boughtBack',
-          updatedSlot: slot,
-          signature,
+          ...(magic ? {} : { updatedSlot: slot, signature }),
         });
         db.put(slot, 'buyback', {
           id: e.receipt,
@@ -134,6 +135,7 @@ export function projectMachine(
           buyer: e.buyer,
           draw: e.receipt,
           slot,
+          ...(magic ? { signature } : {}),
           payment: { mint: e.currency_mint, amount: e.amount },
         });
       }

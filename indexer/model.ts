@@ -114,7 +114,7 @@ export type Entities = {
   tier: Tier;
   prize: Prize;
   draw: Draw;
-  buyback: Redemption;
+  buyback: Redemption & { signature?: string };
   refund: Redemption;
   user: User;
 };
