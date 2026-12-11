@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Program } from '@anchor-lang/core';
+import { Connection, Ed25519Program, Keypair, PublicKey } from '@solana/web3.js';
+import {
+  claimTicketInstruction,
+  encodeBuybackOffer,
+  encodeInventoryQuote,
+  encodeMachineQuote,
+  encodeMagicQuote,
+  fulfillMagicInstruction,
+  initializeInventory,
+  nextSettlement,
+  refundMagicInstruction,
+  requestInstructions,
+  requestMagicInstructions,
+  seedInstruction,
+} from '../../client/inventory-draw.mjs';
+import idl from '../../client/idl/inventory_draw.json';
+import { initializePaidInstruction, updatePaidConfigInstruction } from '../../client/payments.mjs';
+import type { InventoryDraw } from '../../client/types/inventory_draw';
+
+// Rust supplies the scenario, signs the transaction and checks the finalized result.
+const [, , action, payload] = process.argv;
+const args: Record<string, unknown> = JSON.parse(payload);
+const rpc = new URL(process.env.ANCHOR_PROVIDER_URL!);
+assert.equal(rpc.hostname, '127.0.0.1');
+const connection = new Connection(rpc.href, 'confirmed');
+const program = new Program<InventoryDraw>(idl, { connection });
+const publicKey = (field: string) => new PublicKey(String(args[field]));
+
+function quoteFields() {
+  assert.ok(Array.isArray(args.requestId));
+  return {
+    buyer: publicKey('buyer'),
+    mint: publicKey('mint'),
+    requestId: Uint8Array.from(args.requestId),
+    amount: BigInt(String(args.amount)),
+    expiresAt: BigInt(String(args.expiresAt)),
+  };
+}
+
+function signed(quote: Buffer) {
+  const signer = Keypair.fromSecretKey(
+    Uint8Array.from(JSON.parse(readFileSync(process.env.ANCHOR_WALLET!, 'utf8'))),
+  );
+  const instruction = Ed25519Program.createInstructionWithPrivateKey({
+    privateKey: signer.secretKey,
+    message: quote,
+  });
+  const offset = instruction.data.readUInt16LE(2);
+  return {
+    quote,
+    signature: instruction.data.subarray(offset, offset + 64),
+    quoteSigner: signer.publicKey,
+    tokenProgram: args.tokenProgram ? publicKey('tokenProgram') : undefined,
+  };
+}
+
+async function magicRequest() {
+  const fields = quoteFields();
+  const pool = publicKey('pool');
+  const queue = publicKey('queue');
+  const quote = await encodeMagicQuote(connection, pool, queue, fields);
+  return requestMagicInstructions(connection, pool, fields.buyer, fields.requestId, queue, signed(quote));
+}
+
+const builders = {
+  'magic purchase': magicRequest,
+  'magic rejects pending ORAO': async () => {
+    await assert.rejects(magicRequest(), /pending ORAO/);
+    return [];
+  },
+  'weighted magic delivery': async () => [
+    await fulfillMagicInstruction(connection, publicKey('payer'), publicKey('receipt'), null),
+  ],
+  'magic refund': async () => [
+    await refundMagicInstruction(connection, publicKey('pool'), publicKey('receipt')),
+  ],
+  'claim ticket': async () => [await claimTicketInstruction(connection, publicKey('receipt'))],
+  'fixed settlement': async () => {
+    const settlement = await nextSettlement(connection, publicKey('payer'));
+    if (!settlement) return [];
+    assert.equal(settlement.receipt.toBase58(), args.receipt);
+    assert.equal(settlement.serial, args.serial);
+    assert.equal(settlement.asset.toBase58(), args.asset);
+    return [settlement.instruction];
+  },
+  'initialize inventory and payments': async () => [
+    await initializeInventory(connection, publicKey('admin')),
+    await initializePaidInstruction(
+      connection,
+      publicKey('admin'),
+      publicKey('quoteSigner'),
+      publicKey('treasury'),
+    ),
+  ],
+  'rotate payments': async () => [
+    await updatePaidConfigInstruction(
+      connection,
+      publicKey('admin'),
+      publicKey('quoteSigner'),
+      publicKey('treasury'),
+    ),
+  ],
+  'seed inventory': async () => {
+    assert.ok(Array.isArray(args.metadataHash));
+    return [
+      await seedInstruction(
+        connection,
+        publicKey('admin'),
+        Number(args.serial),
+        String(args.name),
+        Uint8Array.from(args.metadataHash),
+      ),
+    ];
+  },
+  'orao purchase': async () => {
+    const fields = quoteFields();
+    const paid = args.paid
+      ? signed(encodeInventoryQuote({ ...fields, treasury: publicKey('treasury') }))
+      : null;
+    return requestInstructions(connection, fields.buyer, fields.requestId, paid);
+  },
+  'orao machine quote': async () => {
+    const pool = publicKey('pool');
+    const quote = encodeMachineQuote(pool, await program.account.machine.fetch(pool), quoteFields());
+    const { quoteSigner, signature } = signed(quote);
+    return [
+      Ed25519Program.createInstructionWithPublicKey({
+        publicKey: quoteSigner.toBytes(),
+        message: quote,
+        signature,
+      }),
+    ];
+  },
+  'buyback quote': async () => {
+    const receipt = publicKey('receipt');
+    const ticket = await program.account.ticket.fetch(receipt);
+    const quote = encodeBuybackOffer(receipt, ticket, publicKey('mint'), BigInt(String(args.expiresAt)));
+    const { quoteSigner, signature } = signed(quote);
+    return [
+      Ed25519Program.createInstructionWithPublicKey({
+        publicKey: quoteSigner.toBytes(),
+        message: quote,
+        signature,
+      }),
+    ];
+  },
+};
+
+assert.ok(Object.hasOwn(builders, action));
+const instructions = await builders[action as keyof typeof builders]();
+console.log(
+  JSON.stringify(
+    instructions.map(({ programId, keys, data }) => ({
+      program: programId.toBase58(),
+      accounts: keys.map(({ pubkey, isWritable, isSigner }) => ({
+        address: pubkey.toBase58(),
+        isWritable,
+        isSigner,
+      })),
+      data: data.toString('base64'),
+    })),
+  ),
+);

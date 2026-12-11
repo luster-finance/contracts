@@ -9,6 +9,7 @@ use inventory_draw::{
     Pool,
 };
 use mpl_core::instructions::{CreateV2, CreateV2InstructionArgs};
+use serde_json::json;
 use solana_instruction::Instruction;
 use solana_keypair::Keypair;
 use solana_sdk_ids::{ed25519_program, system_program, sysvar};
@@ -124,14 +125,16 @@ pub fn initialize(net: &Localnet, test_authorities: bool) {
     } else {
         (net.admin(), net.treasury)
     };
-    net.send(
-        &net.admin,
-        &[],
+    let initialize = net.sdk(
+        "initialize inventory and payments",
+        json!({"admin":net.admin().to_string(),
+        "quoteSigner":initial.0.to_string(),"treasury":initial.1.to_string()}),
         &[
             inventory(net.admin()),
             paid(net.admin(), initial.0, initial.1),
         ],
     );
+    net.send(&net.admin, &[], &initialize);
     if test_authorities {
         let config_values = || {
             let account = net.account(config(), "confirmed");
@@ -164,7 +167,8 @@ pub fn initialize(net: &Localnet, test_authorities: bool) {
             payments::DrawError::Unauthorized.into(),
             &[config()],
         );
-        net.send(&net.admin, &[], &[rotate(net.admin(), net.treasury)]);
+        let built = net.sdk("rotate payments", json!({"admin":net.admin().to_string(),"quoteSigner":net.admin().to_string(),"treasury":net.treasury.to_string()}), &[rotate(net.admin(), net.treasury)]);
+        net.send(&net.admin, &[], &built);
         assert_eq!(config_values(), (net.admin(), net.admin(), net.treasury));
     }
 }
@@ -190,12 +194,13 @@ pub fn seed(net: &Localnet) {
             )
         })
         .collect();
+    net.sdk("seed inventory", json!({"admin":net.admin().to_string(),"serial":1,"name":"Coin 1","metadataHash":digest(&[b"1"])}), &instructions[..1]);
     for batch in instructions.chunks(5) {
         net.send(&net.admin, &[], batch);
     }
     let state = net.read::<Pool>(pool(), "confirmed");
     assert_eq!(state.seeded, 100);
-    assert_eq!(state.available.count_ones(), 100);
+    assert_eq!(state.available, (1u128 << 100) - 1);
 }
 
 #[derive(Clone, Copy)]

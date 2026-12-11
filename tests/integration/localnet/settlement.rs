@@ -51,7 +51,12 @@ pub fn claim(
         .ata(receipt)
         .map(|ata| net.account(ata, "confirmed").lamports);
     let claim = claim_ix(net, ticket.pool, receipt, currency, recipient);
-    let tx = net.send(&net.admin, &[], std::slice::from_ref(&claim));
+    let built = net.sdk(
+        "claim ticket",
+        json!({"receipt":receipt.to_string()}),
+        std::slice::from_ref(&claim),
+    );
+    let tx = net.send(&net.admin, &[], &built);
     let tx = net.success(&tx.signature, "finalized");
     let after = currency.balance(net, recipient, "finalized");
     assert_eq!(after - before, ticket.amount);
@@ -188,6 +193,7 @@ pub fn buyback(
         position,
         ticket.buyback_until,
     );
+    net.sdk("buyback quote", json!({"receipt":receipt.to_string(),"mint":currency.mint().to_string(),"expiresAt":ticket.buyback_until}), &instructions[..1]);
     let tx = net.send(&net.buyer, &[], &instructions);
     let tx = net.success(&tx.signature, "finalized");
     assert_eq!(net.owner(ticket.asset, "finalized"), ticket.pool);
@@ -225,6 +231,8 @@ pub fn buyback(
         assert_eq!(draw["signature"], claim["signature"]);
     } else {
         tx.draw_event::<BuybackExecuted>();
+        assert_eq!(draw["signature"], tx.signature);
+        assert_eq!(draw["updatedSlot"], tx.slot);
     }
     tx.report("weighted buyback", json!({"receipt":receipt.to_string(),"asset":ticket.asset.to_string(),
         "buyer":net.buyer().to_string(),"asset_owner":ticket.pool.to_string(),"principal":amount,

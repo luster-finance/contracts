@@ -61,14 +61,14 @@ impl Order {
         if currency.program().is_some() {
             currency.create_ata(net, receipt);
         }
-        let quote = quote(
+        let fields = quote(
             net,
             currency,
             amount,
             receipt,
             commitment[..16].try_into().unwrap(),
-        )
-        .encode();
+        );
+        let quote = fields.encode();
         let request = [
             signed(&net.admin, &quote),
             ix(
@@ -94,6 +94,8 @@ impl Order {
                 },
             ),
         ];
+        net.sdk("orao machine quote", json!({"pool":pool.to_string(),"buyer":net.buyer().to_string(),"mint":currency.mint().to_string(),
+            "requestId":id,"amount":amount,"expiresAt":fields.expires_at}), &request[..1]);
         let refund = ix(
             DRAW,
             accounts::RefundTicket {
@@ -577,19 +579,20 @@ pub fn settle(net: &Localnet, oracle: &Oracle, pending: PendingMachine) {
     let token22 = mint(net, spl_token_2022_interface::ID, false);
     for currency in [Currency::Sol, token22] {
         let draw = Order::new(net, oracle, pool, currency, 15_000);
+        let mut early = draw.request.to_vec();
+        early.push(draw.refund.clone());
+        net.reject(
+            &net.buyer,
+            &[],
+            &early,
+            3,
+            invalid,
+            &draw.watched(net, pool),
+        );
         let requested = net.send(&net.buyer, &[], &draw.request);
         requested.draw_event::<DrawRequested>();
         let pending: Ticket = net.read(draw.receipt, "confirmed");
         assert_eq!(pending.deadline_slot, requested.slot + POLICY.timeout_slots);
-        let early = net.reject(
-            &net.admin,
-            &[],
-            std::slice::from_ref(&draw.refund),
-            1,
-            invalid,
-            &draw.watched(net, pool),
-        );
-        assert!(early.slot < pending.deadline_slot);
         net.wait_slot(pending.deadline_slot);
         let refunded = net.send(&net.admin, &[], std::slice::from_ref(&draw.refund));
         let refunded = net.success(&refunded.signature, "finalized");

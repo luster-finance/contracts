@@ -17,12 +17,15 @@ use solana_keypair::Keypair;
 use solana_sdk_ids::sysvar;
 use std::{
     fs::{self, File},
+    io::Write,
     path::PathBuf,
     process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const PRICE: u64 = 120_000;
 const ORACLE_FEE: u64 = 500_000;
+const ORACLE_QUEUE_TTL: Duration = Duration::from_secs(120);
 
 struct Oracle {
     child: Child,
@@ -151,7 +154,9 @@ impl Drop for Oracle {
             let _ = self.child.wait();
         }
         if std::thread::panicking() {
-            eprintln!("{}", self.logs());
+            if let Ok(log) = fs::read_to_string(&self.log) {
+                let _ = writeln!(std::io::stderr(), "{log}");
+            }
         }
     }
 }
@@ -163,6 +168,8 @@ struct Order {
     queue: Pubkey,
     currency: Currency,
     timeout: u64,
+    request_id: [u8; 16],
+    expires_at: i64,
     request: Vec<Instruction>,
 }
 
@@ -213,14 +220,14 @@ impl Order {
             &[decimals],
             &price.to_le_bytes(),
         ]);
-        let quote = quote(
+        let fields = quote(
             net,
             currency,
             PRICE,
             receipt,
             seed[..16].try_into().unwrap(),
-        )
-        .encode();
+        );
+        let quote = fields.encode();
         let request = vec![
             signed(signer, &quote),
             ix(
@@ -258,12 +265,21 @@ impl Order {
             queue,
             currency,
             timeout,
+            request_id: id,
+            expires_at: fields.expires_at,
             request,
         }
     }
 
     fn submit(&self, net: &Localnet) -> Tx {
-        net.send(&net.buyer, &[], &self.request)
+        let built = net.sdk("magic purchase", self.sdk_fields(net), &self.request);
+        net.send(&net.buyer, &[], &built)
+    }
+
+    fn sdk_fields(&self, net: &Localnet) -> serde_json::Value {
+        json!({"pool":self.pool.to_string(),"buyer":net.buyer().to_string(),"queue":self.queue.to_string(),
+            "mint":self.currency.mint().to_string(),"tokenProgram":self.currency.program().map(|id|id.to_string()),
+            "requestId":self.request_id,"amount":PRICE,"expiresAt":self.expires_at})
     }
 
     fn watched(&self, net: &Localnet) -> Vec<Pubkey> {
@@ -431,6 +447,15 @@ impl Order {
         )
     }
 
+    fn refund(&self, net: &Localnet) -> Tx {
+        let built = net.sdk(
+            "magic refund",
+            json!({"pool":self.pool.to_string(),"receipt":self.receipt.to_string()}),
+            &[self.refund_ix()],
+        );
+        net.send(&net.admin, &[], &built)
+    }
+
     fn verify_refund(&self, net: &Localnet, tx: &Tx) {
         let tx = net.success(&tx.signature, "finalized");
         let t: Ticket = net.read(self.receipt, "finalized");
@@ -445,7 +470,7 @@ impl Order {
     fn settle(&self, net: &Localnet, result: &MagicResult) -> Tx {
         let ticket: Ticket = net.read(self.receipt, "confirmed");
         let fixed = self.pool == pool();
-        let (instruction, asset, remaining, closed) = if fixed {
+        let (instruction, asset, remaining, closed, selected_fixed) = if fixed {
             let inventory: Pool = net.read(self.pool, "confirmed");
             assert_eq!(
                 inventory.queue[usize::from(inventory.settled)],
@@ -472,6 +497,7 @@ impl Order {
                 asset,
                 inventory.available.count_ones() - 1,
                 None,
+                Some((serial, inventory.available)),
             )
         } else {
             let machine: Machine = net.read(self.pool, "confirmed");
@@ -499,23 +525,27 @@ impl Order {
                 saved.asset,
                 machine.remaining.iter().map(|&n| u32::from(n)).sum::<u32>() - 1,
                 Some(registry),
+                None,
             )
         };
         assert_eq!(net.owner(asset, "confirmed"), self.pool);
-        let tx = net.send(&net.admin, &[], std::slice::from_ref(&instruction));
+        let built = net.sdk(if fixed { "fixed settlement" } else { "weighted magic delivery" },
+            json!({"payer":net.admin().to_string(),"receipt":self.receipt.to_string(),"asset":asset.to_string(),"serial":selected_fixed.map(|(serial, _)| serial)}),
+            std::slice::from_ref(&instruction));
+        let tx = net.send(&net.admin, &[], &built);
         let tx = net.success(&tx.signature, "finalized");
         let written: Ticket = net.read(self.receipt, "finalized");
         assert_eq!(written.asset, asset);
         assert!(written.state == TicketState::Won);
         assert_eq!(net.owner(asset, "finalized"), net.buyer());
-        if fixed {
+        if let Some((serial, before)) = selected_fixed {
             let pool: Pool = net.read(self.pool, "finalized");
-            assert_eq!(pool.available.count_ones(), remaining);
-            assert_eq!(pool.available & (1 << (written.position - 1)), 0);
+            assert_eq!(written.position, serial);
+            assert_eq!(pool.available, before & !(1 << (serial - 1)));
             assert_eq!(
                 net.read::<MagicResult>(self.result, "finalized")
                     .selection_inventory,
-                Some(pool.available | (1 << (written.position - 1)))
+                Some(before)
             );
         } else {
             let pool: Machine = net.read(self.pool, "finalized");
@@ -586,6 +616,7 @@ pub fn run(net: &Localnet) {
     let wrong_signer = Order::prepare(net, pool(), queue, Currency::Sol, &net.buyer);
     let orao_oracle = orao::Oracle::initialize(net);
     let blocked = Order::prepare(net, pool(), queue, Currency::Sol, &net.admin);
+    net.sdk("magic purchase", blocked.sdk_fields(net), &blocked.request);
     let head = orao_oracle.reserve_fixed(net, request_id(), Currency::Sol, None);
     let pending: inventory_draw::Receipt = net.read(head, "confirmed");
     orao::upgrade(
@@ -599,6 +630,7 @@ pub fn run(net: &Localnet) {
             assets[1],
         ],
     );
+    net.sdk("magic rejects pending ORAO", blocked.sdk_fields(net), &[]);
     orao_oracle.fulfill_fixed(net, head);
     let rejection = net.reject(
         &net.admin,
@@ -651,56 +683,59 @@ pub fn run(net: &Localnet) {
     let available: Pool = net.read(pool(), "finalized");
     let weighted_before: Machine = net.read(machine, "finalized");
     let head = Order::prepare(net, pool(), queue, token22, &net.admin);
+    let outage_started = Instant::now();
+    let check_early_refund = |order: &Order| {
+        let ticket: Ticket = net.read(order.receipt, "confirmed");
+        assert!(ticket.state == TicketState::Pending);
+        assert_eq!(
+            net.read::<MagicResult>(order.result, "confirmed")
+                .accepted_slot,
+            None
+        );
+        let rejected = order.reject_refund(net);
+        assert!(rejected.slot < ticket.deadline_slot);
+        ticket.deadline_slot
+    };
     let head_request = head.submit(net);
+    let head_deadline = check_early_refund(&head);
     let later = Order::prepare(net, pool(), queue, Currency::Sol, &net.admin);
     let later_request = later.submit(net);
+    let later_deadline = check_early_refund(&later);
     let stalled_machine = Order::prepare(net, machine, queue, token22, &net.admin);
     let stalled_request = stalled_machine.submit(net);
+    let weighted_deadline = check_early_refund(&stalled_machine);
     let stalled = [
         (&head, &head_request),
         (&later, &later_request),
         (&stalled_machine, &stalled_request),
     ];
-    let mut last_deadline = 0;
-    for (order, tx) in stalled {
-        let ticket: Ticket = net.read(order.receipt, "confirmed");
-        let rejected = order.reject_refund(net);
-        assert!(rejected.slot < ticket.deadline_slot);
-        last_deadline = last_deadline.max(ticket.deadline_slot);
-        order.verify_purchase(net, tx);
-        let row = net.snapshot(&format!("/draws/{}", order.receipt), tx.slot, |d| {
-            d["status"] == "pending"
-        });
-        assert!(row["output"].is_null());
-        assert_eq!(row["signature"], tx.signature);
-        assert_eq!(
-            net.read::<MagicResult>(order.result, "finalized")
-                .accepted_slot,
-            None
-        );
-    }
     assert_eq!(
-        net.read::<Pool>(pool(), "finalized").queue[available.queue.len()..],
+        net.read::<Pool>(pool(), "confirmed").queue[available.queue.len()..],
         [head.receipt, later.receipt]
     );
     assert_eq!(
-        net.read::<Machine>(machine, "finalized").pending,
+        net.read::<Machine>(machine, "confirmed").pending,
         Some(stalled_machine.receipt)
     );
-    net.wait_slot(last_deadline);
-    let later_refund = net.send(&net.admin, &[], &[later.refund_ix()]);
-    let weighted_refund = net.send(&net.admin, &[], &[stalled_machine.refund_ix()]);
+    net.wait_slot(head_deadline.max(later_deadline).max(weighted_deadline));
+    let later_refund = later.refund(net);
+    let weighted_refund = stalled_machine.refund(net);
     let keys: Vec<_> = stalled
         .iter()
         .flat_map(|(order, _)| [order.receipt, order.result])
         .collect();
     let terminal = net.accounts(&keys, "confirmed");
     let mut oracle = Oracle::start(net, "restart");
+    assert!(
+        outage_started.elapsed() < ORACLE_QUEUE_TTL,
+        "official request queue retention expired before oracle restart"
+    );
     for ((order, request), refund) in
         stalled
             .into_iter()
             .zip([None, Some(&later_refund), Some(&weighted_refund)])
     {
+        order.verify_purchase(net, request);
         let (_, callback) = order.callback(net, &mut oracle, request, false);
         let row = net.snapshot(&format!("/draws/{}", order.receipt), callback.slot, |_| {
             true
@@ -727,6 +762,11 @@ pub fn run(net: &Localnet) {
     let new_request = new.submit(net);
     new.verify_purchase(net, &new_request);
     let (result, _) = new.callback(net, &mut oracle, &new_request, true);
+    net.sdk(
+        "fixed settlement",
+        json!({"payer":net.admin().to_string()}),
+        &[],
+    );
     let serial = fixed_selection(&result.output, available.available);
     let blocked = ix(
         DRAW,
@@ -751,7 +791,7 @@ pub fn run(net: &Localnet) {
         InventoryError::WaitForHead.into(),
         &new.watched(net),
     );
-    let head_refund = net.send(&net.admin, &[], &[head.refund_ix()]);
+    let head_refund = head.refund(net);
     head.verify_refund(net, &head_refund);
     claim(net, head.receipt, head.currency, &head_refund, true);
     let after: Pool = net.read(pool(), "finalized");

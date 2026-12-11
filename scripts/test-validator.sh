@@ -58,7 +58,7 @@ if ! curl -fs "$INDEXER_TEST_URL/health" >/dev/null; then cat "$scratch/index.lo
 if [[ "$1" == orao ]]; then
   bun tests/e2e/run.ts || { tail -50 "$scratch/index.log"; exit 1; }
 fi
-if ! (cd tests/integration && cargo test --locked --test localnet "$suite" -- --exact --nocapture) | tee "$scratch/test.log"; then
+if ! (cd tests/integration && cargo test --locked --test localnet "$suite" -- --ignored --exact --nocapture) | tee "$scratch/test.log"; then
   tail -50 "$scratch/index.log"
   exit 1
 fi

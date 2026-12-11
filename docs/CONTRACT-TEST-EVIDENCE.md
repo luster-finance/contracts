@@ -65,4 +65,35 @@ In a disposable build, changing the callback guard to accept equality failed the
 
 The upstream oracle exited after SIGTERM at observed confirmed slot 578 (PID 16574). The restarted process reached websocket readiness at observed confirmed slot 679 (PID 27188). The three late callbacks left the terminal refunds and the remaining pending ticket unchanged. The recovery draw completed when the head reservation was refunded.
 
-The full JSON transaction records, suite names and counts are retained by CI in the `contracts-verification` artifact.
+CI retains the JSON transaction observations, suite names and counts in the `contracts-verification-<run-attempt>` artifact.
+
+## Live SDK contract checks
+
+The isolated SDK rerun used official Agave 4.4.2 with 32 ticks per slot. Rust checked each emitted program ID, ordered account list and instruction payload against its own construction. It signed and sent the matching instructions to the validator. MagicBlock logged 26 successful SDK checks and ORAO logged 22.
+
+```text
+SDK PASS initialize inventory and payments
+SDK PASS seed inventory
+SDK PASS magic purchase
+SDK PASS orao purchase
+SDK PASS magic rejects pending ORAO
+SDK PASS fixed settlement
+SDK PASS weighted magic delivery
+SDK PASS claim ticket
+SDK PASS magic refund
+SDK PASS buyback quote
+SDK PASS rotate payments
+SDK PASS orao machine quote
+```
+
+The SDK rejected a new purchase while the older ORAO reservation was pending. An instruction built earlier also failed on-chain with error 7005 and left the buyer funds and reservation queue intact. The first fixed SOL purchase prepared after the ORAO head settled finalized with the SDK-built instructions.
+
+| Transaction | Finalized slot | Signature | Observed result |
+| --- | ---: | --- | --- |
+| Prebuilt purchase rejected on-chain | 181 | `57LaGrkZB7yr3xEF5c8tnSSjvMUrCUWaoeyMaR9eiEAyAzqJQaBudFYnmZGKgwGpNw6jKboV36NEqFR9gYFV4YsT` | Error 7005 |
+| ORAO head settled | 213 | `2Rp9YMTLkCpDmECqjce3pxET6d5uerq8qCMtRL6kwCZANKoLiqL9cBWg8HVUN8QZ88SyipN1u5maa6oKCDpae4kn` | NFT transferred to buyer |
+| SDK-built fixed SOL purchase | 251 | `3e84drRjZ6xerPVteZ2yRqfT9eT9sszafb1NdHPCTrBCRL9Re9MZVDg2VhqWgUwRjS21FeqEAh5SNwsjsjxRxNr7` | 120,000 lamports of principal |
+| SDK-built weighted SPL purchase | 253 | `2ciPuArghwTWEmvspx5fmb9SgWK5iF7L3iJ735bVVMSqWba6VtNzUisB6MrZjuHeBWAJJnif5XdjQKRG37m9ijrZ` | 120,000 token base units of principal |
+| SDK-built weighted delivery | 414 | `4exE1SW7CDaxqRUwc2Yo3y76UfPkPEYYFC8uB2e63VsEt6WDpfQdy3YP3poti49BHYgPqhQbRxi6jM2hajUUNmcE` | NFT transferred to buyer |
+| SDK-built Token-2022 refund | 879 | `3HPwRAUQMYm91S8YsdjouA7wTAhohjwc17uyoxSs4efonbmLRhHCfYJr7j1LCvb3y6ZKBQpvtUDE8pm5tE3eYyzK` | 120,000 token base units returned |
+| SDK-built SPL proceeds claim | 544 | `2GY6KrBjTj2KYHf1hqzkV4GvZuPH7stEbdyeKwfHQGXjqvLr5a54kxCnmdeREBPm8RBBwVSvyZHGieVsLz6Nzg2v` | 120,000 token base units credited to treasury |

@@ -7,13 +7,13 @@
 | `just test-e2e` | Builds the current and prior SBF and starts two independent Agave validators with Core, ORAO, and the official MagicBlock program. Runs both [Rust draw tests](../tests/integration/localnet/main.rs) and all seven [TypeScript marketplace outcomes](../tests/e2e/outcomes.ts) against the SQLite-backed indexer. |
 | `just verify` | CI entry point. Runs naming, formatting, lint, types, generated client checks, host tests, Anchor builds, LiteSVM and the full validator suite. |
 
-The integration crate uses Rust 1.98.0 and its own lockfile. LiteSVM uses a funded pending ticket and the [SBF callback fixture](../tests/fixtures/vrf-callback/src/lib.rs) to invoke the real draw program with the scoped oracle signer. It runs at deadline minus one, deadline, and deadline plus one. An accepted result can deliver after expiry. An unanswered result can refund at or after the deadline. The localnet tests create the tickets on-chain and let the upstream process deliver the MagicBlock results.
+The integration crate uses Rust 1.98.0 and its own lockfile. Its default Cargo test run exercises LiteSVM. The validator runner explicitly selects each localnet test and provisions its services. LiteSVM uses a funded pending ticket and the [SBF callback fixture](../tests/fixtures/vrf-callback/src/lib.rs) to invoke the real draw program with the scoped oracle signer. It runs at deadline minus one, deadline, and deadline plus one. An accepted result can deliver after expiry. An unanswered result can refund at or after the deadline. The localnet tests create the tickets on-chain and let the upstream process deliver the MagicBlock results.
 
 To check that the deadline assertion catches a regression, use a disposable checkout and change `slot >= self.deadline_slot` to `slot > self.deadline_slot` in `MagicResult::record_output`. Run `just test-integration`. The regression fails at slot 100, where the ticket records `Some(100)` and the test expects `None`.
 
 The validator harness verifies fixture hashes and provides ephemeral wallets, RPC and indexer ports. Set `DEMO_NFT_LOCAL_PORT` for concurrent runs. `anchor run test` invokes `just test-e2e`, which builds and provisions its own local validator, authorities, and HTTP service. No pre-existing RPC, indexer, or signing wallet is required.
 
-After `just build`, `bun install --frozen-lockfile --ignore-scripts`, and `bash scripts/vrf-fixtures.sh`, run `bash scripts/test-validator.sh magic` or `bash scripts/test-validator.sh orao`. Each invocation starts its own ledger and indexer. The runner fails on validator startup errors, transaction or indexer mismatches, or a missing Rust completion marker. Successful transaction observations are JSON lines with a case, finalized signature, slot, fee, and the relevant account or principal values. GitHub Actions retains the output as the `contracts-verification` artifact. See the [recorded local run](CONTRACT-TEST-EVIDENCE.md) and the [MagicBlock authority matrix](MAGICBLOCK.md#purchase-and-authority).
+After `just build`, `bun install --frozen-lockfile --ignore-scripts`, and `bash scripts/vrf-fixtures.sh`, run `bash scripts/test-validator.sh magic` or `bash scripts/test-validator.sh orao`. Each invocation starts its own ledger and indexer. The runner fails on validator startup errors, transaction or indexer mismatches, or a missing Rust completion marker. Successful transaction observations are JSON lines with a case, finalized signature, slot, fee, and the relevant account or principal values. GitHub Actions retains the output as the `contracts-verification-<run-attempt>` artifact. See the [recorded local run](CONTRACT-TEST-EVIDENCE.md) and the [MagicBlock authority matrix](MAGICBLOCK.md#purchase-and-authority).
 
 ## TypeScript migration
 
@@ -26,6 +26,19 @@ After `just build`, `bun install --frozen-lockfile --ignore-scripts`, and `bash 
 | `machines.ts` | [ORAO machine localnet](../tests/integration/localnet/orao_machine.rs), [shared claims and buybacks](../tests/integration/localnet/settlement.rs) | Weighted SPL delivery, proceeds, buyback and withdrawal. SOL and Token-2022 refunds restore principal. Successful machine transactions retain the one-event and 200,000-CU checks. Management, stale quote, in-flight lock, wrong recipient and failed buyback checks compare the actual errors and accounts. |
 | `upgrade.ts` | [ORAO upgrade](../tests/integration/localnet/orao.rs), [MagicBlock admission](../tests/integration/localnet/magic.rs) | The previous SBF creates pending ORAO receipts. The current SBF preserves those accounts and settles them. A prior fixed ORAO reservation blocks MagicBlock admission until the NFT is delivered. |
 | `run.ts` | [Validator runner](../scripts/test-validator.sh), [marketplace runner](../tests/e2e/run.ts) | Rust owns the draw transactions. TypeScript retains the standalone SOL, SPL and Token-2022 marketplace scenarios and [the SDK unit tests](../tests/unit/). |
+
+## SDK builders on localnet
+
+The [SDK contract check](../tests/e2e/draw-sdk.ts) reads the live accounts and returns the instructions produced by the public client. Rust checks the program IDs, account order, flags and instruction bytes against its own instructions. Rust then signs and submits the matching instructions and checks the on-chain and indexer outcomes above. The validator output includes an `SDK PASS` line for each check.
+
+| SDK path in the previous TypeScript tests | Live check |
+| --- | --- |
+| `encodeMagicQuote`, `requestMagicInstructions` | Fixed and weighted SOL, SPL and Token-2022 reservations. An ORAO head makes the SDK reject before submission. The validator separately rejects an instruction built before that head appeared. An SDK-built purchase succeeds after the head settles. |
+| `nextSettlement` | Unanswered or blocked fixed draws produce no instruction. The fixed ORAO and MagicBlock winners produce the expected receipt, serial, asset and settlement instruction, which Rust submits. |
+| `fulfillMagicInstruction`, `refundMagicInstruction`, `claimTicketInstruction` | Weighted prize delivery, fixed and weighted refunds, and SOL, SPL and Token-2022 claims use SDK-built instructions. |
+| `initializeInventory`, `initializePaidInstruction`, `updatePaidConfigInstruction`, `seedInstruction` | Initialization, quote signer and treasury rotation, and the first inventory seed compare the SDK instruction with the Rust instruction. |
+| `encodeInventoryQuote`, `requestInstructions` | Free and SOL, SPL and Token-2022 paid ORAO reservations use the SDK builder. The signed quote layout also has [offline coverage](../tests/unit/payments.test.ts). |
+| `encodeMachineQuote`, `encodeBuybackOffer`, `selectSerial`, `replayMachineDraw` | Quotes and offers match the independently built Ed25519 instruction. The live settlement builders check the selected asset and [offline replay tests](../tests/unit/draw.test.ts) cover weighted and fixed selection. |
 
 ## Public user flows
 

@@ -1,9 +1,9 @@
 use anchor_lang::{prelude::Pubkey, AccountDeserialize, Event, InstructionData, ToAccountMetas};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, Response};
 use serde_json::{json, Value};
 use solana_compute_budget_interface::ComputeBudgetInstruction;
-use solana_instruction::Instruction;
+use solana_instruction::{AccountMeta, Instruction};
 use solana_keypair::{read_keypair_file, Keypair};
 use solana_message::Message;
 use solana_signer::Signer;
@@ -13,6 +13,7 @@ use std::{
     env,
     io::{BufRead, BufReader},
     path::Path,
+    process::Command,
     str::FromStr,
     thread::sleep,
     time::{Duration, Instant},
@@ -131,6 +132,40 @@ impl Localnet {
     }
     pub fn buyer(&self) -> Pubkey {
         self.buyer.pubkey()
+    }
+
+    pub fn sdk(&self, action: &str, args: Value, expected: &[Instruction]) -> Vec<Instruction> {
+        let output = Command::new("bun")
+            .args(["tests/e2e/draw-sdk.ts", action, &args.to_string()])
+            .current_dir(Self::root())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{action}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        let instructions: Vec<_> = rows
+            .iter()
+            .map(|row| Instruction {
+                program_id: key(&row["program"]),
+                accounts: row["accounts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|account| AccountMeta {
+                        pubkey: key(&account["address"]),
+                        is_signer: account["isSigner"].as_bool().unwrap(),
+                        is_writable: account["isWritable"].as_bool().unwrap(),
+                    })
+                    .collect(),
+                data: STANDARD.decode(string(&row["data"])).unwrap(),
+            })
+            .collect();
+        assert_eq!(instructions, expected, "SDK {action}");
+        println!("SDK PASS {action}");
+        instructions
     }
 
     pub fn call(&self, method: &str, params: Value) -> Value {
@@ -357,10 +392,11 @@ impl Localnet {
         })
     }
 
-    pub fn observe_draw(&self, cursor: u64, receipt: Pubkey) {
+    pub fn draw_stream(&self, cursor: u64) -> Response {
         let response = self
             .http
             .get(format!("{}/stream?cursor={cursor}", self.indexer))
+            .timeout(Duration::from_secs(95))
             .send()
             .unwrap()
             .error_for_status()
@@ -369,20 +405,27 @@ impl Localnet {
             .to_str()
             .unwrap()
             .starts_with("text/event-stream"));
+        response
+    }
+
+    pub fn observe_draw(response: Response, receipt: Pubkey, slot: u64) {
         let id = receipt.to_string();
         for line in BufReader::new(response).lines() {
-            let line = line.unwrap();
+            let line = line.unwrap_or_else(|error| {
+                panic!("SSE read failed for draw {receipt} at slot {slot}: {error}")
+            });
             if let Some(data) = line.strip_prefix("data: ") {
                 let change: Value = serde_json::from_str(data).unwrap();
-                if change["keys"]["draw"]
-                    .as_array()
-                    .is_some_and(|keys| keys.iter().any(|key| key == &id))
+                if change["slot"] == slot
+                    && change["keys"]["draw"]
+                        .as_array()
+                        .is_some_and(|keys| keys.iter().any(|key| key == &id))
                 {
                     return;
                 }
             }
         }
-        panic!("SSE ended before reporting draw {receipt} after cursor {cursor}");
+        panic!("SSE ended before reporting draw {receipt} at slot {slot}");
     }
 
     pub fn root() -> &'static Path {

@@ -139,6 +139,7 @@ impl Oracle {
     ) -> Pubkey {
         let fields = amount.map(|amount| quote(net, currency, amount, net.treasury, id));
         let (receipt, randomness, instructions) = self.prepare_fixed(net, id, currency, fields);
+        let instructions = sdk_purchase(net, id, currency, fields, &instructions);
         let before = currency.balance(net, net.treasury, "confirmed");
         let buyer_before = currency.balance(net, net.buyer(), "confirmed");
         let tx = net.send(&net.buyer, &[], &instructions);
@@ -192,13 +193,14 @@ impl Oracle {
         let receipt: Receipt = net.read(address, "confirmed");
         let path = format!("/draws/{address}");
         let pending = net.snapshot_at(&path, 0, |draw| draw["status"] == "pending");
+        let stream = net.draw_stream(integer(&pending["cursor"]));
         let tx = self.fulfill(net, receipt.seed, receipt.randomness);
         let tx = net.success(&tx.signature, "finalized");
         let output = self.output(net, receipt.randomness, "finalized");
         let draw = net.snapshot(&format!("/draws/{address}"), tx.slot, |d| {
             d["status"] == "fulfilled"
         });
-        net.observe_draw(integer(&pending["cursor"]), address);
+        Localnet::observe_draw(stream, address, tx.slot);
         assert_eq!(draw["signature"], tx.signature);
         assert_eq!(draw["output"], output.map(|b| format!("{b:02x}")).concat());
         let inventory: Pool = net.read(pool(), "finalized");
@@ -210,6 +212,11 @@ impl Oracle {
             );
         } else {
             assert!(draw["asset"].is_null());
+            net.sdk(
+                "fixed settlement",
+                json!({"payer":net.admin().to_string()}),
+                &[],
+            );
         }
         tx.report(
             "ORAO fixed fulfillment",
@@ -247,7 +254,8 @@ impl Oracle {
         assert_eq!(net.owner(asset, "confirmed"), pool());
         let original = net.account(asset, "confirmed");
         let settle = self.settle_ix(net, address, asset);
-        let tx = net.send(&net.admin, &[], std::slice::from_ref(&settle));
+        let built = net.sdk("fixed settlement", json!({"payer":net.admin().to_string(),"receipt":address.to_string(),"asset":asset.to_string(),"serial":serial}), std::slice::from_ref(&settle));
+        let tx = net.send(&net.admin, &[], &built);
         let tx = net.success(&tx.signature, "finalized");
         assert_eq!(net.owner(asset, "finalized"), net.buyer());
         let won = net.account(asset, "finalized");
@@ -282,6 +290,18 @@ impl Oracle {
             "owner":net.buyer().to_string(),"remaining":after.available.count_ones(),"sequence":saved.sequence}));
         asset
     }
+}
+
+fn sdk_purchase(
+    net: &Localnet,
+    id: [u8; 16],
+    currency: Currency,
+    fields: Option<Quote>,
+    expected: &[Instruction],
+) -> Vec<Instruction> {
+    net.sdk("orao purchase", json!({"buyer":net.buyer().to_string(),"mint":currency.mint().to_string(),"requestId":id,
+        "tokenProgram":currency.program().map(|id|id.to_string()),"treasury":net.treasury.to_string(),"paid":fields.is_some(),
+        "amount":fields.map_or(0, |quote|quote.amount),"expiresAt":fields.map_or(0, |quote|quote.expires_at)}), expected)
 }
 
 pub fn upgrade(net: &Localnet, keys: &[Pubkey]) {
@@ -492,6 +512,7 @@ pub fn run(net: &Localnet) {
 
     let (free, free_randomness, free_ix) =
         oracle.prepare_fixed(net, request_id(), Currency::Sol, None);
+    let paid_ix = sdk_purchase(net, id, Currency::Sol, Some(fields), &paid_ix);
     let paid = address;
     let treasury_before = Currency::Sol.balance(net, net.treasury, "confirmed");
     let signatures = [
