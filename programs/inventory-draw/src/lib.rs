@@ -6,6 +6,8 @@ use payments::PaidConfig;
 use solana_sha256_hasher::hashv;
 
 mod custody;
+pub mod magic;
+use magic::*;
 pub mod events;
 pub mod machine;
 pub mod machine_accounts;
@@ -25,6 +27,27 @@ const FULL: u128 = (1u128 << SIZE) - 1;
 #[program]
 pub mod inventory_draw {
     use super::*;
+
+    pub fn request_magic(
+        ctx: Context<RequestMagic>,
+        pool_key: Pubkey,
+        request_id: [u8; 16],
+        quote: Vec<u8>,
+    ) -> Result<()> {
+        magic::request(ctx, pool_key, request_id, quote)
+    }
+    pub fn record_magic(ctx: Context<RecordMagic>, output: [u8; 32], seed: [u8; 32]) -> Result<()> {
+        magic::record(ctx, output, seed)
+    }
+    pub fn settle_magic(ctx: Context<SettleMagic>) -> Result<()> {
+        magic::settle(ctx)
+    }
+    pub fn fulfill_magic_ticket(ctx: Context<FulfillMagicTicket>) -> Result<()> {
+        magic::fulfill(ctx)
+    }
+    pub fn refund_magic(ctx: Context<RefundMagic>) -> Result<()> {
+        magic::refund(ctx)
+    }
 
     #[allow(clippy::too_many_arguments)]
     pub fn create_machine(
@@ -216,7 +239,7 @@ pub mod inventory_draw {
     /// Any payer can settle the head, even if the buyer is offline.
     pub fn settle(ctx: Context<Settle>) -> Result<()> {
         let a = ctx.accounts;
-        a.pool.check_head(&a.receipt)?;
+        a.pool.check_head(a.receipt.key())?;
         let proof = a
             .randomness
             .fulfilled()

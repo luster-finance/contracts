@@ -11,6 +11,8 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 | `scripts/` | TypeScript operator commands, client generation, and the local validator lifecycle. |
 | `tests/unit/`, `tests/integration/`, `tests/e2e/` | Offline SDK tests, Rust LiteSVM transactions, and SDK-to-validator and indexer scenarios. [Commands and coverage by instruction](CONTRACT-TESTS.md) |
 
+The opt-in [MagicBlock route](MAGICBLOCK.md) lives in [magic.rs](../programs/inventory-draw/src/magic.rs). It records verified output separately from prize transfer and uses ticket escrow for fixed and weighted purchases.
+
 ## Inventory settlement
 
 The fixed inventory's `settle` handler in [lib.rs](../programs/inventory-draw/src/lib.rs) checks the FIFO head, ORAO proof and selected asset PDA. The weighted machine's `fulfill` handler in [tickets.rs](../programs/inventory-draw/src/tickets.rs) checks the pending ticket, ORAO proof and registered prize. Both allow any payer to deliver the prize to the buyer on the receipt.

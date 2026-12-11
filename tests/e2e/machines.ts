@@ -1,3 +1,4 @@
+import { upgradeInventory } from './upgrade';
 import { passed } from './outcomes';
 import { waitForSnapshot } from './indexer';
 import type { Draw, Redemption } from '../../indexer/model';
@@ -305,6 +306,7 @@ export async function testMachines(
   await reject(/MissingQuoteSignature/, [buyer], paid.ix);
   await reject(/InvalidState/, [buyer], paid.signed, paid.ix, await paid.refund());
   await recorded('drawRequested', [buyer], paid.signed, paid.ix);
+  await upgradeInventory(c, [pool, paid.receipt, prize]);
   await reject(/DrawInProgress/, [buyer], concurrent.signed, concurrent.ix);
   assert.equal(await amount(paid.escrowToken!), 4_000_000n);
   await reject(/DrawInProgress/, [admin], await setPrice(1));

@@ -22,6 +22,8 @@ import {
   readPool,
   readReceipt,
   readOracleOutput,
+  readMagicResult,
+  magicResultAddress,
   receiptAddress,
   selectSerial,
   appendInventoryHash,
@@ -95,6 +97,16 @@ assert.ok(output);
 
 let mask = (1n << BigInt(manifest.assets.length)) - 1n;
 for (const previous of pool.queue.slice(0, receipt.sequence)) {
+  const sidecar = await c.getAccountInfo(magicResultAddress(previous));
+  if (sidecar?.owner.equals(inventoryProgram)) {
+    const result = await readMagicResult(c, previous);
+    assert.ok(result.receipt.equals(previous) && result.acceptedSlot);
+    assert.deepEqual(Buffer.from(result.root), root);
+    assert.equal(result.selectionInventory?.toString(), mask.toString());
+    const serial = selectSerial(Uint8Array.from(result.output), mask);
+    mask &= ~(1n << BigInt(serial - 1));
+    continue;
+  }
   const earlier = await readReceipt(c, previous);
   assert.ok(earlier);
   const earlierOutput = await readOracleOutput(c, earlier);

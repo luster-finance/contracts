@@ -32,6 +32,11 @@ const poolInstructions = inventory.instructions.filter((i) =>
 );
 const machineInstructions = new Map(
   Object.entries({
+    request_magic: 'MagicBound',
+    record_magic: 'MagicDelivery',
+    settle_magic: 'MagicFixedSettled',
+    fulfill_magic_ticket: 'DrawFulfilled',
+    refund_magic: 'DrawRefunded',
     buyback: 'BuybackExecuted',
     claim_payment: 'PaymentClaimed',
     create_machine: 'PoolCreated',

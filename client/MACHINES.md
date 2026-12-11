@@ -2,6 +2,8 @@
 
 The existing inventory program also serves weighted machines. Use the inventory IDL for instructions and events and the TypeScript helpers in `inventory-draw.mts` for addresses, signed quotes and selection replay. Pool creation starts paused. The upgrade authority creates a pool with an explicit admin, proceeds wallet, quote signer and six-decimal settlement mint. Its admin can rotate these keys, publish prices and weights, pause sales and register or remove prizes. A multisig vault may sign through CPI. Provision the stablecoin, program, oracle, Core and signing identities for the chosen cluster before opening sales.
 
+See the [MagicBlock instructions, replay and timeout rules](../docs/MAGICBLOCK.md) for the opt-in paid route.
+
 ## Inventory and display
 
 `Machine` is derived from `["machine", u64le(pool_id)]`. The four tier indices go from common to grail. Each holds 128 reusable positions, indexed 0–127. `Prize` at `["prize", pool, tier_byte, position_byte]` records the Core asset, declared value and rent sponsor. A register transaction transfers the existing asset from the admin to the pool PDA. Removal returns it to the current admin. Fulfillment transfers it to the recorded buyer. Removal and fulfillment close the prize slot and return its lamports to its original sponsor.

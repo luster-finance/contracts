@@ -2,6 +2,8 @@
 
 The Web API can read pool state, published odds, remaining prizes, draw results and wallet inventory from one HTTP service. Solana RPC supplies confirmed blocks. Bun projects successful instructions and Anchor events into SQLite on persistent disk. A committed block wakes SSE subscribers. The same process serves reads and streams, so an update is queryable before its notification arrives. [Architecture, costs and rollout](../docs/INDEXING.md)
 
+MagicBlock draw records include the signed queue, acceptance output, replay rule, purchase snapshot and terminal payment. See the [draw protocol](../docs/MAGICBLOCK.md).
+
 ## Run
 
 Install Bun 1.4.4 and run `bun install --frozen-lockfile` at the repository root. Set the expected genesis hash independently of the RPC URL. Set `INDEXER_START_SLOT` to the earliest initialization for the current deployment and use a fresh database. Use a full-history endpoint with transaction logs and inner instructions available back to that slot.
@@ -30,7 +32,7 @@ Import the TypeScript types from [model.ts](model.ts). Each successful query ret
 | `/recent-draws?limit=10`, `/pools/{pool}/draws` | `Draw[]`, `Page<Draw>` | Latest reservations across pools and pool history |
 | `/draws/{receipt}` | `Draw` | Buyer, payment, request slot, randomness, result, settlement and payment claim |
 | `/users/{wallet}/pulls`, `/users/{wallet}/inventory` | `Page<Draw>`, `Page<Prize>` | Purchase history and currently held indexed assets, including subsequent Core transfers and burns |
-| `/buybacks/{receipt}`, `/refunds/{receipt}` | `Redemption` | On-chain payout or refund entitlement. Read `draw.claim` for the separate payment claim. |
+| `/buybacks/{receipt}`, `/refunds/{receipt}` | `Redemption` | On-chain payout or refund entitlement. For MagicBlock draws, `draw.signature` and `draw.updatedSlot` identify the draw outcome, and `draw.claim.signature` and `draw.claim.slot` identify the separate payment transaction. The MagicBlock buyback row carries its own transaction in `signature` and `slot`. ORAO rows retain the last event signature. |
 
 Each entity also supports `/{plural}` and `/{plural}/{id}` for pools, tiers, prizes, draws, buybacks, refunds and users. Prize IDs are Core asset addresses. Tier IDs are `{pool}:{0..3}` or `{pool}:uniform`. Pages accept `limit` (1–100, default 50) and `after` (the previous page's `next`). Pages use ascending IDs. Each page is a current snapshot. Restart a multi-page read after a rollback or relevant changes. Unknown IDs return 404 and invalid limits/cursors return 400.
 

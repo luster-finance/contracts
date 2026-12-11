@@ -39,6 +39,14 @@ export type Prize = {
   declaredValue?: string;
 };
 export type Draw = {
+  provider?: 'magicblock' | 'orao';
+  replayRule?: 'magicblock-1' | 'orao-1';
+  queue?: string;
+  root?: string;
+  availableBefore?: string[];
+  weights?: number[];
+  selectionInventory?: string;
+  seed?: string;
   id: string;
   pool: string;
   buyer: string;
@@ -51,7 +59,7 @@ export type Draw = {
   oddsVersion?: string;
   deadlineSlot?: string;
   buybackAmount?: string;
-  claim?: { recipient: string; payment: Payment; refunded: boolean };
+  claim?: { recipient: string; payment: Payment; refunded: boolean; signature?: string; slot?: number };
   payment: Payment;
   requestSlot: number;
   updatedSlot: number;
@@ -106,7 +114,7 @@ export type Entities = {
   tier: Tier;
   prize: Prize;
   draw: Draw;
-  buyback: Redemption;
+  buyback: Redemption & { signature?: string };
   refund: Redemption;
   user: User;
 };

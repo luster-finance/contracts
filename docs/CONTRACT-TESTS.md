@@ -3,13 +3,15 @@
 | Run from the repository root | What the command proves |
 | --- | --- |
 | `just test-unit` | Host Rust tests exercise fee rounding, weighted selection, tier exhaustion and quote-version transitions. Offline Bun tests in `tests/unit/` check the public SDK's signed quote bytes and replay boundaries. |
-| `just test-integration` | Builds the SBF programs and runs [three Rust integration cases](../tests/integration/contracts.rs) in LiteSVM 0.18.4 with signature verification enabled. Actual signed instructions create config, fund and refund a SOL offer, and mint a Core asset into pool custody. |
+| `just test-integration` | Builds the SBF programs and runs [four Rust integration cases](../tests/integration/contracts.rs) in LiteSVM 0.18.4 with signature verification enabled. Actual signed instructions create config, fund and refund a SOL offer, and mint a Core asset into pool custody. |
 | `just test-e2e` | Builds the programs and submits signed SDK transactions to an ephemeral Agave validator with the Core and ORAO fixtures. Starts the real SQLite-backed HTTP/SSE indexer. The runner must observe each [required outcome](../tests/e2e/outcomes.ts). |
 | `just verify` | CI entry point. Runs naming, formatting, lint, types, generated client checks, host tests, Anchor builds, LiteSVM and the full validator suite. |
 
-The integration crate has its own lockfile and Rust 1.98.0 toolchain. Its native VM dependencies stay outside the SBF dependency graph. Each case loads the built programs by ID, seeds the loader's genesis upgrade authority and funds ephemeral signers. Application accounts are created by invoking the deployed instructions. Core creates the collection and asset used in custody checks. Only the test validator has an ORAO network and local oracle fulfiller.
+The integration crate has its own lockfile and Rust 1.98.0 toolchain. Its native VM dependencies stay outside the SBF dependency graph. Each case loads the built programs by ID, seeds the loader's genesis upgrade authority and funds ephemeral signers. The callback signer test initializes an unanswered result fixture to isolate signer validation. Validator tests create all tickets and fulfillments through the actual programs. Core creates the collection and asset used in custody checks. Only the test validator has an ORAO network and local oracle fulfiller.
 
 The validator harness verifies fixture hashes and provides ephemeral wallets, RPC and indexer ports. Set `DEMO_NFT_LOCAL_PORT` for concurrent runs. `anchor run test` invokes `just test-e2e`, which builds and provisions its own local validator, authorities, and HTTP service. No pre-existing RPC, indexer, or signing wallet is required.
+
+The [MagicBlock suite](../tests/e2e/magic.ts) runs on its own validator with a registered upstream oracle. It checks finalized purchases, output, prize delivery, proceeds, refunds in SOL and Token-2022, actual late callbacks and FIFO capacity after refund. The [authority matrix](MAGICBLOCK.md#purchase-and-authority) covers its five added instructions and shared claim.
 
 ## Public user flows
 

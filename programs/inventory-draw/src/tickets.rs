@@ -149,12 +149,34 @@ pub fn fulfill(ctx: Context<FulfillTicket>) -> Result<()> {
     check_pending(p, t, &a.randomness)?;
     let proof = a.randomness.fulfilled().ok_or(MachineError::InvalidState)?;
     let (tier, position) = p.select(&proof.randomness)?;
-    let prize = &a.prize;
+    deliver(
+        p,
+        t,
+        &a.prize,
+        &a.core,
+        &a.payer,
+        &a.buyer,
+        &a.system_program,
+        (tier, position),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn deliver<'info>(
+    p: &mut Account<'info, Machine>,
+    t: &mut Account<'info, Ticket>,
+    prize: &Account<'info, Prize>,
+    core: &CoreAsset<'info>,
+    payer: &Signer<'info>,
+    buyer: &UncheckedAccount<'info>,
+    system: &Program<'info, System>,
+    (tier, position): (u8, u8),
+) -> Result<()> {
     require!(
-        prize.tier == tier && prize.position == position && prize.asset == a.core.asset.key(),
+        prize.tier == tier && prize.position == position && prize.asset == core.asset.key(),
         MachineError::InvalidPrize
     );
-    a.core.release(&a.payer, p, &a.buyer, &a.system_program)?;
+    core.release(payer, p, buyer, system)?;
     p.record_win(t, prize, Clock::get()?.slot)?;
     emit!(DrawFulfilled {
         pool: p.key(),

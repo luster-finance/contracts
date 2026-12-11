@@ -296,3 +296,42 @@ fn market_collection_offer_locks_principal_and_only_the_bidder_can_cancel_before
         balance - deposit.fee - refund.fee
     );
 }
+
+#[test]
+fn signed_wallet_cannot_record_a_magicblock_result() {
+    use anchor_lang::{AccountSerialize, Space};
+    use inventory_draw::magic::MagicResult;
+    let (mut svm, authority, buyer) = fixture();
+    let receipt = Pubkey::new_unique();
+    let result = pda(inventory_draw::ID, &[b"magic-result", receipt.as_ref()]);
+    let mut pending = svm.get_account(&authority.pubkey()).unwrap();
+    pending.owner = inventory_draw::ID;
+    pending.lamports = 10_000_000;
+    pending.data = vec![0; 8 + MagicResult::INIT_SPACE];
+    MagicResult {
+        receipt,
+        queue: Pubkey::new_unique(),
+        seed: [3; 32],
+        root: [0; 32],
+        deadline_slot: 1000,
+        accepted_slot: None,
+        selection_inventory: None,
+        output: [0; 32],
+    }
+    .try_serialize(&mut pending.data.as_mut_slice())
+    .unwrap();
+    svm.set_account(result, pending.clone()).unwrap();
+    let callback = ix(
+        inventory_draw::ID,
+        inventory_draw::accounts::RecordMagic {
+            vrf_program_identity: buyer.pubkey(),
+            randomness: result,
+        },
+        inventory_draw::instruction::RecordMagic {
+            output: [1; 32],
+            seed: [3; 32],
+        },
+    );
+    rejected(submit(&mut svm, &buyer, callback), 2012);
+    assert_eq!(svm.get_account(&result).unwrap(), pending);
+}

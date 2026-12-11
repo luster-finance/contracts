@@ -55,7 +55,7 @@ function fixture(n: number) {
     },
   };
 }
-test('all weighted IDL events update odds, inventory, claims, refunds and buybacks', async () => {
+test.each(['orao', 'magicblock'])('%s draw, claim and buyback history', async (provider) => {
   const db = new Store(':memory:', 'unit', 1);
   const read = api(db, () => true);
   let pool = '';
@@ -64,7 +64,22 @@ test('all weighted IDL events update odds, inventory, claims, refunds and buybac
     const f = facts[0];
     if (f.kind !== 'machine') throw Error('Expected machine event');
     expect(fixtures[i].name).toBe(f.event.kind);
+    if (f.event.kind === 'MagicDelivery') throw Error('Unexpected provider');
     pool = f.event.pool;
+    if (f.event.kind === 'DrawRequested' && provider === 'magicblock') {
+      facts.push({
+        kind: 'machine',
+        event: {
+          kind: 'MagicBound',
+          pool,
+          receipt: f.event.receipt,
+          queue: 'queue',
+          root: 'root',
+          available: [],
+          weights: [],
+        },
+      });
+    }
     if (f.event.kind === 'DrawFulfilled') {
       const receipt = f.event.receipt;
       const oracleFact: Fact = { kind: 'fulfill', randomness: f.event.randomness, output: '01'.repeat(64) };
@@ -116,9 +131,15 @@ test('all weighted IDL events update odds, inventory, claims, refunds and buybac
     ticket: { amount: '200' },
   });
   const bought = db.page('buyback', 1, '').items[0];
+  expect(bought).toMatchObject(provider === 'magicblock' ? { signature: '8', slot: 9 } : { slot: 9 });
   expect(db.require('draw', bought.draw)).toMatchObject({
+    ...(provider === 'magicblock' ? { signature: '6', updatedSlot: 7 } : { signature: '8', updatedSlot: 9 }),
     status: 'boughtBack',
-    claim: { refunded: false, payment: { amount: '500' } },
+    claim: {
+      ...(provider === 'magicblock' ? { signature: '7', slot: 8 } : {}),
+      refunded: false,
+      payment: { amount: '500' },
+    },
   });
   expect(db.require('draw', db.page('refund', 1, '').items[0].draw).status).toBe('refunded');
   db.db.close();
@@ -193,4 +214,84 @@ test('restart, atomic block failure, fork replacement and finality floor', () =>
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a fixed draw keeps the refund transaction after payment is claimed', () => {
+  const db = new Store(':memory:', 'unit', 1);
+  const pool = 'pool',
+    receipt = 'draw',
+    buyer = 'buyer';
+  const payment = { mint: 'currency', amount: '100' };
+  const events: Fact[][] = [
+    [{ kind: 'initialize', id: pool }],
+    [
+      {
+        kind: 'request',
+        pool,
+        id: receipt,
+        buyer,
+        requestId: 'id',
+        randomness: 'result',
+        asset: null,
+        payment,
+      },
+      {
+        kind: 'machine',
+        event: {
+          kind: 'MagicBound',
+          pool,
+          receipt,
+          queue: 'queue',
+          root: 'root',
+          available: ['1'],
+          weights: [],
+        },
+      },
+    ],
+    [
+      {
+        kind: 'machine',
+        event: {
+          kind: 'DrawRefunded',
+          pool,
+          receipt,
+          buyer,
+          seed: 'seed',
+          randomness: 'result',
+          payment_mint: payment.mint,
+          amount: payment.amount,
+          deadline_slot: '3',
+        },
+      },
+    ],
+    [
+      {
+        kind: 'machine',
+        event: {
+          kind: 'PaymentClaimed',
+          pool,
+          receipt,
+          buyer,
+          recipient: buyer,
+          payment_mint: payment.mint,
+          amount: payment.amount,
+          refunded: true,
+        },
+      },
+    ],
+  ];
+  for (const [i, facts] of events.entries()) {
+    db.apply({
+      slot: i + 1,
+      hash: String(i + 1),
+      parent: { slot: i, hash: String(i) },
+      transactions: [{ signature: 'tx' + (i + 1), facts }],
+    });
+  }
+  expect(db.require('draw', receipt)).toMatchObject({
+    signature: 'tx3',
+    updatedSlot: 3,
+    claim: { signature: 'tx4', slot: 4 },
+  });
+  db.db.close();
 });

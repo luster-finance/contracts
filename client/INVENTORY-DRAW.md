@@ -10,6 +10,8 @@ The inventory program holds 100 distinct fictional coins in one Metaplex Core co
 
 The addresses above belong to the recorded demo. Its sealed root and metadata differ from a freshly initialized pool. [Cluster cutover](../docs/TECHNOLOGY.md#cluster-cutover)
 
+The [MagicBlock paid route](../docs/MAGICBLOCK.md) escrows the principal and can release a timed-out reservation. The following instructions describe ORAO purchases.
+
 ## Integration
 
 Use [the browser client](inventory-draw.mjs) with [the Anchor IDL](idl/inventory_draw.json). Persist a random 16-byte request ID before asking the buyer to sign. The receipt PDA is derived from `["request", buyer, requestId]`. Read it before retrying. An absent receipt means the reservation has not been observed. A receipt with serial 0 is pending. A positive serial identifies the coin awarded at settlement, whose present owner may change later.

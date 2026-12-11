@@ -1102,6 +1102,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 
 [[package]]
+name = "ephemeral-vrf-sdk"
+version = "0.20.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f84358aaf2347ebaea1fc5090f5d5d284d8c296279b32d2d7cfc876b1af3fa2"
+dependencies = [
+ "anchor-lang",
+ "borsh 1.9.0",
+ "const-crypto",
+ "ephemeral-vrf-sdk-vrf-macro",
+ "solana-program",
+ "solana-system-interface 2.0.0",
+]
+
+[[package]]
+name = "ephemeral-vrf-sdk-vrf-macro"
+version = "0.20.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3262f76468e21a7d04c27f2fda65730df8eac039286148d6385f2950f283436d"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1686,6 +1711,7 @@ dependencies = [
  "anchor-lang",
  "anchor-spl",
  "borsh 1.9.0",
+ "ephemeral-vrf-sdk",
  "mpl-core",
  "orao-solana-vrf",
  "payments",

@@ -41,6 +41,8 @@ export class Store {
         PRIMARY KEY(kind,id));
       CREATE INDEX IF NOT EXISTS by_pool ON entities(kind,pool,id);
       CREATE INDEX IF NOT EXISTS by_sequence ON entities(kind,pool,sequence);
+      CREATE INDEX IF NOT EXISTS pending_fifo ON entities(pool,sequence)
+        WHERE kind='draw' AND json_extract(body,'$.status') IN ('pending','fulfilled');
       CREATE INDEX IF NOT EXISTS by_buyer ON entities(kind,buyer,id);
       CREATE INDEX IF NOT EXISTS by_owner ON entities(kind,owner,id);
       CREATE INDEX IF NOT EXISTS by_oracle ON entities(kind,randomness);
@@ -112,6 +114,14 @@ export class Store {
       .all(kind, after, ...(filter ? [filter.value] : []), limit + 1);
     const items = rows.slice(0, limit).map((r) => JSON.parse(r.body));
     return { items, next: rows.length > limit ? rows[limit - 1].id : null };
+  }
+  pendingDraws(pool: string) {
+    return this.db
+      .query<Row, [string]>(
+        "SELECT id,body FROM entities INDEXED BY pending_fifo WHERE kind='draw' AND json_extract(body,'$.status') IN ('pending','fulfilled') AND pool=? ORDER BY sequence",
+      )
+      .all(pool)
+      .map((row) => JSON.parse(row.body) as Entities['draw']);
   }
   available(tier: string) {
     return this.db

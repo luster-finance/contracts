@@ -6,17 +6,14 @@ import payments from '../../client/idl/payments.json';
 import assert from 'node:assert/strict';
 import * as views from './draw-views';
 import { readFileSync } from 'node:fs';
-import { createPrivateKey, sign } from 'node:crypto';
+import { signBytes, startOrao } from './orao';
 import {
   Connection,
   Keypair,
   ComputeBudgetProgram,
-  PublicKey,
   Transaction,
   TransactionInstruction,
   SystemProgram,
-  SYSVAR_INSTRUCTIONS_PUBKEY,
-  Ed25519Program,
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
 import {
@@ -27,8 +24,6 @@ import {
 } from '../../client/payments.mjs';
 import {
   inventorySize,
-  oracleNetwork,
-  oraoProgram,
   initializeInventory,
   seedInstruction,
   requestInstructions,
@@ -67,75 +62,13 @@ const send = (payer: Keypair, ...ix: TransactionInstruction[]) =>
     confirmation = { signature, at: performance.now() };
     return signature;
   });
-const signBytes = (key: Keypair, data: Uint8Array) =>
-  sign(
-    null,
-    data,
-    createPrivateKey({
-      format: 'der',
-      type: 'pkcs8',
-      key: Buffer.concat([
-        Buffer.from('302e020100300506032b657004220420', 'hex'),
-        key.secretKey.subarray(0, 32),
-      ]),
-    }),
-  );
-const meta = (pubkey: PublicKey, isWritable = false, isSigner = false) => ({
-  pubkey,
-  isWritable,
-  isSigner,
-});
-const oracleIx = (name: string, keys: ReturnType<typeof meta>[], args = Buffer.alloc(0)) =>
-  new TransactionInstruction({
-    programId: oraoProgram,
-    keys,
-    data: Buffer.concat([digest('global:' + name).subarray(0, 8), args]),
-  });
 await send(
   admin,
   ...[buyer, treasury].map((k) =>
     SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: k.publicKey, lamports: 1e9 }),
   ),
 );
-const args = Buffer.alloc(77);
-args.writeBigUInt64LE(300000n);
-admin.publicKey.toBuffer().copy(args, 8);
-args.writeUInt32LE(1, 40);
-oracle.publicKey.toBuffer().copy(args, 44);
-await send(
-  admin,
-  oracleIx(
-    'init_network',
-    [
-      meta(admin.publicKey, true, true),
-      meta(oracleNetwork, true),
-      meta(treasury.publicKey),
-      meta(SystemProgram.programId),
-    ],
-    args,
-  ),
-);
-async function fulfillOracle(seed: Uint8Array, randomness: PublicKey) {
-  const sig = signBytes(oracle, Buffer.from(seed));
-  await send(
-    admin,
-    Ed25519Program.createInstructionWithPublicKey({
-      publicKey: oracle.publicKey.toBytes(),
-      message: Uint8Array.from(seed),
-      signature: sig,
-    }),
-    oracleIx('fulfill_v2', [
-      meta(admin.publicKey, true, true),
-      meta(SYSVAR_INSTRUCTIONS_PUBKEY),
-      meta(oracleNetwork, true),
-      meta(randomness, true),
-      meta(buyer.publicKey, true),
-      meta(SystemProgram.programId),
-    ]),
-  );
-  return sig;
-}
-await testMachines(c, admin, buyer, treasury.publicKey, fulfillOracle);
+const fulfillOracle = await startOrao(admin, oracle, buyer.publicKey, treasury.publicKey, send);
 // A regular wallet cannot initialize either singleton or fund its accounts.
 await assert.rejects(send(buyer, await initializeInventory(c, buyer.publicKey)), /ConstraintRaw/);
 assert.equal(await readPool(c), null);
@@ -241,6 +174,7 @@ assert.ok(pool);
 assert.equal(pool.queue.length, 2);
 assert.equal(await c.getBalance(treasury.publicKey), baseline + 615000);
 assert.equal(await nextSettlement(c, admin.publicKey), null);
+await testMachines(c, admin, buyer, treasury.publicKey, fulfillOracle);
 for (const address of pool.queue.toReversed()) {
   const observe = await views.observeFulfillment(address.toBase58());
   const receipt = await readReceipt(c, address);

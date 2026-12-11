@@ -138,7 +138,9 @@ pub struct RefundTicket<'info> {
 
 #[derive(Accounts)]
 pub struct ClaimPayment<'info> {
-    pub pool: Box<Account<'info, Machine>>,
+    /// CHECK: The ticket binds the pool address. Both inventory types are owned by Inventory.
+    #[account(owner=crate::ID)]
+    pub pool: UncheckedAccount<'info>,
     #[account(mut,has_one=pool,has_one=buyer)]
     pub receipt: Box<Account<'info, Ticket>>,
     /// CHECK: Buyer receives escrow ATA rent.

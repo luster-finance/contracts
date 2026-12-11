@@ -10,9 +10,8 @@ function preview(db: Store, slot: number, pool: Pool) {
   for (const prize of db.page('prize', pool.capacity, '', { field: 'pool', value: pool.id }).items) {
     if (prize.available) mask |= 1n << BigInt(prize.serial - 1);
   }
-  for (let seq = pool.settled; seq < pool.requested; seq++) {
-    const draw = db.lookup('draw', 'sequence', seq, pool.id);
-    if (!draw?.output) break;
+  for (const draw of db.pendingDraws(pool.id)) {
+    if (!draw.output) break;
     const serial = selectSerial(Buffer.from(draw.output, 'hex'), mask);
     mask &= ~(1n << BigInt(serial - 1));
     if (!draw.asset)
@@ -23,8 +22,97 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
   switch (f.kind) {
     case 'market':
       return projectMarket(db, slot, signature, position, f.event);
-    case 'machine':
-      return projectMachine(db, slot, signature, f.event);
+    case 'machine': {
+      const e = f.event;
+      if (e.kind === 'MagicDelivery') {
+        if (e.accepted)
+          project(
+            db,
+            slot,
+            signature,
+            { kind: 'fulfill', randomness: e.randomness, output: e.output },
+            position,
+          );
+        return;
+      }
+      if (e.kind === 'MagicBound') {
+        const draw = db.require('draw', e.receipt);
+        db.put(slot, 'draw', {
+          ...draw,
+          provider: 'magicblock',
+          replayRule: 'magicblock-1',
+          queue: e.queue,
+          root: e.root,
+          availableBefore: e.available,
+          weights: e.weights,
+        });
+        return;
+      }
+      if (e.kind === 'MagicFixedSettled') {
+        project(db, slot, signature, { kind: 'settle', id: e.receipt, asset: e.asset }, position);
+        db.put(slot, 'draw', { ...db.require('draw', e.receipt), selectionInventory: e.before });
+        return;
+      }
+      if (e.kind === 'PaymentClaimed') {
+        const draw = db.require('draw', e.receipt);
+        const claim = {
+          recipient: e.recipient,
+          refunded: e.refunded,
+          payment: { mint: e.payment_mint, amount: e.amount },
+        };
+        db.put(
+          slot,
+          'draw',
+          draw.provider === 'magicblock'
+            ? { ...draw, claim: { ...claim, signature, slot } }
+            : { ...draw, signature, updatedSlot: slot, claim },
+        );
+        return;
+      }
+      if (e.kind !== 'PoolCreated' && db.get('pool', e.pool)?.kind === 'inventory') {
+        const pool = db.require('pool', e.pool);
+        if (e.kind === 'DrawRequested') {
+          project(
+            db,
+            slot,
+            signature,
+            {
+              kind: 'request',
+              pool: e.pool,
+              id: e.receipt,
+              buyer: e.buyer,
+              requestId: e.request_id,
+              randomness: e.randomness,
+              asset: null,
+              payment: { mint: e.payment_mint, amount: e.amount },
+            },
+            position,
+          );
+          db.put(slot, 'draw', {
+            ...db.require('draw', e.receipt),
+            deadlineSlot: e.deadline_slot,
+            seed: e.seed,
+          });
+        } else if (e.kind === 'DrawRefunded') {
+          const draw = db.require('draw', e.receipt),
+            refunded = (pool.refunded ?? 0) + 1;
+          db.put(slot, 'draw', { ...draw, status: 'refunded', signature, updatedSlot: slot });
+          db.put(slot, 'refund', {
+            id: e.receipt,
+            pool: e.pool,
+            buyer: e.buyer,
+            draw: e.receipt,
+            slot,
+            payment: draw.payment,
+          });
+          const updated = { ...pool, refunded, open: pool.requested - refunded < pool.capacity };
+          db.put(slot, 'pool', updated);
+          preview(db, slot, updated);
+        }
+        return;
+      }
+      return projectMachine(db, slot, signature, e);
+    }
     case 'initialize': {
       db.put(slot, 'pool', {
         id: f.id,
@@ -69,6 +157,8 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
         pool: f.pool,
         sequence: pool.requested,
         requestId: f.requestId,
+        provider: 'orao',
+        replayRule: 'orao-1',
         randomness: f.randomness,
         output: null,
         payment: f.payment,
@@ -83,7 +173,7 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
       db.put(slot, 'pool', {
         ...pool,
         requested: pool.requested + 1,
-        open: pool.requested + 1 < pool.capacity,
+        open: pool.requested + 1 - (pool.refunded ?? 0) < pool.capacity,
       });
       break;
     }
