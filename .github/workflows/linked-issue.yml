@@ -25,6 +25,7 @@ jobs:
           linked_issue = False
           closing_fence = None
           for line in body.splitlines():
+              line = line.expandtabs(4)
               if closing_fence:
                   if closing_fence.fullmatch(line):
                       closing_fence = None
@@ -32,9 +33,9 @@ jobs:
               marker = re.match(r" {0,3}(`{3,}|~{3,})", line)
               if marker:
                   closing_fence = re.compile(r" {0,3}" + marker[1] + marker[1][0] + r"*\s*")
-              elif re.match(r" {0,3}#{1,6}(?:\s|$)", line):
-                  linked_issue = line.strip() == "## Linked Issue"
-              elif linked_issue and issue_url.search(line):
+              elif re.match(r" {0,3}#{1,2}(?: |$)", line):
+                  linked_issue = re.fullmatch(r" {0,3}## +Linked Issue(?: +#+)? *", line) is not None
+              elif linked_issue and not line.startswith("    ") and issue_url.search(line):
                   print("Linked Issue URL found.")
                   break
           else:
