@@ -1,4 +1,4 @@
-import { assetAddress, selectSerial } from '../client/inventory-draw.mjs';
+import { assetAddress, selectSerial } from '../client/gacha.mjs';
 import { projectMarket } from './market';
 import { projectMachine, weightedWinner } from './machine';
 import type { Store } from './store';

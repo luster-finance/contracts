@@ -7,7 +7,7 @@ import {
   SystemProgram,
   SYSVAR_INSTRUCTIONS_PUBKEY,
 } from '@solana/web3.js';
-import { digest, oracleNetwork, oraoProgram } from '../../client/inventory-draw.mjs';
+import { digest, oracleNetwork, oraoProgram } from '../../client/gacha.mjs';
 export const signBytes = (key: Keypair, data: Uint8Array) =>
   sign(
     null,

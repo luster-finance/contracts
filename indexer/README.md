@@ -89,7 +89,7 @@ A `rollback` invalidates all cached state above its slot. Refetch active snapsho
 ### Result lifecycle
 
 - An inventory reservation starts at `pending`. The ORAO quorum's `Fulfill` event sets `fulfilled` and exposes the 64-byte output as hex. FIFO determines which coins are still available. The indexer predicts the asset once all preceding outputs are known. `settled` records the escrow transfer. Individual oracle responses never reveal a winner.
-- A LUS-42 machine accepts one pending ticket. The locked registry and weights determine the tier and position as soon as ORAO fulfills. The buyback offer follows the on-chain award. Ticket states include `refunded` and `boughtBack`. A timeout refund and the buyer claiming escrow are separate transactions. The indexed event layouts are pinned to the [producer IDL](../client/idl/inventory_draw.json).
+- A LUS-42 machine accepts one pending ticket. The locked registry and weights determine the tier and position as soon as ORAO fulfills. The buyback offer follows the on-chain award. Ticket states include `refunded` and `boughtBack`. A timeout refund and the buyer claiming escrow are separate transactions. The indexed event layouts are pinned to the [producer IDL](../client/idl/gacha.json).
 
 ## Verification
 

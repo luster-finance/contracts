@@ -1,5 +1,5 @@
 {
-  "name": "@luster-finance/demo-coin-gacha",
+  "name": "@luster-finance/gacha",
   "private": true,
   "type": "module",
   "dependencies": {

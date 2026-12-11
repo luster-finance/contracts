@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@luster-finance/demo-vault",
+      "name": "@luster-finance/gacha",
       "dependencies": {
         "@anchor-lang/core": "1.2.2",
         "@metaplex-foundation/mpl-core": "1.10.0",

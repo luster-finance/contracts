@@ -1,4 +1,4 @@
-import { upgradeInventory } from './upgrade';
+import { upgradeGacha } from './upgrade';
 import { passed } from './outcomes';
 import { waitForSnapshot } from './indexer';
 import type { Draw, Redemption } from '../../indexer/model';
@@ -34,7 +34,7 @@ import { coreProgram, nativeMint } from '../../client/payments.mjs';
 import {
   encodeBuybackOffer,
   encodeMachineQuote,
-  inventoryProgram,
+  gachaProgram,
   machineAddress,
   machineOracle,
   machinePrize,
@@ -43,11 +43,11 @@ import {
   oraoProgram,
   readOracleOutput,
   replayMachineDraw,
-} from '../../client/inventory-draw.mjs';
+} from '../../client/gacha.mjs';
 import marketIdl from '../../client/idl/marketplace.json' with { type: 'json' };
 import type { Marketplace } from '../../client/types/marketplace';
-import type { InventoryDraw } from '../../client/types/inventory_draw';
-import idl from '../../client/idl/inventory_draw.json' with { type: 'json' };
+import type { Gacha } from '../../client/types/gacha';
+import idl from '../../client/idl/gacha.json' with { type: 'json' };
 
 export async function testMachines(
   c: Connection,
@@ -57,8 +57,8 @@ export async function testMachines(
   fulfillOracle: (seed: Uint8Array, randomness: PublicKey) => Promise<unknown>,
 ) {
   assert.equal(new URL(c.rpcEndpoint).hostname, '127.0.0.1');
-  const program = new Program<InventoryDraw>(idl, { connection: c });
-  const parser = new EventParser(inventoryProgram, program.coder);
+  const program = new Program<Gacha>(idl, { connection: c });
+  const parser = new EventParser(gachaProgram, program.coder);
   const cu = new Map<string, number[]>();
   const owner = admin.publicKey,
     wallet = buyer.publicKey,
@@ -110,7 +110,7 @@ export async function testMachines(
   const pool = machineAddress(42n);
   const policy = { weights: [80, 15, 4, 1], buybackBps: 8500, timeoutSlots: new BN(35) };
   const programData = PublicKey.findProgramAddressSync(
-    [inventoryProgram.toBuffer()],
+    [gachaProgram.toBuffer()],
     new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'),
   )[0];
   const create = (id: bigint, authority: PublicKey) =>
@@ -120,7 +120,7 @@ export async function testMachines(
         payer: authority,
         authority,
         pool: machineAddress(id),
-        program: inventoryProgram,
+        program: gachaProgram,
         programData,
         currencyMint,
         systemProgram,
@@ -306,7 +306,7 @@ export async function testMachines(
   await reject(/MissingQuoteSignature/, [buyer], paid.ix);
   await reject(/InvalidState/, [buyer], paid.signed, paid.ix, await paid.refund());
   await recorded('drawRequested', [buyer], paid.signed, paid.ix);
-  await upgradeInventory(c, [pool, paid.receipt, prize]);
+  await upgradeGacha(c, [pool, paid.receipt, prize]);
   await reject(/DrawInProgress/, [buyer], concurrent.signed, concurrent.ix);
   assert.equal(await amount(paid.escrowToken!), 4_000_000n);
   await reject(/DrawInProgress/, [admin], await setPrice(1));

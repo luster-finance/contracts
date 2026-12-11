@@ -1,6 +1,6 @@
 # Paid prize pools
 
-The existing inventory program also serves weighted machines. Use the inventory IDL for instructions and events and the TypeScript helpers in `inventory-draw.mts` for addresses, signed quotes and selection replay. Pool creation starts paused. The upgrade authority creates a pool with an explicit admin, proceeds wallet, quote signer and six-decimal settlement mint. Its admin can rotate these keys, publish prices and weights, pause sales and register or remove prizes. A multisig vault may sign through CPI. Provision the stablecoin, program, oracle, Core and signing identities for the chosen cluster before opening sales.
+Gacha serves fixed inventory pools and weighted machines. Use the Gacha IDL for instructions and events and the TypeScript helpers in `gacha.mts` for addresses, signed quotes and selection replay. Pool creation starts paused. The upgrade authority creates a pool with an explicit admin, proceeds wallet, quote signer and six-decimal settlement mint. Its admin can rotate these keys, publish prices and weights, pause sales and register or remove prizes. A multisig vault may sign through CPI. Provision the stablecoin, program, oracle, Core and signing identities for the chosen cluster before opening sales.
 
 See the [MagicBlock instructions, replay and timeout rules](../docs/MAGICBLOCK.md) for the opt-in paid route.
 
@@ -20,7 +20,7 @@ The pool publishes its settlement mint, decimals, ticket price, buyback basis po
 
 ## Events and indexing
 
-Decode successful confirmed or finalized transactions with the Anchor `inventory_draw` event IDL. Use the transaction signature and log position for identity, the program invocation stack for provenance, and the slot and commitment for ordering. Reconcile dropped or truncated logs with `Machine`, live `Prize` accounts and persistent `Ticket` receipts. A mapping of previously assigned slots can be rebuilt from registration, removal, fulfillment and buyback events. Core transfer and SPL funding transactions can also happen outside this program.
+Decode successful confirmed or finalized transactions with the Anchor `gacha` event IDL. Use the transaction signature and log position for identity, the program invocation stack for provenance, and the slot and commitment for ordering. Reconcile dropped or truncated logs with `Machine`, live `Prize` accounts and persistent `Ticket` receipts. A mapping of previously assigned slots can be rebuilt from registration, removal, fulfillment and buyback events. Core transfer and SPL funding transactions can also happen outside this program.
 
 | Event | Effect |
 | --- | --- |

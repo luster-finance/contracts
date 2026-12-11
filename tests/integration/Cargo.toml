@@ -13,7 +13,7 @@ path = "contracts.rs"
 [dev-dependencies]
 anchor-lang = "=1.2.2"
 bincode = "1.3"
-inventory-draw = { path = "../../programs/inventory-draw", features = ["no-entrypoint"] }
+gacha = { path = "../../programs/gacha", features = ["no-entrypoint"] }
 litesvm = "=0.18.4"
 marketplace = { path = "../../programs/marketplace", features = ["no-entrypoint"] }
 mpl-core = "=0.12.1"

@@ -14,7 +14,7 @@ import {
   assetAddress,
   collectionAddress,
   digest,
-  inventoryProgram,
+  gachaProgram,
   inventorySize,
   oracleAddress,
   oraoProgram,
@@ -27,7 +27,7 @@ import {
   receiptAddress,
   selectSerial,
   appendInventoryHash,
-} from '../client/inventory-draw.mjs';
+} from '../client/gacha.mjs';
 import networks from '../client/clusters.json' with { type: 'json' };
 
 // A read-only replay of a finalized draw, including its provider's individual signatures.
@@ -48,7 +48,7 @@ if (!(await file.exists())) {
 const manifest = z
   .object({
     genesisHash: z.literal(networks.devnet.genesisHash),
-    program: z.literal(inventoryProgram.toBase58()),
+    program: z.literal(gachaProgram.toBase58()),
     pool: z.literal(poolAddress.toBase58()),
     collection: z.literal(collectionAddress.toBase58()),
     inventoryHash: z.string().regex(/^[a-f\d]{64}$/),
@@ -98,7 +98,7 @@ assert.ok(output);
 let mask = (1n << BigInt(manifest.assets.length)) - 1n;
 for (const previous of pool.queue.slice(0, receipt.sequence)) {
   const sidecar = await c.getAccountInfo(magicResultAddress(previous));
-  if (sidecar?.owner.equals(inventoryProgram)) {
+  if (sidecar?.owner.equals(gachaProgram)) {
     const result = await readMagicResult(c, previous);
     assert.ok(result.receipt.equals(previous) && result.acceptedSlot);
     assert.deepEqual(Buffer.from(result.root), root);
@@ -145,7 +145,7 @@ const coreCpis = (tx: Awaited<ReturnType<typeof parsed>>, outer: number, disc: n
 const creation = await parsed(item.mintSignature);
 const seedI = creation.transaction.message.instructions.findIndex(
   (ix) =>
-    tag(ix, inventoryProgram, discriminator('seed')) && ix.accounts.some((k) => k.toString() === item.asset),
+    tag(ix, gachaProgram, discriminator('seed')) && ix.accounts.some((k) => k.toString() === item.asset),
 );
 assert.ok(seedI >= 0);
 const minted = coreCpis(creation, seedI, 20);
@@ -162,7 +162,7 @@ for (const entry of history) {
   const instructions = tx.transaction.message.instructions;
   const matches = (name: string) =>
     instructions.findIndex(
-      (ix) => tag(ix, inventoryProgram, discriminator(name)) && ix.accounts.some((k) => k.equals(address)),
+      (ix) => tag(ix, gachaProgram, discriminator(name)) && ix.accounts.some((k) => k.equals(address)),
     );
   const req = matches('request'),
     settle = matches('settle');

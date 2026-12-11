@@ -1315,6 +1315,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "gacha"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "borsh 1.9.0",
+ "ephemeral-vrf-sdk",
+ "mpl-core",
+ "orao-solana-vrf",
+ "payments",
+ "solana-instructions-sysvar",
+ "solana-sdk-ids",
+ "solana-sha256-hasher",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1702,22 +1718,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "generic-array",
-]
-
-[[package]]
-name = "inventory-draw"
-version = "0.1.0"
-dependencies = [
- "anchor-lang",
- "anchor-spl",
- "borsh 1.9.0",
- "ephemeral-vrf-sdk",
- "mpl-core",
- "orao-solana-vrf",
- "payments",
- "solana-instructions-sysvar",
- "solana-sdk-ids",
- "solana-sha256-hasher",
 ]
 
 [[package]]

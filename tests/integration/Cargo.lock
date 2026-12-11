@@ -1134,7 +1134,7 @@ version = "0.1.0"
 dependencies = [
  "anchor-lang",
  "bincode",
- "inventory-draw",
+ "gacha",
  "litesvm",
  "marketplace",
  "mpl-core",
@@ -2228,7 +2228,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "inventory-draw"
+name = "gacha"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",

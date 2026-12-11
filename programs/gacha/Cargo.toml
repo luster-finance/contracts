@@ -1,12 +1,12 @@
 [package]
-name = "inventory-draw"
+name = "gacha"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [lib]
 crate-type = ["cdylib", "lib"]
-name = "inventory_draw"
+name = "gacha"
 
 [features]
 default = []

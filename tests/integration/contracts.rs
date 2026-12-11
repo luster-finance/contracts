@@ -26,7 +26,7 @@ fn fixture() -> (LiteSVM, Keypair, Keypair) {
         .unwrap();
     for (id, name) in [
         (payments::ID, "payments"),
-        (inventory_draw::ID, "inventory_draw"),
+        (gacha::ID, "gacha"),
         (marketplace::ID, "marketplace"),
     ] {
         svm.add_program_from_file(id, root.join(format!("target/deploy/{name}.so")))
@@ -138,20 +138,20 @@ fn payments_only_authority_initializes_and_admin_rotates_config() {
 }
 
 fn initialize_inventory(svm: &mut LiteSVM, authority: &Keypair) -> (Pubkey, Pubkey) {
-    let pool = pda(inventory_draw::ID, &[b"pool"]);
-    let collection = pda(inventory_draw::ID, &[b"collection"]);
+    let pool = pda(gacha::ID, &[b"pool"]);
+    let collection = pda(gacha::ID, &[b"collection"]);
     let initialize = ix(
-        inventory_draw::ID,
-        inventory_draw::accounts::Initialize {
+        gacha::ID,
+        gacha::accounts::Initialize {
             admin: authority.pubkey(),
             pool,
             collection,
-            program: inventory_draw::ID,
-            program_data: get_program_data_address(&inventory_draw::ID),
+            program: gacha::ID,
+            program_data: get_program_data_address(&gacha::ID),
             core_program: mpl_core::ID,
             system_program: system_program::ID,
         },
-        inventory_draw::instruction::Initialize {},
+        gacha::instruction::Initialize {},
     );
     submit(svm, authority, initialize).unwrap();
     (pool, collection)
@@ -161,11 +161,11 @@ fn initialize_inventory(svm: &mut LiteSVM, authority: &Keypair) -> (Pubkey, Pubk
 fn inventory_seed_requires_admin_and_places_the_core_asset_in_pool_custody() {
     let (mut svm, authority, buyer) = fixture();
     let (pool, collection) = initialize_inventory(&mut svm, &authority);
-    let asset = pda(inventory_draw::ID, &[b"coin", &[1]]);
+    let asset = pda(gacha::ID, &[b"coin", &[1]]);
     let seed = |admin| {
         ix(
-            inventory_draw::ID,
-            inventory_draw::accounts::Seed {
+            gacha::ID,
+            gacha::accounts::Seed {
                 admin,
                 pool,
                 asset,
@@ -173,7 +173,7 @@ fn inventory_seed_requires_admin_and_places_the_core_asset_in_pool_custody() {
                 core_program: mpl_core::ID,
                 system_program: system_program::ID,
             },
-            inventory_draw::instruction::Seed {
+            gacha::instruction::Seed {
                 serial: 1,
                 name: "Coin 1".into(),
                 metadata_hash: [1; 32],
@@ -197,7 +197,7 @@ fn inventory_seed_requires_admin_and_places_the_core_asset_in_pool_custody() {
         mpl_core::types::UpdateAuthority::Collection(collection)
     );
     let account = svm.get_account(&pool).unwrap();
-    let state = inventory_draw::Pool::try_deserialize(&mut account.data.as_slice()).unwrap();
+    let state = gacha::Pool::try_deserialize(&mut account.data.as_slice()).unwrap();
     assert_eq!(
         (state.seeded, state.admin, state.available),
         (1, authority.pubkey(), 0)
@@ -300,12 +300,12 @@ fn market_collection_offer_locks_principal_and_only_the_bidder_can_cancel_before
 #[test]
 fn signed_wallet_cannot_record_a_magicblock_result() {
     use anchor_lang::{AccountSerialize, Space};
-    use inventory_draw::magic::MagicResult;
+    use gacha::magic::MagicResult;
     let (mut svm, authority, buyer) = fixture();
     let receipt = Pubkey::new_unique();
-    let result = pda(inventory_draw::ID, &[b"magic-result", receipt.as_ref()]);
+    let result = pda(gacha::ID, &[b"magic-result", receipt.as_ref()]);
     let mut pending = svm.get_account(&authority.pubkey()).unwrap();
-    pending.owner = inventory_draw::ID;
+    pending.owner = gacha::ID;
     pending.lamports = 10_000_000;
     pending.data = vec![0; 8 + MagicResult::INIT_SPACE];
     MagicResult {
@@ -322,12 +322,12 @@ fn signed_wallet_cannot_record_a_magicblock_result() {
     .unwrap();
     svm.set_account(result, pending.clone()).unwrap();
     let callback = ix(
-        inventory_draw::ID,
-        inventory_draw::accounts::RecordMagic {
+        gacha::ID,
+        gacha::accounts::RecordMagic {
             vrf_program_identity: buyer.pubkey(),
             randomness: result,
         },
-        inventory_draw::instruction::RecordMagic {
+        gacha::instruction::RecordMagic {
             output: [1; 32],
             seed: [3; 32],
         },

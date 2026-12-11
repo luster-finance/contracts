@@ -13,7 +13,7 @@ pub struct CreateMachine<'info> {
     pub payer: Signer<'info>,
     pub authority: Signer<'info>,
     #[account(constraint = program.programdata_address()? == Some(program_data.key()))]
-    pub program: Program<'info, program::InventoryDraw>,
+    pub program: Program<'info, program::Gacha>,
     #[account(constraint = program_data.upgrade_authority_address == Some(authority.key()))]
     pub program_data: Account<'info, ProgramData>,
     #[account(init, payer=payer, space=8+Machine::INIT_SPACE, seeds=[b"machine", pool_id.to_le_bytes().as_ref()], bump)]
@@ -138,7 +138,7 @@ pub struct RefundTicket<'info> {
 
 #[derive(Accounts)]
 pub struct ClaimPayment<'info> {
-    /// CHECK: The ticket binds the pool address. Both inventory types are owned by Inventory.
+    /// CHECK: The ticket binds the pool address. Gacha owns both pool types.
     #[account(owner=crate::ID)]
     pub pool: UncheckedAccount<'info>,
     #[account(mut,has_one=pool,has_one=buyer)]

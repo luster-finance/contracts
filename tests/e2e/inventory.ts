@@ -37,7 +37,7 @@ import {
   poolAddress,
   assetAddress,
   collectionAddress,
-} from '../../client/inventory-draw.mjs';
+} from '../../client/gacha.mjs';
 import { deserializeAssetV1, MPL_CORE_PROGRAM_ID } from '@metaplex-foundation/mpl-core';
 import { publicKey, lamports } from '@metaplex-foundation/umi';
 

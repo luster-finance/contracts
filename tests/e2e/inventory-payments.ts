@@ -26,8 +26,8 @@ import {
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
 import payments from '../../client/idl/payments.json';
-import inventory from '../../client/idl/inventory_draw.json';
-import type { InventoryDraw } from '../../client/types/inventory_draw';
+import gacha from '../../client/idl/gacha.json';
+import type { Gacha } from '../../client/types/gacha';
 import { associatedTokenAddress, encodeQuote, programId as paymentsProgram } from '../../client/payments.mjs';
 import {
   encodeInventoryQuote,
@@ -36,7 +36,7 @@ import {
   readReceipt,
   receiptAddress,
   requestInstructions,
-} from '../../client/inventory-draw.mjs';
+} from '../../client/gacha.mjs';
 
 export async function testTokenReservations(
   c: Connection,
@@ -120,7 +120,7 @@ export async function testTokenReservations(
     if (tokenProgram.equals(TOKEN_PROGRAM_ID)) {
       // Keep the real SPL accounts and request ID fixed while checking each signed field on-chain.
       const request = instructions[1];
-      const coder = new Program<InventoryDraw>(inventory, { connection: c }).coder.instruction;
+      const coder = new Program<Gacha>(gacha, { connection: c }).coder.instruction;
       const cases = [
         [encodeQuote(paymentsProgram, fields), /WrongProgram/],
         [encodeInventoryQuote({ ...fields, buyer: admin.publicKey }), /WrongBuyer/],

@@ -30,8 +30,8 @@ import {
   MPL_CORE_PROGRAM_ID,
 } from '@metaplex-foundation/mpl-core';
 import { lamports, publicKey } from '@metaplex-foundation/umi';
-import type { InventoryDraw } from '../../client/types/inventory_draw';
-import idl from '../../client/idl/inventory_draw.json';
+import type { Gacha } from '../../client/types/gacha';
+import idl from '../../client/idl/gacha.json';
 import {
   associatedTokenAddress,
   coreProgram,
@@ -46,7 +46,7 @@ import {
   encodeBuybackOffer,
   fulfillMagicInstruction,
   initializeInventory,
-  inventoryProgram,
+  gachaProgram,
   machineAddress,
   machinePrize,
   machineTicket,
@@ -63,7 +63,7 @@ import {
   requestMagicInstructions,
   seedInstruction,
   selectSerial,
-} from '../../client/inventory-draw.mjs';
+} from '../../client/gacha.mjs';
 import type { Draw, Entities } from '../../indexer/model';
 import { waitForSnapshot } from './indexer';
 import { startOrao } from './orao';
@@ -79,7 +79,7 @@ const buyer = Keypair.generate(),
 const owner = admin.publicKey,
   wallet = buyer.publicKey,
   treasury = merchant.publicKey;
-const program = new Program<InventoryDraw>(idl, { connection: c });
+const program = new Program<Gacha>(idl, { connection: c });
 const systemProgram = SystemProgram.programId;
 const queue = PublicKey.findProgramAddressSync(
   [Buffer.from('queue'), owner.toBytes(), Buffer.of(0)],
@@ -192,9 +192,9 @@ await send(
       payer: owner,
       authority: owner,
       pool: machine,
-      program: inventoryProgram,
+      program: gachaProgram,
       programData: PublicKey.findProgramAddressSync(
-        [inventoryProgram.toBytes()],
+        [gachaProgram.toBytes()],
         new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'),
       )[0],
       currencyMint: mint,

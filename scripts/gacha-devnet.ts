@@ -17,7 +17,7 @@ import { publicKey, lamports } from '@metaplex-foundation/umi';
 import clusters from '../client/clusters.json' with { type: 'json' };
 import { devnetPayer } from './devnet-payer.ts';
 import {
-  inventoryProgram,
+  gachaProgram,
   oracleNetwork,
   oraoProgram,
   poolAddress,
@@ -29,7 +29,7 @@ import {
   initializeInventory,
   seedInstruction,
   readPool,
-} from '../client/inventory-draw.mjs';
+} from '../client/gacha.mjs';
 
 const base = 'https://testnet.luster.finance/inventory';
 const command = process.argv[2];
@@ -120,7 +120,7 @@ if (command === 'metadata') process.exit(0);
 
 const c = new Connection(clusters.devnet.rpc, 'confirmed');
 assert.equal(await c.getGenesisHash(), clusters.devnet.genesisHash);
-assert.ok((await c.getAccountInfo(inventoryProgram))?.executable);
+assert.ok((await c.getAccountInfo(gachaProgram))?.executable);
 const manifestPath = 'client/inventory-devnet.json';
 const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : null;
 if (manifest) {
@@ -262,7 +262,7 @@ if (command === 'seed' && !manifest) {
     },
     cluster: 'devnet',
     genesisHash: clusters.devnet.genesisHash,
-    program: inventoryProgram.toString(),
+    program: gachaProgram.toString(),
     pool: poolAddress.toString(),
     collection: collectionAddress.toString(),
     inventoryHash: root,

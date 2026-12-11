@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import bs58 from 'bs58';
 import { PublicKey } from '@solana/web3.js';
 import { z } from 'zod';
-import inventory from '../client/idl/inventory_draw.json';
+import gacha from '../client/idl/gacha.json';
 import { coreProgram } from '../client/payments.mjs';
-import { oraoProgram } from '../client/inventory-draw.mjs';
+import { oraoProgram } from '../client/gacha.mjs';
 import { decodeEvent, type MachineEvent } from './events';
 import type { Payment } from './model';
 
@@ -27,7 +27,7 @@ const txSchema = z.object({
 });
 export const oracle = oraoProgram.toBase58();
 const core = coreProgram.toBase58();
-const poolInstructions = inventory.instructions.filter((i) =>
+const poolInstructions = gacha.instructions.filter((i) =>
   ['initialize', 'seed', 'request', 'settle'].includes(i.name),
 );
 const machineInstructions = new Map(
@@ -56,7 +56,7 @@ const machineInstructions = new Map(
     event,
   ]),
 );
-const watched = new Set([marketProgram, inventory.address, oracle, core]);
+const watched = new Set([marketProgram, gacha.address, oracle, core]);
 const fulfillTag = createHash('sha256').update('event:Fulfill').digest().subarray(0, 8);
 const native: Payment = { mint: '11111111111111111111111111111111', amount: '0' };
 export type Fact =
@@ -84,7 +84,7 @@ function instruction(program: string, accounts: string[], bytes: Buffer): Fact[]
       return [{ kind: 'owner', asset: accounts[0], owner: bytes[0] === 12 ? null : accounts[4] }];
     return [];
   }
-  if (program !== inventory.address) return [];
+  if (program !== gacha.address) return [];
   const def = poolInstructions.find((i) => bytes.subarray(0, 8).equals(Buffer.from(i.discriminator)));
   if (!def && machineInstructions.has(bytes.subarray(0, 8).toString('hex'))) return [];
   if (!def) throw Error('Unknown instruction for ' + program + ' ' + bytes.subarray(0, 8).toString('hex'));
@@ -150,7 +150,7 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
       const program = addresses[i.programIdIndex];
       if (program === core) return known.prize(addresses[i.accounts[0]]);
       if (program === oracle) return i.accounts.length >= 4 && known.randomness(addresses[i.accounts[3]]);
-      return program === marketProgram || program === inventory.address;
+      return program === marketProgram || program === gacha.address;
     })
   )
     return [];
@@ -183,7 +183,7 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
       frames.push({
         program,
         expected:
-          program === inventory.address
+          program === gacha.address
             ? machineInstructions.get(bytes.subarray(0, 8).toString('hex'))
             : undefined,
         marketInstruction: program === marketProgram ? bytes : undefined,
@@ -223,7 +223,7 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
           });
         (frames.at(-1)?.actions ?? committed).push(...frame.actions);
       }
-    } else if (frame.program === inventory.address && line.startsWith('Program data: ')) {
+    } else if (frame.program === gacha.address && line.startsWith('Program data: ')) {
       frame.actions.push(() => {
         const event = decodeEvent(Buffer.from(line.slice(14), 'base64'));
         frame.emitted.push(event.kind);

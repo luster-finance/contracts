@@ -17,9 +17,9 @@ The [MagicBlock suite](../tests/e2e/magic.ts) runs on its own validator with a r
 
 | Client and flow | On-chain terminal state | Confirmed projection |
 | --- | --- | --- |
-| Inventory SDK: reserve free or pay in SOL, then resolve | Distinct FIFO receipts, oracle output, winner serial and Core ownership | ORAO SSE and draw GET, settlement signature, buyer inventory |
-| Inventory SDK: pay in SPL or extension-free Token-2022, then resolve | Exact treasury credit, settled paid receipt and buyer-owned asset | Pending payment amount and mint, settled draw by signature |
-| Inventory SDK: Token-2022 transfer-fee shortfall | Confirmed failed transaction; unchanged token balances and pool; receipt and randomness absent | A failed reservation creates no application event; the test reads the validator error and accounts |
+| Gacha SDK: reserve free or pay in SOL, then resolve | Distinct FIFO receipts, oracle output, winner serial and Core ownership | ORAO SSE and draw GET, settlement signature, buyer inventory |
+| Gacha SDK: pay in SPL or extension-free Token-2022, then resolve | Exact treasury credit, settled paid receipt and buyer-owned asset | Pending payment amount and mint, settled draw by signature |
+| Gacha SDK: Token-2022 transfer-fee shortfall | Confirmed failed transaction; unchanged token balances and pool; receipt and randomness absent | A failed reservation creates no application event; the test reads the validator error and accounts |
 | Machine quote and replay SDK plus Anchor IDL: redeem prize, pay treasury, sell qualifying prize back | Escrow closure, asset delivery, buyback transfer and payout | Draw claim, buyback receipt, buyer and currency amount |
 | Machine IDL: reclaim timed-out SOL or Token-2022 ticket | Terminal refund and restored buyer principal | Refund entity and claim on the matching draw |
 | Web SOL builder: list, reprice, delist and buy | Core asset moves through escrow, payout recipients receive the documented splits | Listing status and price, confirmed sale signature and buyer/seller history |
@@ -27,7 +27,7 @@ The [MagicBlock suite](../tests/e2e/magic.ts) runs on its own validator with a r
 | Web SOL builder: cancel live offer or return expired orders | Bidder regains escrow and rent; expired asset returns to seller | Cancelled or expired order, wallet activity by signature |
 | Marketplace IDL: SPL and Token-2022 purchases, collection bids and cancellations | Exact payouts, owner change, vault closure and refund | Sale history, offer status and buyer activity |
 
-Web's [SOL marketplace builder](https://github.com/luster-finance/web/blob/1a5ba5c1e972bcb2fe0da969c218e5c72ed7b089/src/contracts/marketplace.ts) and its fee types are byte-for-byte pinned in `tests/fixtures/web/`. Its IDL and type links resolve to the repository interfaces. The harness verifies the source hashes. SOL tests call its exported methods and read the chain before signing. Token marketplace trades and collection bids use the protocol IDL because this Web builder exposes SOL item trading. Inventory and payments use the checked-in distributed SDK. Weighted machines use its quote, address and replay functions and the Anchor IDL for instruction construction.
+Web's [SOL marketplace builder](https://github.com/luster-finance/web/blob/1a5ba5c1e972bcb2fe0da969c218e5c72ed7b089/src/contracts/marketplace.ts) and its fee types are byte-for-byte pinned in `tests/fixtures/web/`. Its IDL and type links resolve to the repository interfaces. The harness verifies the source hashes. SOL tests call its exported methods and read the chain before signing. Token marketplace trades and collection bids use the protocol IDL because this Web builder exposes SOL item trading. Gacha and payments use the checked-in distributed SDK. Weighted machines use its quote, address and replay functions and the Anchor IDL for instruction construction.
 
 The local oracle, ephemeral quote signer and real local transactions exercise settlement. Browser wallet interaction, a production quote service, independent oracle quorum, public-cluster deployments and reorg recovery are unverified here.
 
@@ -42,7 +42,7 @@ The E2E case labels below refer to the [Inventory](../tests/e2e/inventory.ts), [
 | `initialize_paid` | Upgrade authority | LiteSVM payments + Inventory: buyer rejected with no config PDA; authority creates initial config. | Authority transfer. |
 | `update_paid_config` | Config admin | LiteSVM payments + Inventory: buyer's confirmed rotation fails; original config persists. Admin rotates signer and treasury for subsequent payments. | Prior signer after rotation. |
 
-### Inventory draw
+### Gacha
 
 | IDL instruction | Role | Case and observable result | Remaining gap |
 | --- | --- | --- | --- |
