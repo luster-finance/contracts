@@ -215,6 +215,8 @@ await send(
     .accountsStrict({ pool: machine, admin: owner })
     .instruction(),
 );
+const vault = await ata(mint, machine);
+await mintTo(c, admin, mint, vault, admin, 50_000n, [], { commitment: 'confirmed' });
 const assets: PublicKey[] = [];
 for (let pos = 0; pos < 2; pos++) {
   const asset = Keypair.generate();
@@ -621,8 +623,7 @@ try {
   const ticket = await program.account.ticket.fetch(weighted.receipt, 'finalized');
   const amount = BigInt(ticket.buybackAmount.toString());
   assert.equal(amount, 50000n);
-  const vault = await ata(mint, machine);
-  await mintTo(c, admin, mint, vault, admin, amount, [], { commitment: 'finalized' });
+  assert.equal(await accountBalance(mint, machine), amount);
   const beforeBuyback = await accountBalance(mint, wallet);
   const signedOffer = Ed25519Program.createInstructionWithPrivateKey({
     privateKey: admin.secretKey,
