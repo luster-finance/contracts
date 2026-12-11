@@ -18,7 +18,7 @@ path = "localnet/main.rs"
 anchor-lang = "=1.2.2"
 base64 = "0.22"
 bincode = "1.3"
-inventory-draw = { path = "../../programs/inventory-draw", features = ["no-entrypoint"] }
+gacha = { path = "../../programs/gacha", features = ["no-entrypoint"] }
 litesvm = "=0.18.4"
 marketplace = { path = "../../programs/marketplace", features = ["no-entrypoint"] }
 mpl-core = "=0.12.1"

@@ -31,6 +31,8 @@ After `just build`, `bun install --frozen-lockfile --ignore-scripts`, and `bash 
 
 The [SDK contract check](../tests/e2e/draw-sdk.ts) reads the live accounts and returns the instructions produced by the public client. Rust checks the program IDs, account order, flags and instruction bytes against its own instructions. Rust then signs and submits the matching instructions and checks the on-chain and indexer outcomes above. The validator output includes an `SDK PASS` line for each check.
 
+The signed upgrade checks the program data address and authority before and after replacement. For ORAO settlement the SDK check also reads the live receipt with the previous IDL and compares the old SDK entry point's settlement instruction with Gacha's.
+
 | SDK path in the previous TypeScript tests | Live check |
 | --- | --- |
 | `encodeMagicQuote`, `requestMagicInstructions` | Fixed and weighted SOL, SPL and Token-2022 reservations. An ORAO head makes the SDK reject before submission. The validator separately rejects an instruction built before that head appeared. An SDK-built purchase succeeds after the head settles. |
@@ -66,17 +68,17 @@ The ORAO, MagicBlock, and marketplace cases are linked in the migration table. R
 
 | IDL instruction | Role | Case and observable result | Remaining gap |
 | --- | --- | --- | --- |
-| `initialize_paid` | Upgrade authority | LiteSVM payments + Inventory: buyer rejected with no config PDA; authority creates initial config. | Authority transfer. |
-| `update_paid_config` | Config admin | LiteSVM payments + Inventory: buyer's confirmed rotation fails; original config persists. Admin rotates signer and treasury for subsequent payments. | Prior signer after rotation. |
+| `initialize_paid` | Upgrade authority | LiteSVM payments + Gacha: buyer rejected with no config PDA; authority creates initial config. | Authority transfer. |
+| `update_paid_config` | Config admin | LiteSVM payments + Gacha: buyer's confirmed rotation fails; original config persists. Admin rotates signer and treasury for subsequent payments. | Prior signer after rotation. |
 
-### Inventory draw
+### Gacha
 
 | IDL instruction | Role | Case and observable result | Remaining gap |
 | --- | --- | --- | --- |
-| `initialize` | Upgrade authority | LiteSVM inventory initialization + Inventory: buyer rejected with no pool or Core collection; authority creates both. | Authority transfer. |
-| `seed` | Pool admin | LiteSVM inventory + Inventory: non-admin leaves first asset absent and pool unchanged; admin seeds serials 1–100 and unlocks the full mask. | Out-of-order serial. |
-| `request` | Buyer; quote signer for paid draws | Inventory and Token reservations: concurrent reservations, signed SOL, SPL and extension-free Token-2022, expiry, duplicate, exhausted inventory. Submitted Token-2022 fee shortfall preserves balances, receipt, oracle and pool. | Token mints with other extensions. |
-| `settle` | Any payer; recorded winner | Inventory: reverse oracle arrival, FIFO settlement, Core ownership, replay and retry. E2E checks the confirmed signature, asset and buyer. | Alternate settlement payer. |
+| `initialize` | Upgrade authority | LiteSVM inventory initialization + Gacha: buyer rejected with no pool or Core collection; authority creates both. | Authority transfer. |
+| `seed` | Pool admin | LiteSVM inventory + Gacha: non-admin leaves first asset absent and pool unchanged; admin seeds serials 1–100 and unlocks the full mask. | Out-of-order serial. |
+| `request` | Buyer; quote signer for paid draws | Fixed and token reservations: concurrent reservations, signed SOL, SPL and extension-free Token-2022, expiry, duplicate, exhausted inventory. Submitted Token-2022 fee shortfall preserves balances, receipt, oracle and pool. | Token mints with other extensions. |
+| `settle` | Any payer; recorded winner | Fixed inventory: reverse oracle arrival, FIFO settlement, Core ownership, replay and retry. E2E checks the confirmed signature, asset and buyer. | Alternate settlement payer. |
 | `create_machine` | Upgrade authority and payer | Machine / poolCreated: regular wallet rejected, two independent machines created paused. | Distinct funding payer. |
 | `update_machine` | Machine admin | Machine / poolUpdated: invalid weights rejected; pause does not prevent settlement. | Admin and quote-key rotation. |
 | `set_ticket_price` | Machine admin | Machine / priceChanged: rejects non-admin, zero price and pending draw; repricing invalidates an outstanding quote. | Maximum price. |

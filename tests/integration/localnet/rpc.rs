@@ -58,7 +58,7 @@ impl Tx {
     }
 
     pub fn draw_event<E: Event>(&self) -> E {
-        let draw = inventory_draw::ID.to_string();
+        let draw = gacha::ID.to_string();
         let mut programs = Vec::new();
         let mut events = Vec::new();
         for line in self.meta["logMessages"].as_array().unwrap() {
@@ -231,7 +231,7 @@ impl Localnet {
 
     pub fn read<T: AccountDeserialize>(&self, address: Pubkey, commitment: &str) -> T {
         let account = self.account(address, commitment);
-        assert_eq!(account.owner, inventory_draw::ID, "{address}");
+        assert_eq!(account.owner, gacha::ID, "{address}");
         T::try_deserialize(&mut account.data.as_slice())
             .unwrap_or_else(|e| panic!("{address}: {e}"))
     }

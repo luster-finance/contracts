@@ -1,8 +1,9 @@
+// Generated from gacha.ts by bun run generate:clients.
 /**
  * Program IDL in camelCase format in order to be used in JS/TS.
  *
  * Note that this is only a type helper and is not the actual IDL. The original
- * IDL can be found at `target/idl/inventory_draw.json`.
+ * IDL can be found at `target/idl/gacha.json`.
  */
 export type InventoryDraw = {
   "address": "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf",

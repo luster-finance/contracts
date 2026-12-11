@@ -1,4 +1,4 @@
-import { digest } from '../client/inventory-draw.mjs';
+import { digest } from '../client/gacha.mjs';
 import type { Store } from './store';
 import type { MachineEvent } from './events';
 import type { Pool } from './model';

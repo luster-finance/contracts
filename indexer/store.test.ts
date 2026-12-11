@@ -7,7 +7,7 @@ import bs58 from 'bs58';
 import { decodeTransaction, type Fact } from './decode';
 import { Store } from './store';
 import { api } from './api';
-import idl from '../client/idl/inventory_draw.json';
+import idl from '../client/idl/gacha.json';
 import fixtures from './fixtures/machine-events.json';
 
 const calls: Record<string, string> = {

@@ -6,9 +6,11 @@ build:
     cmp target/idl/marketplace.json client/idl/marketplace.json
     cmp target/types/marketplace.ts client/types/marketplace.ts
     cmp target/idl/payments.json client/idl/payments.json
-    cmp target/idl/inventory_draw.json client/idl/inventory_draw.json
+    cmp target/idl/gacha.json client/idl/gacha.json
     cmp target/types/payments.ts client/types/payments.ts
-    cmp target/types/inventory_draw.ts client/types/inventory_draw.ts
+    cmp target/types/gacha.ts client/types/gacha.ts
+    # Web localnet reads this path until it adopts gacha.so.
+    ln -sfn gacha.so target/deploy/inventory_draw.so
 
 test-unit:
     cargo fmt --all --check
@@ -37,10 +39,10 @@ setup-paid-devnet quote_signer treasury:
     bun scripts/paid-devnet.ts setup "$1" "$2"
 
 seed-devnet-inventory:
-    bun scripts/inventory-devnet.ts seed
+    bun scripts/gacha-devnet.ts seed
 
 verify-devnet-inventory:
-    bun scripts/inventory-devnet.ts verify
+    bun scripts/gacha-devnet.ts verify
 
 
 quality:

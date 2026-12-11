@@ -9,7 +9,7 @@ The server prices the draw from CoinGecko rates and signs exactly these 168 byte
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 8 | ASCII `LUSQUOTE` |
-| 8 | 32 | Inventory program ID |
+| 8 | 32 | Gacha program ID |
 | 40 | 32 | Buyer wallet. Must be the reservation signer |
 | 72 | 32 | Payment mint. `So11111111111111111111111111111111111111112` means native SOL paid in lamports |
 | 104 | 8 | `amount` u64 in lamports or token base units. Must be non-zero |

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Program } from '@anchor-lang/core';
+import { BorshInstructionCoder, Program } from '@anchor-lang/core';
 import { Connection, Ed25519Program, Keypair, PublicKey } from '@solana/web3.js';
 import {
   claimTicketInstruction,
@@ -15,9 +15,12 @@ import {
   requestInstructions,
   requestMagicInstructions,
   seedInstruction,
-} from '../../client/inventory-draw.mjs';
-import idl from '../../client/idl/inventory_draw.json';
+} from '../../client/gacha.mjs';
+import idl from '../../client/idl/gacha.json';
+import previousIdl from '../../client/idl/inventory_draw.json';
+import { inventoryProgram, nextSettlement as previousSettlement } from '../../client/inventory-draw.mjs';
 import { initializePaidInstruction, updatePaidConfigInstruction } from '../../client/payments.mjs';
+import type { Gacha } from '../../client/types/gacha';
 import type { InventoryDraw } from '../../client/types/inventory_draw';
 
 // Rust supplies the scenario, signs the transaction and checks the finalized result.
@@ -26,7 +29,7 @@ const args: Record<string, unknown> = JSON.parse(payload);
 const rpc = new URL(process.env.ANCHOR_PROVIDER_URL!);
 assert.equal(rpc.hostname, '127.0.0.1');
 const connection = new Connection(rpc.href, 'confirmed');
-const program = new Program<InventoryDraw>(idl, { connection });
+const program = new Program<Gacha>(idl, { connection });
 const publicKey = (field: string) => new PublicKey(String(args[field]));
 
 function quoteFields() {
@@ -84,6 +87,16 @@ const builders = {
     assert.equal(settlement.receipt.toBase58(), args.receipt);
     assert.equal(settlement.serial, args.serial);
     assert.equal(settlement.asset.toBase58(), args.asset);
+    if (args.oraoRandomness) {
+      const previous = new Program<InventoryDraw>(previousIdl, { connection });
+      assert.ok(previous.programId.equals(inventoryProgram));
+      const receipt = await previous.account.receipt.fetch(settlement.receipt);
+      assert.equal(receipt.randomness.toBase58(), args.oraoRandomness);
+      assert.equal(receipt.serial, 0);
+      const instruction = new BorshInstructionCoder(previous.idl).decode(settlement.instruction.data);
+      assert.equal(instruction?.name, 'settle');
+      assert.deepEqual(await previousSettlement(connection, publicKey('payer')), settlement);
+    }
     return [settlement.instruction];
   },
   'initialize inventory and payments': async () => [

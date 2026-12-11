@@ -2,8 +2,11 @@ use super::{
     rpc::{integer, ix, pda, Localnet, Tx},
     setup::*,
 };
-use anchor_lang::{prelude::Pubkey, AccountDeserialize};
-use inventory_draw::{accounts, instruction, InventoryError, Pool, Receipt};
+use anchor_lang::{
+    prelude::Pubkey, solana_program::bpf_loader_upgradeable::get_program_data_address,
+    AccountDeserialize,
+};
+use gacha::{accounts, instruction, InventoryError, Pool, Receipt};
 use orao_solana_vrf::{state::RandomnessV2, CONFIG_ACCOUNT_SEED, ID, RANDOMNESS_ACCOUNT_SEED};
 use serde_json::json;
 use solana_instruction::Instruction;
@@ -254,7 +257,7 @@ impl Oracle {
         assert_eq!(net.owner(asset, "confirmed"), pool());
         let original = net.account(asset, "confirmed");
         let settle = self.settle_ix(net, address, asset);
-        let built = net.sdk("fixed settlement", json!({"payer":net.admin().to_string(),"receipt":address.to_string(),"asset":asset.to_string(),"serial":serial}), std::slice::from_ref(&settle));
+        let built = net.sdk("fixed settlement", json!({"payer":net.admin().to_string(),"receipt":address.to_string(),"asset":asset.to_string(),"serial":serial,"oraoRandomness":r.randomness.to_string()}), std::slice::from_ref(&settle));
         let tx = net.send(&net.admin, &[], &built);
         let tx = net.success(&tx.signature, "finalized");
         assert_eq!(net.owner(asset, "finalized"), net.buyer());
@@ -306,7 +309,7 @@ fn sdk_purchase(
 
 pub fn upgrade(net: &Localnet, keys: &[Pubkey]) {
     let old = Localnet::root().join(".demo/vrf/pr18/inventory_draw.so");
-    let current = Localnet::root().join("target/deploy/inventory_draw.so");
+    let current = Localnet::root().join("target/deploy/gacha.so");
     let wallet = std::env::var("ANCHOR_WALLET").unwrap();
     let image = std::path::PathBuf::from(&wallet).with_file_name("program-dump.so");
     let buffer = image.with_file_name("upgrade-buffer.json");
@@ -340,7 +343,17 @@ pub fn upgrade(net: &Localnet, keys: &[Pubkey]) {
         assert!(loaded.starts_with(&want));
         assert!(loaded[want.len()..].iter().all(|&byte| byte == 0));
     };
+    let program_data = get_program_data_address(&DRAW).to_string();
+    let authority = net.admin().to_string();
+    let check_authority = || {
+        let info: serde_json::Value =
+            serde_json::from_str(&cli(&["show", &identifier, "--output", "json"])).unwrap();
+        assert_eq!(info["programdataAddress"], program_data);
+        assert_eq!(info["authority"], authority);
+    };
+    check_authority();
     check_image(&old);
+    let program = net.account(DRAW, "confirmed");
     let before = net.accounts(keys, "confirmed");
     assert!(before.iter().all(Option::is_some));
     let output = cli(&[
@@ -359,11 +372,14 @@ pub fn upgrade(net: &Localnet, keys: &[Pubkey]) {
         .find_map(|line| line.trim().strip_prefix("Signature: "))
         .unwrap_or_else(|| panic!("{output}"));
     let tx = net.success(sig, "finalized");
+    check_authority();
     check_image(&current);
+    assert_eq!(net.account(DRAW, "finalized"), program);
     assert_eq!(net.accounts(keys, "finalized"), before);
     tx.report(
         "upgraded old SBF with pending ORAO orders",
-        json!({"preserved":keys.iter().map(ToString::to_string).collect::<Vec<_>>()}),
+        json!({"program":identifier,"programData":program_data,"authority":authority,
+            "preserved":keys.iter().map(ToString::to_string).collect::<Vec<_>>()}),
     );
 }
 

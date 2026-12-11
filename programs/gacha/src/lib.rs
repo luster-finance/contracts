@@ -25,7 +25,7 @@ const METADATA: &str = "https://testnet.luster.finance/inventory";
 const FULL: u128 = (1u128 << SIZE) - 1;
 
 #[program]
-pub mod inventory_draw {
+pub mod gacha {
     use super::*;
 
     pub fn request_magic(
@@ -294,7 +294,7 @@ pub struct Initialize<'info> {
     #[account(mut, seeds=[b"collection"], bump)]
     pub collection: UncheckedAccount<'info>,
     #[account(constraint = program.programdata_address()? == Some(program_data.key()))]
-    pub program: Program<'info, program::InventoryDraw>,
+    pub program: Program<'info, program::Gacha>,
     #[account(constraint = program_data.upgrade_authority_address == Some(admin.key()))]
     pub program_data: Account<'info, ProgramData>,
     /// CHECK: Pinned Core executable.

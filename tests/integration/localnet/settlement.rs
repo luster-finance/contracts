@@ -3,7 +3,7 @@ use super::{
     setup::*,
 };
 use anchor_lang::prelude::Pubkey;
-use inventory_draw::{
+use gacha::{
     accounts,
     events::{BuybackExecuted, PaymentClaimed},
     instruction,

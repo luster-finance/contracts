@@ -1,7 +1,7 @@
 # contracts
-Luster reserves coins from sealed inventory, settles weighted prize tickets and trades Metaplex Core assets. Inventory draws support free reservations and signed SOL or token payments.
+Gacha reserves coins from sealed inventory and settles weighted prize tickets. Marketplace trades Metaplex Core assets. Fixed inventory draws support free reservations and signed SOL or token payments.
 
-[Repository map](docs/STRUCTURE.md) · [Program identities and rollout](docs/TECHNOLOGY.md) · [Inventory draw](client/INVENTORY-DRAW.md) · [Weighted machines](client/MACHINES.md) · [Marketplace](docs/MARKETPLACE.md)
+[Repository map](docs/STRUCTURE.md) · [Program identities and rollout](docs/TECHNOLOGY.md) · [Fixed inventory draws](client/INVENTORY-DRAW.md) · [Weighted machines](client/MACHINES.md) · [Marketplace](docs/MARKETPLACE.md)
 
 ## Run locally
 

@@ -5,7 +5,7 @@ use super::{
     setup::*,
 };
 use anchor_lang::prelude::Pubkey;
-use inventory_draw::{
+use gacha::{
     accounts, instruction,
     machine::{Machine, Prize, Ticket, TicketState},
     magic::MagicResult,
@@ -618,7 +618,7 @@ pub fn run(net: &Localnet) {
     let blocked = Order::prepare(net, pool(), queue, Currency::Sol, &net.admin);
     net.sdk("magic purchase", blocked.sdk_fields(net), &blocked.request);
     let head = orao_oracle.reserve_fixed(net, request_id(), Currency::Sol, None);
-    let pending: inventory_draw::Receipt = net.read(head, "confirmed");
+    let pending: gacha::Receipt = net.read(head, "confirmed");
     orao::upgrade(
         net,
         &[

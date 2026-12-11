@@ -7,7 +7,7 @@ use super::{
 use anchor_lang::{
     prelude::Pubkey, solana_program::bpf_loader_upgradeable::get_program_data_address,
 };
-use inventory_draw::{
+use gacha::{
     accounts,
     events::*,
     instruction,

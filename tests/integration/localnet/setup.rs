@@ -3,7 +3,7 @@ use anchor_lang::{
     prelude::Pubkey,
     solana_program::{bpf_loader_upgradeable::get_program_data_address, program_pack::Pack},
 };
-use inventory_draw::{
+use gacha::{
     accounts, instruction,
     machine::{Machine, Policy},
     Pool,
@@ -29,7 +29,7 @@ use spl_token_2022_interface::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DRAW: Pubkey = inventory_draw::ID;
+pub const DRAW: Pubkey = gacha::ID;
 pub const SYSTEM: Pubkey = system_program::ID;
 pub const INSTRUCTIONS: Pubkey = sysvar::instructions::ID;
 pub const CORE: Pubkey = mpl_core::ID;

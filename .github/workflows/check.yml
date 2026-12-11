@@ -1,4 +1,4 @@
-name: Coin draw
+name: Contracts
 on:
   pull_request:
   push:

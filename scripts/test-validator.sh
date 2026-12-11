@@ -28,9 +28,10 @@ rpc="http://127.0.0.1:$port"
 solana-keygen new --no-bip39-passphrase --silent -o "$scratch/payer.json" >/dev/null
 payer=$(solana-keygen pubkey "$scratch/payer.json")
 program=$(bun -p "(await Bun.file('client/idl/payments.json').json()).address")
+gacha_id=$(bun -p "(await Bun.file('client/idl/gacha.json').json()).address")
 solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" \
   --mint "$payer" --upgradeable-program "$program" target/deploy/payments.so "$payer" \
-  --upgradeable-program 23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf .demo/vrf/pr18/inventory_draw.so "$payer" \
+  --upgradeable-program "$gacha_id" .demo/vrf/pr18/inventory_draw.so "$payer" \
   --upgradeable-program 3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4 target/deploy/marketplace.so "$payer" \
   --upgradeable-program Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz .demo/vrf/cacbdd8213727fbf1747a52bb394a32f5f881e4d/target/deploy/solana_vrf_program.so "$payer" \
   --bpf-program VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y "$orao" \
