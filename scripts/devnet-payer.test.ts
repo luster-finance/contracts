@@ -18,7 +18,9 @@ test('selects the Devnet payer from PRIVATE_KEY or an explicit keypair file', ()
     expect(
       devnetPayer({ DEMO_PAYER: path, PRIVATE_KEY: privateKey }).publicKey.equals(override.publicKey),
     ).toBe(true);
-    expect(() => devnetPayer({ DEMO_PAYER: join(cwd, 'missing'), PRIVATE_KEY: privateKey })).toThrow();
+    expect(() => devnetPayer({ DEMO_PAYER: join(cwd, 'missing'), PRIVATE_KEY: privateKey })).toThrow(
+      'Invalid Devnet DEMO_PAYER',
+    );
     expect(() => devnetPayer({ PRIVATE_KEY: 'invalid input' })).toThrow('Invalid Devnet PRIVATE_KEY');
     expect(() => devnetPayer({})).toThrow('Set PRIVATE_KEY or DEMO_PAYER');
   } finally {

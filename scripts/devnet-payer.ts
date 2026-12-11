@@ -4,7 +4,13 @@ import { readFileSync } from 'node:fs';
 
 export function devnetPayer({ DEMO_PAYER, PRIVATE_KEY }: NodeJS.ProcessEnv = process.env): Keypair {
   if (DEMO_PAYER) {
-    return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(DEMO_PAYER, 'utf8'))));
+    try {
+      return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(DEMO_PAYER, 'utf8'))));
+    } catch {
+      throw new Error(
+        'Invalid Devnet DEMO_PAYER: provide a readable Solana keypair file or clear it to use PRIVATE_KEY',
+      );
+    }
   }
   if (!PRIVATE_KEY) throw new Error('Set PRIVATE_KEY or DEMO_PAYER in .env');
   try {
