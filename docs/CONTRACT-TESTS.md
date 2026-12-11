@@ -31,7 +31,7 @@ After `just build`, `bun install --frozen-lockfile --ignore-scripts`, and `bash 
 
 The [SDK contract check](../tests/e2e/draw-sdk.ts) reads the live accounts and returns the instructions produced by the public client. Rust checks the program IDs, account order, flags and instruction bytes against its own instructions. Rust then signs and submits the matching instructions and checks the on-chain and indexer outcomes above. The validator output includes an `SDK PASS` line for each check.
 
-The signed upgrade checks the program data address and authority before and after replacement. For ORAO settlement the SDK check also reads the live receipt with the previous IDL and compares the old SDK entry point's settlement instruction with Gacha's.
+The signed upgrade checks the program data address and authority before and after replacement. For ORAO settlement the SDK check also reads the live receipt with the previous IDL and compares the old SDK entry point's settlement instruction with Gacha's. The MagicBlock suite admits purchases under the merged PR #20 binary and carries their tickets and callback results through the LUS-97 upgrade.
 
 | SDK path in the previous TypeScript tests | Live check |
 | --- | --- |
@@ -41,6 +41,7 @@ The signed upgrade checks the program data address and authority before and afte
 | `initializeInventory`, `initializePaidInstruction`, `updatePaidConfigInstruction`, `seedInstruction` | Initialization, quote signer and treasury rotation, and the first inventory seed compare the SDK instruction with the Rust instruction. |
 | `encodeInventoryQuote`, `requestInstructions` | Free and SOL, SPL and Token-2022 paid ORAO reservations use the SDK builder. The signed quote layout also has [offline coverage](../tests/unit/payments.test.ts). |
 | `encodeMachineQuote`, `encodeBuybackOffer`, `selectSerial`, `replayMachineDraw` | Quotes and offers match the independently built Ed25519 instruction. The live settlement builders check the selected asset and [offline replay tests](../tests/unit/draw.test.ts) cover weighted and fixed selection. |
+| `encodeEcvrfQuote`, `requestEcvrfInstructions`, `settleEcvrfInstruction`, `refundEcvrfInstruction`, `verifyEcvrfFinalizedDelivery` | Independent Rust purchase and delivery bytes, finalized admission and proof replay, custody, concurrency, timeout and principal claims. Run the [ECVRF validator suite](../tests/integration/localnet/ecvrf.rs) with `bash scripts/test-validator.sh ecvrf` after the shared build and fixture setup. The fee meter uses finalized transactions from that validator before teardown. |
 
 ## Public user flows
 

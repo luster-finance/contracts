@@ -26,8 +26,18 @@ test('the Gacha IDL matches the pre-rename ABI', () => {
       encoding: 'utf8',
     }),
   );
-  expect(idl).toEqual({ ...before, metadata: { ...before.metadata, name: 'gacha' } });
-  expect(previousPathIdl).toEqual(before);
+  const existing = <T extends { name: string }>(entries: readonly T[]) =>
+    entries.filter((entry) => !entry.name.startsWith('Ecvrf') && !entry.name.endsWith('_ecvrf'));
+  expect({
+    ...idl,
+    metadata: { ...idl.metadata, name: 'inventory_draw' },
+    instructions: existing(idl.instructions),
+    accounts: existing(idl.accounts),
+    events: existing(idl.events),
+    types: existing(idl.types),
+    errors: existing(idl.errors),
+  }).toEqual(before);
+  expect(previousPathIdl).toEqual({ ...idl, metadata: { ...idl.metadata, name: 'inventory_draw' } });
   expect(inventoryProgram.toBase58()).toBe(before.address);
 });
 

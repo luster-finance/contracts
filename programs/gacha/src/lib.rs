@@ -6,6 +6,8 @@ use payments::PaidConfig;
 use solana_sha256_hasher::hashv;
 
 mod custody;
+pub mod ecvrf;
+use ecvrf::*;
 pub mod magic;
 use magic::*;
 pub mod events;
@@ -27,6 +29,31 @@ const FULL: u128 = (1u128 << SIZE) - 1;
 #[program]
 pub mod gacha {
     use super::*;
+
+    pub fn configure_ecvrf(
+        ctx: Context<ConfigureEcvrf>,
+        deployment: [u8; 32],
+        public_key: [u8; 32],
+    ) -> Result<()> {
+        ecvrf::configure(ctx, deployment, public_key)
+    }
+
+    pub fn request_ecvrf(
+        ctx: Context<RequestEcvrf>,
+        pool_key: Pubkey,
+        request_id: [u8; 16],
+        quote: Vec<u8>,
+    ) -> Result<()> {
+        ecvrf::request(ctx, pool_key, request_id, quote)
+    }
+
+    pub fn settle_ecvrf(ctx: Context<SettleEcvrf>, proof: [u8; 80]) -> Result<()> {
+        ecvrf::settle(ctx, proof)
+    }
+
+    pub fn refund_ecvrf(ctx: Context<RefundEcvrf>) -> Result<()> {
+        ecvrf::refund(ctx)
+    }
 
     pub fn request_magic(
         ctx: Context<RequestMagic>,

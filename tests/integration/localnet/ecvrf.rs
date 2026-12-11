@@ -1,0 +1,778 @@
+use super::{
+    orao,
+    rpc::{integer, ix, pda, Localnet, Tx},
+    settlement::{buyback, claim, payment},
+    setup::*,
+};
+use anchor_lang::prelude::Pubkey;
+use gacha::{
+    accounts,
+    ecvrf::EcvrfRecord,
+    instruction,
+    machine::{Machine, Prize, Ticket, TicketState},
+    InventoryError, Pool,
+};
+use mpl_core::{
+    accounts::BaseAssetV1,
+    instructions::{
+        CreateCollectionV2, CreateCollectionV2InstructionArgs, CreateV2, CreateV2InstructionArgs,
+        UpdateCollectionV1, UpdateCollectionV1InstructionArgs,
+    },
+    types::{DataState, UpdateAuthority},
+};
+use serde_json::{json, Value};
+use solana_ecvrf::{Proof, SecretKey};
+use solana_instruction::Instruction;
+use solana_keypair::Keypair;
+use solana_signer::Signer;
+
+const PRICE: u64 = 120_000;
+const DEPLOYMENT: [u8; 32] = [97; 32];
+const KEY: SecretKey = SecretKey([79; 32]);
+
+fn configuration(pool: Pubkey, admin: Pubkey, public_key: [u8; 32]) -> Instruction {
+    let fixed = pool == self::pool();
+    ix(
+        DRAW,
+        accounts::ConfigureEcvrf {
+            admin,
+            ecvrf_config: pda(DRAW, &[b"ecvrf-config", pool.as_ref()]),
+            pool,
+            inventory: fixed.then_some(pool),
+            machine: (!fixed).then_some(pool),
+            system_program: SYSTEM,
+        },
+        instruction::ConfigureEcvrf {
+            deployment: DEPLOYMENT,
+            public_key,
+        },
+    )
+}
+
+struct Order {
+    pool: Pubkey,
+    receipt: Pubkey,
+    record: Pubkey,
+    currency: Currency,
+    nonce: [u8; 16],
+    expires_at: i64,
+    request: Vec<Instruction>,
+}
+
+impl Order {
+    fn new(
+        net: &Localnet,
+        pool_key: Pubkey,
+        currency: Currency,
+        signer: &Keypair,
+        price: u64,
+    ) -> Self {
+        let fixed = pool_key == pool();
+        let nonce = request_id();
+        let buyer = net.buyer();
+        let receipt = ticket(pool_key, buyer, nonce);
+        let record = ecvrf_record(receipt);
+        if currency.program().is_some() {
+            currency.create_ata(net, receipt);
+        }
+        let (root, odds_version, masks, weights, timeout, pool_mint, pool_price) = if fixed {
+            let p: Pool = net.read(pool_key, "confirmed");
+            (
+                p.root,
+                0,
+                [p.available, 0, 0, 0],
+                [1, 0, 0, 0],
+                96,
+                Pubkey::default(),
+                0,
+            )
+        } else {
+            let p: Machine = net.read(pool_key, "confirmed");
+            (
+                [0; 32],
+                p.version,
+                p.available,
+                p.policy.weights,
+                p.policy.timeout_slots,
+                p.currency_mint,
+                p.price,
+            )
+        };
+        let snapshot = digest(&[
+            b"luster/gacha/ecvrf/snapshot/1",
+            &[u8::from(!fixed)],
+            &root,
+            &odds_version.to_le_bytes(),
+            &masks.map(u128::to_le_bytes).concat(),
+            &weights.map(u32::to_le_bytes).concat(),
+        ]);
+        let binding = digest(&[
+            b"luster/gacha/ecvrf/quote/1",
+            DRAW.as_ref(),
+            &DEPLOYMENT,
+            pool_key.as_ref(),
+            receipt.as_ref(),
+            buyer.as_ref(),
+            &nonce,
+            &KEY.public_key().0,
+            &snapshot,
+            net.treasury.as_ref(),
+            &timeout.to_le_bytes(),
+            pool_mint.as_ref(),
+            &pool_price.to_le_bytes(),
+        ]);
+        let quote = quote(
+            net,
+            currency,
+            price,
+            receipt,
+            binding[..16].try_into().unwrap(),
+        );
+        let bytes = quote.encode();
+        let request = vec![
+            signed(signer, &bytes),
+            ix(
+                DRAW,
+                accounts::RequestEcvrf {
+                    buyer,
+                    receipt,
+                    record,
+                    ecvrf_config: pda(DRAW, &[b"ecvrf-config", pool_key.as_ref()]),
+                    instructions: INSTRUCTIONS,
+                    inventory: fixed.then_some(pool_key),
+                    config: fixed.then_some(config()),
+                    machine: (!fixed).then_some(pool_key),
+                    payment_mint: currency.program().map(|_| currency.mint()),
+                    buyer_token: currency.ata(buyer),
+                    escrow_token: currency.ata(receipt),
+                    token_program: currency.program(),
+                    system_program: SYSTEM,
+                },
+                instruction::RequestEcvrf {
+                    pool_key,
+                    request_id: nonce,
+                    quote: bytes,
+                },
+            ),
+        ];
+        Self {
+            pool: pool_key,
+            receipt,
+            record,
+            currency,
+            nonce,
+            expires_at: quote.expires_at,
+            request,
+        }
+    }
+
+    fn watched(&self, net: &Localnet) -> Vec<Pubkey> {
+        let mut addresses = vec![
+            net.buyer(),
+            net.treasury,
+            self.pool,
+            self.receipt,
+            self.record,
+        ];
+        addresses.extend(
+            [net.buyer(), net.treasury, self.receipt]
+                .into_iter()
+                .filter_map(|owner| self.currency.ata(owner)),
+        );
+        addresses
+    }
+
+    fn build(&self, net: &Localnet) -> Vec<Instruction> {
+        net.sdk("ecvrf purchase", json!({
+            "pool":self.pool.to_string(), "buyer":net.buyer().to_string(),
+            "mint":self.currency.mint().to_string(), "tokenProgram":self.currency.program().map(|p|p.to_string()),
+            "requestId":self.nonce, "amount":PRICE, "expiresAt":self.expires_at,
+        }), &self.request)
+    }
+
+    fn admitted(&self, net: &Localnet, tx: &Tx) -> Ticket {
+        let ticket: Ticket = net.read(self.receipt, "finalized");
+        let record: EcvrfRecord = net.read(self.record, "finalized");
+        assert!(ticket.state == TicketState::Pending);
+        assert_eq!(ticket.amount, PRICE);
+        assert_eq!(ticket.payment_mint, self.currency.mint());
+        assert_eq!(ticket.randomness, self.record);
+        assert_eq!(record.public_key, KEY.public_key().0);
+        assert_eq!(record.accepted_slot, tx.slot);
+        assert_eq!(ticket.deadline_slot, tx.slot + record.timeout);
+        assert!(record.settlement.is_none());
+        let ticket_rent = net.rent(net.account(self.receipt, "finalized").data.len());
+        let record_rent = net.rent(net.account(self.record, "finalized").data.len());
+        let principal = if self.currency.program().is_none() {
+            PRICE
+        } else {
+            0
+        };
+        assert_eq!(tx.sol_delta(self.receipt), (ticket_rent + principal) as i64);
+        assert_eq!(tx.sol_delta(self.record), record_rent as i64);
+        assert_eq!(
+            -tx.sol_delta(net.buyer()),
+            (ticket_rent + record_rent + principal + integer(&tx.meta["fee"])) as i64
+        );
+        assert_eq!(tx.sol_delta(self.pool), 0);
+        if self.currency.program().is_some() {
+            assert_eq!(self.currency.balance(net, self.receipt, "finalized"), PRICE);
+        }
+        let draw = self.indexed(net, tx.slot, "pending");
+        assert_eq!(draw["provider"], "ecvrf");
+        assert_eq!(draw["replayRule"], "ecvrf-1");
+        assert_eq!(draw["payment"], payment(self.currency, PRICE));
+        assert_eq!(draw["ecvrf"]["admission"]["signature"], tx.signature);
+        assert!(draw["ecvrf"]["settlement"].is_null());
+        tx.report("ECVRF purchase", json!({
+            "pool":self.pool.to_string(), "receipt":self.receipt.to_string(), "record":self.record.to_string(),
+            "mint": self.currency.mint().to_string(), "principal": PRICE, "receipt_rent":ticket_rent,
+            "result_rent":record_rent, "oracle_fee":0,
+            "escrow": self.currency.ata(self.receipt).map(|p|p.to_string()),
+        }));
+        ticket
+    }
+
+    fn indexed(&self, net: &Localnet, slot: u64, status: &str) -> Value {
+        net.snapshot(&format!("/draws/{}", self.receipt), slot, |draw| {
+            draw["status"] == status
+        })
+    }
+
+    fn select(
+        &self,
+        net: &Localnet,
+        ticket: &Ticket,
+        output: &[u8; 64],
+    ) -> (Pubkey, Option<Pubkey>, Option<Pubkey>) {
+        let seed = digest(&[b"luster/gacha/ecvrf/selection/1", output]);
+        if self.pool == pool() {
+            (
+                coin(fixed_selection(&seed, ticket.available_before[0])),
+                None,
+                None,
+            )
+        } else {
+            let (tier, position) =
+                weighted_selection(&seed, ticket.weights, ticket.available_before);
+            let registry = prize(self.pool, tier, position);
+            let prize: Prize = net.read(registry, "confirmed");
+            (prize.asset, Some(registry), Some(prize.rent_payer))
+        }
+    }
+
+    fn deliver_ix(
+        &self,
+        net: &Localnet,
+        proof: [u8; 80],
+        (asset, prize, rent_payer): (Pubkey, Option<Pubkey>, Option<Pubkey>),
+    ) -> Instruction {
+        let fixed = self.pool == pool();
+        let base = BaseAssetV1::from_bytes(&net.account(asset, "confirmed").data).unwrap();
+        let collection = match base.update_authority {
+            UpdateAuthority::Collection(address) => Some(address),
+            _ => None,
+        };
+        ix(
+            DRAW,
+            accounts::SettleEcvrf {
+                payer: net.admin(),
+                receipt: self.receipt,
+                record: self.record,
+                buyer: net.buyer(),
+                inventory: fixed.then_some(self.pool),
+                machine: (!fixed).then_some(self.pool),
+                prize,
+                rent_payer,
+                core: accounts::CoreAsset {
+                    collection,
+                    ..core(asset)
+                },
+                system_program: SYSTEM,
+            },
+            instruction::SettleEcvrf { proof },
+        )
+    }
+
+    fn proof_output(&self, ticket: &Ticket) -> (Proof, [u8; 64]) {
+        let proof = KEY.prove(&ticket.seed);
+        let output = proof.verify(&KEY.public_key(), &ticket.seed).unwrap();
+        (proof, output)
+    }
+
+    fn delivered(
+        &self,
+        net: &Localnet,
+        tx: &Tx,
+        asset: Pubkey,
+        prize: Option<Pubkey>,
+        (proof, output): (Proof, [u8; 64]),
+    ) {
+        assert_eq!(net.owner(asset, "finalized"), net.buyer());
+        let ticket: Ticket = net.read(self.receipt, "finalized");
+        assert!(ticket.state == TicketState::Won);
+        assert_eq!(ticket.asset, asset);
+        let record: EcvrfRecord = net.read(self.record, "finalized");
+        let result = record.settlement.unwrap();
+        assert_eq!(
+            (result.proof, result.output, result.slot, result.prize),
+            (proof.0, output, tx.slot, prize.unwrap_or(asset))
+        );
+        let draw = self.indexed(net, tx.slot, "settled");
+        assert_eq!(draw["asset"], asset.to_string());
+        assert_eq!(draw["ecvrf"]["settlement"]["signature"], tx.signature);
+        assert_eq!(
+            draw["ecvrf"]["settlement"]["commitment"],
+            hex(&result.commitment)
+        );
+        net.sdk("ecvrf replay", json!({"ecvrf":draw["ecvrf"]}), &[]);
+        if self.pool != pool() {
+            tx.report("ECVRF weighted finalized witness", draw["ecvrf"].clone());
+        }
+        let returned = prize.map(|p| -tx.sol_delta(p)).unwrap_or_default();
+        if let Some(p) = prize {
+            assert_eq!(net.accounts(&[p], "finalized"), vec![None]);
+        }
+        tx.report("ECVRF atomic proof and delivery", json!({
+            "receipt":self.receipt.to_string(), "record":self.record.to_string(), "asset":asset.to_string(),
+            "registry":prize.map(|p|p.to_string()), "registry_rent_returned":returned,
+            "proof":hex(&result.proof), "input":hex(&ticket.seed), "commitment":hex(&result.commitment),
+        }));
+    }
+
+    fn refund(&self, net: &Localnet, current: &Ticket) -> u64 {
+        let fixed = self.pool == pool();
+        let instruction = ix(
+            DRAW,
+            accounts::RefundEcvrf {
+                receipt: self.receipt,
+                record: self.record,
+                inventory: fixed.then_some(self.pool),
+                machine: (!fixed).then_some(self.pool),
+            },
+            instruction::RefundEcvrf {},
+        );
+        let refund = net.sdk(
+            "ecvrf refund",
+            json!({"receipt":self.receipt.to_string(),"pool":self.pool.to_string()}),
+            &[instruction],
+        );
+        if net.slot() + 4 < current.deadline_slot {
+            net.reject(
+                &net.admin,
+                &[],
+                &refund,
+                1,
+                InventoryError::InvalidState.into(),
+                &self.watched(net),
+            );
+        }
+        net.wait_slot(current.deadline_slot);
+        let tx = net.send(&net.admin, &[], &refund);
+        let tx = net.success(&tx.signature, "finalized");
+        assert!(tx.slot >= current.deadline_slot);
+        assert!(net.read::<Ticket>(self.receipt, "finalized").state == TicketState::Refunded);
+        assert!(net
+            .read::<EcvrfRecord>(self.record, "finalized")
+            .settlement
+            .is_none());
+        let draw = self.indexed(net, tx.slot, "refunded");
+        assert!(draw["ecvrf"]["settlement"].is_null());
+        let replay = net.reject(
+            &net.admin,
+            &[],
+            &refund,
+            1,
+            InventoryError::InvalidState.into(),
+            &self.watched(net),
+        );
+        tx.report("ECVRF timeout refund", json!({"receipt":self.receipt.to_string(),"rejected_replay":replay.signature, "record":self.record.to_string()}));
+        claim(net, self.receipt, self.currency, &tx, true);
+        tx.slot
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn fixed_admission(net: &Localnet, stage: &str, slot: u64, remaining: u32, blocked: bool) {
+    let address = pool();
+    let snapshot = net.snapshot_at(&format!("/pools/{address}"), slot, |_| true);
+    let indexed = &snapshot["data"];
+    let inventory: Pool = net.read(address, "finalized");
+    assert_eq!(inventory.available.count_ones(), remaining);
+    assert_eq!(
+        inventory.queue.len() - usize::from(inventory.settled),
+        usize::from(blocked)
+    );
+    assert_eq!(indexed["remaining"], remaining);
+    assert_eq!(indexed["open"], true);
+    let reason = blocked.then_some("pending");
+    assert_eq!(
+        indexed["ecvrfAdmission"],
+        json!({"open": !blocked, "reason": reason})
+    );
+    println!(
+        "Fixed ECVRF admission {stage}: txSlot={slot} finalizedSlot={} remaining={remaining} admission={}",
+        snapshot["finalized"]["slot"], indexed["ecvrfAdmission"]
+    );
+}
+
+fn deliver_collection_prize(net: &Localnet, currency: Currency) {
+    let machine = create_machine(net, 92, currency, PRICE, 96);
+    let collection = Keypair::new();
+    let asset = Keypair::new();
+    let address = collection.pubkey();
+    let asset_key = asset.pubkey();
+    let registry = prize(machine, 0, 0);
+    let admin = net.admin();
+    net.send(
+        &net.admin,
+        &[&collection, &asset],
+        &[
+            CreateCollectionV2 {
+                collection: address,
+                update_authority: Some(admin),
+                payer: admin,
+                system_program: SYSTEM,
+            }
+            .instruction(CreateCollectionV2InstructionArgs {
+                name: "Weighted prize collection".into(),
+                uri: "https://example.org/collection".into(),
+                plugins: None,
+                external_plugin_adapters: None,
+            }),
+            CreateV2 {
+                asset: asset_key,
+                collection: Some(address),
+                authority: Some(admin),
+                payer: admin,
+                owner: Some(admin),
+                update_authority: None,
+                system_program: SYSTEM,
+                log_wrapper: None,
+            }
+            .instruction(CreateV2InstructionArgs {
+                data_state: DataState::AccountState,
+                name: "Collection prize".into(),
+                uri: "https://example.org/prize".into(),
+                plugins: None,
+                external_plugin_adapters: None,
+            }),
+            UpdateCollectionV1 {
+                collection: address,
+                payer: admin,
+                authority: Some(admin),
+                new_update_authority: Some(machine),
+                system_program: SYSTEM,
+                log_wrapper: None,
+            }
+            .instruction(UpdateCollectionV1InstructionArgs {
+                new_name: None,
+                new_uri: None,
+            }),
+            ix(
+                DRAW,
+                accounts::RegisterPrize {
+                    payer: admin,
+                    admin,
+                    pool: machine,
+                    prize: registry,
+                    core: accounts::CoreAsset {
+                        collection: Some(address),
+                        ..core(asset_key)
+                    },
+                    system_program: SYSTEM,
+                },
+                instruction::RegisterPrize {
+                    tier: 0,
+                    position: 0,
+                    declared_value: 200_000,
+                },
+            ),
+            configuration(machine, admin, KEY.public_key().0),
+        ],
+    );
+    let order = Order::new(net, machine, currency, &net.admin, PRICE);
+    let purchase = net.send(&net.buyer, &[], &order.build(net));
+    let ticket = order.admitted(net, &net.success(&purchase.signature, "finalized"));
+    let (proof, output) = order.proof_output(&ticket);
+    let selected = (asset_key, Some(registry), Some(admin));
+    assert_eq!(order.select(net, &ticket, &output), selected);
+    let built = net.sdk(
+        "ecvrf delivery",
+        json!({"payer":admin.to_string(), "receipt":order.receipt.to_string(), "proof":hex(&proof.0)}),
+        &[order.deliver_ix(net, proof.0, selected)],
+    );
+    let tx = net.send(&net.admin, &[], &built);
+    let tx = net.success(&tx.signature, "finalized");
+    order.delivered(net, &tx, asset_key, Some(registry), (proof, output));
+    let delivered = BaseAssetV1::from_bytes(&net.account(asset_key, "finalized").data).unwrap();
+    assert_eq!(
+        delivered.update_authority,
+        UpdateAuthority::Collection(address)
+    );
+    tx.report(
+        "ECVRF collection prize delivered",
+        json!({"asset":asset_key.to_string(),"collection":address.to_string(),"owner":delivered.owner.to_string()}),
+    );
+    claim(net, order.receipt, currency, &tx, false);
+}
+
+pub fn run(net: &Localnet) {
+    initialize(net, false);
+    let token = mint(net, spl_token_interface::ID, false);
+    let token22 = mint(net, spl_token_2022_interface::ID, false);
+    let machine = create_machine(net, 91, token, PRICE, 87);
+    token.mint_to(net, machine, 50_000);
+    let assets = [
+        register_asset(net, machine, 0, 0),
+        register_asset(net, machine, 1, 1),
+    ];
+    seed(net);
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &[configuration(pool(), net.buyer(), KEY.public_key().0)],
+        1,
+        anchor_lang::error::ErrorCode::ConstraintHasOne.into(),
+        &[pool()],
+    );
+    net.reject(
+        &net.admin,
+        &[],
+        &[configuration(pool(), net.admin(), [0; 32])],
+        1,
+        InventoryError::InvalidPolicy.into(),
+        &[pool()],
+    );
+    let configured = net.send(
+        &net.admin,
+        &[],
+        &[
+            configuration(pool(), net.admin(), KEY.public_key().0),
+            configuration(machine, net.admin(), KEY.public_key().0),
+        ],
+    );
+    fixed_admission(net, "before purchase", configured.slot, 100, false);
+
+    // Match the MagicBlock fixed preset after one historical ORAO delivery.
+    let oracle = orao::Oracle::initialize(net);
+    let head = oracle.reserve_fixed(net, request_id(), Currency::Sol, None);
+    let orao_path = format!("/draws/{head}");
+    let reserved = net.snapshot(&orao_path, 0, |draw| draw["status"] == "pending");
+    fixed_admission(
+        net,
+        "ORAO pending",
+        integer(&reserved["requestSlot"]),
+        100,
+        true,
+    );
+    let blocked = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &blocked.request,
+        2,
+        InventoryError::WaitForHead.into(),
+        &blocked.watched(net),
+    );
+    let fulfilled = oracle.fulfill_fixed(net, head);
+    fixed_admission(net, "ORAO fulfilled", fulfilled.slot, 100, true);
+    oracle.settle_fixed(net, head);
+    let delivered = net.snapshot(&orao_path, 0, |draw| draw["status"] == "settled");
+    fixed_admission(
+        net,
+        "after ORAO delivery",
+        integer(&delivered["updatedSlot"]),
+        99,
+        false,
+    );
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &blocked.request,
+        2,
+        payments::DrawError::WrongRequest.into(),
+        &blocked.watched(net),
+    );
+    let wrong_signer = Order::new(net, pool(), Currency::Sol, &net.buyer, PRICE);
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &wrong_signer.request,
+        2,
+        payments::DrawError::WrongQuoteSigner.into(),
+        &wrong_signer.watched(net),
+    );
+    let wrong_price = Order::new(net, machine, token, &net.admin, PRICE + 1);
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &wrong_price.request,
+        2,
+        InventoryError::InvalidPayment.into(),
+        &wrong_price.watched(net),
+    );
+
+    let fixed = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
+    let duplicate = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
+    let weighted = Order::new(net, machine, token, &net.admin, PRICE);
+    let built = [fixed.build(net), duplicate.build(net), weighted.build(net)];
+    let fixed_sig = net.submit(&net.buyer, &[], &built[0]);
+    let competing_sig = net.submit(&net.buyer, &[], &built[1]);
+    let weighted_sig = net.submit(&net.buyer, &[], &built[2]);
+    let first = net.transaction(&fixed_sig, "finalized");
+    let second = net.transaction(&competing_sig, "finalized");
+    let (fixed, fixed_tx, lost, rejected) = if first.meta["err"].is_null() {
+        (fixed, first, duplicate, second)
+    } else {
+        (duplicate, second, fixed, first)
+    };
+    assert!(fixed_tx.meta["err"].is_null());
+    assert_eq!(
+        rejected.meta["err"],
+        json!({"InstructionError":[2,{"Custom":u32::from(InventoryError::WaitForHead)}]})
+    );
+    assert!(net
+        .accounts(&[lost.receipt, lost.record], "finalized")
+        .iter()
+        .all(Option::is_none));
+    assert_eq!(
+        rejected.sol_delta(net.buyer()),
+        -(integer(&rejected.meta["fee"]) as i64)
+    );
+    let f = fixed.admitted(net, &fixed_tx);
+    fixed_admission(net, "ECVRF pending", fixed_tx.slot, 99, true);
+    let w = weighted.admitted(net, &net.success(&weighted_sig, "finalized"));
+
+    let (f_proof, f_output) = fixed.proof_output(&f);
+    let (w_proof, w_output) = weighted.proof_output(&w);
+    let f_selection = fixed.select(net, &f, &f_output);
+    let w_selection = weighted.select(net, &w, &w_output);
+    let wrong_serial = if f_selection.0 == coin(1) { 2 } else { 1 };
+    let checks = [
+        (
+            fixed.deliver_ix(net, w_proof.0, f_selection),
+            InventoryError::WrongProof,
+        ),
+        (
+            fixed.deliver_ix(net, SecretKey([78; 32]).prove(&f.seed).0, f_selection),
+            InventoryError::WrongProof,
+        ),
+        (
+            fixed.deliver_ix(net, f_proof.0, (coin(wrong_serial), None, None)),
+            InventoryError::WrongAsset,
+        ),
+    ];
+    for (instruction, error) in checks {
+        let mut watched = fixed.watched(net);
+        watched.extend([f_selection.0, coin(wrong_serial)]);
+        net.reject(&net.admin, &[], &[instruction], 1, error.into(), &watched);
+    }
+    let other = *assets
+        .iter()
+        .find(|&&asset| asset != w_selection.0)
+        .unwrap();
+    net.reject(
+        &net.admin,
+        &[],
+        &[weighted.deliver_ix(net, w_proof.0, (other, w_selection.1, w_selection.2))],
+        1,
+        InventoryError::InvalidPrize.into(),
+        &[weighted.receipt, weighted.record, w_selection.0, other],
+    );
+    net.sdk("ecvrf replay", json!({"ecvrf":fixed.indexed(net, fixed_tx.slot, "pending")["ecvrf"],"proof":hex(&f_proof.0)}), &[]);
+    let built = [(&fixed, f_selection, &f_proof), (&weighted, w_selection, &w_proof)].map(|(o, selected, proof)| {
+        net.sdk("ecvrf delivery", json!({"payer":net.admin().to_string(), "receipt":o.receipt.to_string(), "proof":hex(&proof.0)}),
+            &[o.deliver_ix(net, proof.0, selected)])
+    });
+    let first = net.submit(&net.admin, &[], &built[0]);
+    let weighted_win = net.submit(&net.admin, &[], &built[1]);
+    let repeat = net.submit(&net.admin, &[], &built[0]);
+    let first = net.transaction(&first, "finalized");
+    let second = net.transaction(&repeat, "finalized");
+    let (fixed_win, repeat) = if first.meta["err"].is_null() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert!(
+        fixed_win.meta["err"].is_null(),
+        "fixed settlements at slots {} and {}, deadline {}: {} / {}",
+        fixed_win.slot,
+        repeat.slot,
+        f.deadline_slot,
+        fixed_win.meta,
+        repeat.meta
+    );
+    let weighted_win = net.success(&weighted_win, "finalized");
+    assert_eq!(
+        repeat.meta["err"],
+        json!({"InstructionError":[1,{"Custom":u32::from(InventoryError::InvalidState)}]})
+    );
+    repeat.report(
+        "ECVRF settlement replay",
+        json!({"receipt":fixed.receipt.to_string()}),
+    );
+    fixed.delivered(net, &fixed_win, f_selection.0, None, (f_proof, f_output));
+    fixed_admission(net, "after ECVRF delivery", fixed_win.slot, 98, false);
+    weighted.delivered(
+        net,
+        &weighted_win,
+        w_selection.0,
+        w_selection.1,
+        (w_proof, w_output),
+    );
+    net.sdk("ecvrf delivery", json!({"payer":net.admin().to_string(), "receipt":fixed.receipt.to_string(), "proof":hex(&f_proof.0)}), &[]);
+    claim(net, fixed.receipt, fixed.currency, &fixed_win, false);
+    let paid = claim(net, weighted.receipt, token, &weighted_win, false);
+    buyback(
+        net,
+        weighted.receipt,
+        token,
+        paid,
+        net.read::<Ticket>(weighted.receipt, "finalized").position,
+        50_000,
+    );
+
+    let fixed = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
+    let weighted = Order::new(net, machine, token22, &net.admin, PRICE);
+    let f_request = net.submit(&net.buyer, &[], &fixed.build(net));
+    let w_request = net.submit(&net.buyer, &[], &weighted.build(net));
+    let f = fixed.admitted(net, &net.success(&f_request, "finalized"));
+    let w = weighted.admitted(net, &net.success(&w_request, "finalized"));
+    let (proof, output) = fixed.proof_output(&f);
+    let selected = fixed.select(net, &f, &output);
+    let mut malformed = proof.0;
+    malformed[0..32].fill(0);
+    let failed = net.reject(
+        &net.admin,
+        &[],
+        &[fixed.deliver_ix(net, malformed, selected)],
+        1,
+        InventoryError::WrongProof.into(),
+        &fixed.watched(net),
+    );
+    failed.report(
+        "ECVRF invalid proof attempt",
+        json!({"receipt":fixed.receipt.to_string(), "error":failed.meta["err"]}),
+    );
+    net.wait_slot(f.deadline_slot);
+    net.reject(
+        &net.admin,
+        &[],
+        &[fixed.deliver_ix(net, proof.0, selected)],
+        1,
+        InventoryError::InvalidState.into(),
+        &fixed.watched(net),
+    );
+    let refunded = fixed.refund(net, &f);
+    fixed_admission(net, "after ECVRF timeout refund", refunded, 98, false);
+    weighted.refund(net, &w);
+    assert_eq!(net.owner(selected.0, "finalized"), pool());
+    assert_eq!(net.read::<Machine>(machine, "finalized").pending, None);
+    deliver_collection_prize(net, token);
+    println!("E2E PASS ecvrf_purchases_proof_delivery_and_refunds: fixed and weighted standalone and collection awards, purchase and settlement contention, invalid proof and payout, native and SPL principal refunds, buyback and indexer replay");
+}

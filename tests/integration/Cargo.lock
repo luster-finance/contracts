@@ -1144,6 +1144,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "solana-compute-budget-interface",
+ "solana-ecvrf",
  "solana-instruction 3.5.1",
  "solana-keypair",
  "solana-message 4.6.0",
@@ -1813,6 +1814,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "gacha"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "borsh 1.9.0",
+ "ephemeral-vrf-sdk",
+ "mpl-core",
+ "orao-solana-vrf",
+ "payments",
+ "solana-curve25519 4.0.1",
+ "solana-ecvrf",
+ "solana-instructions-sysvar 3.0.1",
+ "solana-sdk-ids",
+ "solana-sha256-hasher",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1943,9 +1962,9 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hermit-abi"
-version = "0.5.3"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
+checksum = "fc0fef456e4baa96da950455cd02c081ca953b141298e41db3fc7e36b1da849c"
 
 [[package]]
 name = "hkdf"
@@ -2235,22 +2254,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "generic-array",
-]
-
-[[package]]
-name = "gacha"
-version = "0.1.0"
-dependencies = [
- "anchor-lang",
- "anchor-spl",
- "borsh 1.9.0",
- "ephemeral-vrf-sdk",
- "mpl-core",
- "orao-solana-vrf",
- "payments",
- "solana-instructions-sysvar 3.0.1",
- "solana-sdk-ids",
- "solana-sha256-hasher",
 ]
 
 [[package]]
@@ -4099,6 +4102,16 @@ dependencies = [
  "derivation-path",
  "qstring",
  "uriparse",
+]
+
+[[package]]
+name = "solana-ecvrf"
+version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6faa054dfc3b6cf8f85678fd030ac171cb97f0391383ed8cb527a9ab08600d23"
+dependencies = [
+ "curve25519-dalek",
+ "sha2 0.10.9",
 ]
 
 [[package]]

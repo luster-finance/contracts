@@ -26,8 +26,8 @@ Import the TypeScript types from [model.ts](model.ts). Each successful query ret
 
 | GET path | Type of `data` | Meaning |
 | --- | --- | --- |
-| `/pools`, `/pools/{pool}` | `Page<Pool>`, `Pool` | Availability, reservations, settlements, capacity and configured ticket price |
-| `/pools/{pool}/odds` | `TierOdds[]` | Tier weights over unsettled escrow stock as numerator/denominator. Empty tiers contribute zero. Zero denominator means empty pool. Check `pool.open` for admission. These are the next ticket's exact odds, with each available prize at `numerator / (denominator × remaining)`, only while the pool has no pending or fulfilled reservation. An inventory prize stays available until settlement, yet FIFO settlement gives it to an earlier fulfilled reservation, so a later ticket cannot win it. |
+| `/pools`, `/pools/{pool}` | `Page<PoolView>`, `PoolView` | Availability, reservations, settlements, capacity, configured ticket price and fixed ECVRF admission |
+| `/pools/{pool}/odds` | `TierOdds[]` | Tier weights over unsettled escrow stock as numerator/denominator. Empty tiers contribute zero. A zero denominator means empty pool. Each available prize has a probability of `numerator / (denominator × remaining)` for the next draw when all prior reservations are resolved. An unresolved FIFO head can still receive a prize shown as available. |
 | `/pools/{pool}/tiers`, `/pools/{pool}/prizes`, `/pools/{pool}/remaining-prizes` | `Page<Tier>`, `Page<Prize>`, `Page<Prize>` | Registry and remaining draw inventory. |
 | `/recent-draws?limit=10`, `/pools/{pool}/draws` | `Draw[]`, `Page<Draw>` | Latest reservations across pools and pool history |
 | `/draws/{receipt}` | `Draw` | Buyer, payment, request slot, randomness, result, settlement and payment claim |
@@ -44,6 +44,21 @@ curl -fsS "$base/draws/BkX7XsGjo89w4eD96Vc3d3RCJDKB3NLxkWdYA5soHea4"
 cursor=$(curl -fsS "$base/pools/$pool" | jq -r .cursor)
 curl -N "$base/stream?cursor=$cursor"
 ```
+
+### Fixed ECVRF admission
+
+Read `pool.ecvrfAdmission?.open === true` from the pool detail or list to enable fixed ECVRF purchases. The optional field is available on fixed inventory responses from this version of the indexer. A missing field from an older deployment leaves fixed ECVRF availability unknown. Weighted pools retain their existing admission fields. `PoolView.open` retains its existing behavior for current clients, and the odds endpoint still returns an array.
+
+`FixedEcvrfAdmission` carries `open: true` with `reason: null`, or `open: false` with the first applicable reason below.
+
+| `reason` | Pool state at `head` |
+| --- | --- |
+| `unconfigured` | The fixed pool has no ECVRF configuration. |
+| `unsealed` | Seeding is incomplete. |
+| `soldOut` | No unawarded prize remains. |
+| `pending` | An admitted ticket still occupies the FIFO queue. This includes pending and fulfilled tickets from ECVRF, MagicBlock or ORAO until delivery or a supported timeout refund. |
+
+The indexer derives the unresolved queue count as `requested - (refunded ?? 0) - settled`. A supported timeout refund frees its queue position without consuming an asset. Refresh after a `pool` update, rollback or reset. The pool state is advisory at the indexed head. A competing request or a stale quote can still cause the chain to reject a purchase.
 
 ### Marketplace reads
 
@@ -87,6 +102,8 @@ data: {"cursor":201,"slot":531163494,"action":"update","keys":{"draw":["BkX7XsGj
 A `rollback` invalidates all cached state above its slot. Refetch active snapshots even when `keys` is empty. The feed retains the last 10,000 changed-block or rollback notifications. A cursor outside the replay window receives `event: reset` and the stream closes. Close the old EventSource, take a new snapshot and subscribe with its cursor. Omit the cursor only for a tail-only subscription. Each process start, including one from a restored backup, begins a new cursor generation above every earlier cursor. Any cursor from before the start receives `reset`, so a subscriber never replays across a database it has not seen. A slow subscriber reads bounded batches and can recover using the same reset path.
 
 ### Result lifecycle
+
+- ECVRF rows use `provider: "ecvrf"`, `replayRule: "ecvrf-1"` and `ecvrf: { admission, candidates, settlement }`. The indexer reconstructs historical candidates at admission and verifies the proof before accepting delivery. Settlement remains null for pending and refunded tickets. It stays available after payment claim and buyback. Use the response's finalized floor and load matching chain receipts before displaying a verified result. When the full historical map is missing, SDK callers can verify the finalized award and report the full candidate list as unavailable. Backfill from pool creation to reconstruct weighted candidate assets. [Field schema and SDK verification](../docs/LUS-97-design.md#proof-wire-format-version-1)
 
 - An inventory reservation starts at `pending`. The ORAO quorum's `Fulfill` event sets `fulfilled` and exposes the 64-byte output as hex. FIFO determines which coins are still available. The indexer predicts the asset once all preceding outputs are known. `settled` records the escrow transfer. Individual oracle responses never reveal a winner.
 - A LUS-42 machine accepts one pending ticket. The locked registry and weights determine the tier and position as soon as ORAO fulfills. The buyback offer follows the on-chain award. Ticket states include `refunded` and `boughtBack`. A timeout refund and the buyer claiming escrow are separate transactions. The indexed event layouts are pinned to the [producer IDL](../client/idl/gacha.json).

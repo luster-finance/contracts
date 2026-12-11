@@ -358,7 +358,7 @@ impl Order {
         assert_eq!(draw["replayRule"], "magicblock-1");
         assert_eq!(draw["deadlineSlot"], t.deadline_slot.to_string());
         tx.report("MagicBlock purchase", json!({"receipt":self.receipt.to_string(),"pool":self.pool.to_string(),
-            "buyer":net.buyer().to_string(),"mint":self.currency.mint().to_string(),"principal":PRICE,"oracle_fee":ORACLE_FEE,
+            "buyer":net.buyer().to_string(),"mint":self.currency.mint().to_string(),"principal":PRICE,"oracle_fee":ORACLE_FEE,"queue":self.queue.to_string(),"result":self.result.to_string(),
             "receipt_rent":receipt_rent,"result_rent":result_rent,"deadline_slot":t.deadline_slot,
         }));
         t
@@ -417,7 +417,7 @@ impl Order {
         tx.report(
             "official MagicBlock callback",
             json!({"receipt":self.receipt.to_string(),
-            "accepted":accepted,"deadline_slot":result.deadline_slot,"oracle_fee_paid":ORACLE_FEE}),
+            "accepted":accepted,"deadline_slot":result.deadline_slot,"oracle_fee_paid":ORACLE_FEE,"queue":self.queue.to_string()}),
         );
         (result, tx)
     }
@@ -578,7 +578,7 @@ impl Order {
         let rejected = net.reject(&net.admin, &[], &[instruction], 1, code, &watched);
         let failed = net.transaction(&rejected.signature, "finalized");
         tx.report("MagicBlock prize delivery",json!({"receipt":self.receipt.to_string(),"asset":asset.to_string(),
-            "owner":net.buyer().to_string(),"remaining":remaining,"rejected_replay":failed.signature,"rejected_replay_slot":failed.slot}));
+            "owner":net.buyer().to_string(),"registry":closed.map(|p|p.to_string()),"remaining":remaining,"rejected_replay":failed.signature,"rejected_replay_slot":failed.slot}));
         tx
     }
 }
@@ -618,18 +618,6 @@ pub fn run(net: &Localnet) {
     let blocked = Order::prepare(net, pool(), queue, Currency::Sol, &net.admin);
     net.sdk("magic purchase", blocked.sdk_fields(net), &blocked.request);
     let head = orao_oracle.reserve_fixed(net, request_id(), Currency::Sol, None);
-    let pending: gacha::Receipt = net.read(head, "confirmed");
-    orao::upgrade(
-        net,
-        &[
-            pool(),
-            head,
-            pending.randomness,
-            machine,
-            assets[0],
-            assets[1],
-        ],
-    );
     net.sdk("magic rejects pending ORAO", blocked.sdk_fields(net), &[]);
     orao_oracle.fulfill_fixed(net, head);
     let rejection = net.reject(
@@ -664,6 +652,18 @@ pub fn run(net: &Localnet) {
     let w_ticket = weighted.verify_purchase(net, &weighted_request);
     let (fixed_result, _) = fixed.callback(net, &mut oracle, &fixed_request, true);
     let (weighted_result, _) = weighted.callback(net, &mut oracle, &weighted_request, true);
+    orao::upgrade_from(
+        net,
+        ".demo/vrf/pr20/gacha.so",
+        &[
+            pool(),
+            machine,
+            fixed.receipt,
+            fixed.result,
+            weighted.receipt,
+            weighted.result,
+        ],
+    );
     net.wait_slot(f_ticket.deadline_slot.max(w_ticket.deadline_slot));
     fixed.reject_refund(net);
     weighted.reject_refund(net);

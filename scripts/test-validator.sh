@@ -3,11 +3,13 @@ set -euo pipefail
 if [[ $# == 0 ]]; then
   bash scripts/vrf-fixtures.sh
   bash "$0" orao
-  exec bash "$0" magic
+  bash "$0" magic
+  exec bash "$0" ecvrf
 fi
 case "$1" in
   orao) suite=orao_upgrade_and_fifo_transactions ;;
   magic) suite=magicblock_purchases_outage_recovery_and_buyback ;;
+  ecvrf) suite=ecvrf_purchases_proof_delivery_and_refunds ;;
   *) exit 2 ;;
 esac
 shasum -a 256 -c tests/fixtures/web/SHA256SUMS
@@ -28,10 +30,13 @@ rpc="http://127.0.0.1:$port"
 solana-keygen new --no-bip39-passphrase --silent -o "$scratch/payer.json" >/dev/null
 payer=$(solana-keygen pubkey "$scratch/payer.json")
 program=$(bun -p "(await Bun.file('client/idl/payments.json').json()).address")
+gacha_image=.demo/vrf/pr18/inventory_draw.so
+if [[ "$1" == ecvrf ]]; then gacha_image=target/deploy/gacha.so; fi
+if [[ "$1" == magic ]]; then gacha_image=.demo/vrf/pr20/gacha.so; fi
 gacha_id=$(bun -p "(await Bun.file('client/idl/gacha.json').json()).address")
 solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" \
   --mint "$payer" --upgradeable-program "$program" target/deploy/payments.so "$payer" \
-  --upgradeable-program "$gacha_id" .demo/vrf/pr18/inventory_draw.so "$payer" \
+  --upgradeable-program "$gacha_id" "$gacha_image" "$payer" \
   --upgradeable-program 3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4 target/deploy/marketplace.so "$payer" \
   --upgradeable-program Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz .demo/vrf/cacbdd8213727fbf1747a52bb394a32f5f881e4d/target/deploy/solana_vrf_program.so "$payer" \
   --bpf-program VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y "$orao" \
@@ -61,6 +66,11 @@ if [[ "$1" == orao ]]; then
 fi
 if ! (cd tests/integration && cargo test --locked --test localnet "$suite" -- --ignored --exact --nocapture) | tee "$scratch/test.log"; then
   tail -50 "$scratch/index.log"
+  rg -i 'ELF|verification failed|unsupported program|failed to load' "$scratch/ledger/validator.log" | tail -15 || true
   exit 1
 fi
 grep -Fq "E2E PASS $suite:" "$scratch/test.log"
+
+if [[ "$1" != orao ]]; then
+  bun scripts/measure-vrf-costs.ts --test-log "$scratch/test.log"
+fi

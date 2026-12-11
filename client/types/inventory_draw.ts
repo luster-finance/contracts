@@ -162,6 +162,107 @@ export type InventoryDraw = {
       "args": []
     },
     {
+      "name": "configureEcvrf",
+      "discriminator": [
+        36,
+        229,
+        249,
+        244,
+        187,
+        15,
+        212,
+        103
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "inventory",
+            "machine"
+          ]
+        },
+        {
+          "name": "ecvrfConfig",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  99,
+                  118,
+                  114,
+                  102,
+                  45,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pool"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool"
+        },
+        {
+          "name": "inventory",
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "machine",
+          "optional": true
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "deployment",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "publicKey",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "createMachine",
       "discriminator": [
         68,
@@ -533,6 +634,80 @@ export type InventoryDraw = {
           }
         }
       ]
+    },
+    {
+      "name": "refundEcvrf",
+      "discriminator": [
+        147,
+        89,
+        91,
+        157,
+        222,
+        242,
+        157,
+        214
+      ],
+      "accounts": [
+        {
+          "name": "receipt",
+          "writable": true,
+          "relations": [
+            "record"
+          ]
+        },
+        {
+          "name": "record",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  99,
+                  118,
+                  114,
+                  102,
+                  45,
+                  114,
+                  101,
+                  99,
+                  111,
+                  114,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "receipt"
+              }
+            ]
+          }
+        },
+        {
+          "name": "inventory",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "machine",
+          "writable": true,
+          "optional": true
+        }
+      ],
+      "args": []
     },
     {
       "name": "refundMagic",
@@ -946,6 +1121,243 @@ export type InventoryDraw = {
           "type": {
             "option": "bytes"
           }
+        }
+      ]
+    },
+    {
+      "name": "requestEcvrf",
+      "discriminator": [
+        168,
+        128,
+        211,
+        64,
+        86,
+        180,
+        175,
+        209
+      ],
+      "accounts": [
+        {
+          "name": "buyer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "receipt",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  105,
+                  99,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "poolKey"
+              },
+              {
+                "kind": "account",
+                "path": "buyer"
+              },
+              {
+                "kind": "arg",
+                "path": "requestId"
+              }
+            ]
+          }
+        },
+        {
+          "name": "record",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  99,
+                  118,
+                  114,
+                  102,
+                  45,
+                  114,
+                  101,
+                  99,
+                  111,
+                  114,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "receipt"
+              }
+            ]
+          }
+        },
+        {
+          "name": "ecvrfConfig",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  99,
+                  118,
+                  114,
+                  102,
+                  45,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "poolKey"
+              }
+            ]
+          }
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "inventory",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "config",
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  97,
+                  105,
+                  100,
+                  45,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                107,
+                13,
+                124,
+                116,
+                136,
+                234,
+                42,
+                43,
+                100,
+                119,
+                57,
+                34,
+                177,
+                22,
+                61,
+                89,
+                113,
+                35,
+                166,
+                37,
+                64,
+                40,
+                161,
+                163,
+                143,
+                66,
+                142,
+                36,
+                36,
+                102,
+                224,
+                189
+              ]
+            }
+          }
+        },
+        {
+          "name": "machine",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "paymentMint",
+          "optional": true
+        },
+        {
+          "name": "buyerToken",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "escrowToken",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "tokenProgram",
+          "optional": true
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "poolKey",
+          "type": "pubkey"
+        },
+        {
+          "name": "requestId",
+          "type": {
+            "array": [
+              "u8",
+              16
+            ]
+          }
+        },
+        {
+          "name": "quote",
+          "type": "bytes"
         }
       ]
     },
@@ -1527,6 +1939,133 @@ export type InventoryDraw = {
       "args": []
     },
     {
+      "name": "settleEcvrf",
+      "discriminator": [
+        239,
+        77,
+        18,
+        221,
+        216,
+        220,
+        175,
+        175
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "receipt",
+          "writable": true,
+          "relations": [
+            "record"
+          ]
+        },
+        {
+          "name": "record",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  99,
+                  118,
+                  114,
+                  102,
+                  45,
+                  114,
+                  101,
+                  99,
+                  111,
+                  114,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "receipt"
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyer",
+          "relations": [
+            "receipt"
+          ]
+        },
+        {
+          "name": "inventory",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "machine",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "prize",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "rentPayer",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "core",
+          "accounts": [
+            {
+              "name": "asset",
+              "writable": true
+            },
+            {
+              "name": "coreProgram",
+              "address": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
+            },
+            {
+              "name": "collection",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "proof",
+          "type": {
+            "array": [
+              "u8",
+              80
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "settleMagic",
       "discriminator": [
         30,
@@ -1727,6 +2266,32 @@ export type InventoryDraw = {
   ],
   "accounts": [
     {
+      "name": "ecvrfConfig",
+      "discriminator": [
+        200,
+        55,
+        36,
+        4,
+        227,
+        185,
+        82,
+        236
+      ]
+    },
+    {
+      "name": "ecvrfRecord",
+      "discriminator": [
+        69,
+        172,
+        195,
+        91,
+        56,
+        191,
+        49,
+        224
+      ]
+    },
+    {
       "name": "machine",
       "discriminator": [
         25,
@@ -1856,6 +2421,45 @@ export type InventoryDraw = {
         94,
         93,
         75
+      ]
+    },
+    {
+      "name": "ecvrfBound",
+      "discriminator": [
+        179,
+        84,
+        215,
+        200,
+        126,
+        98,
+        8,
+        219
+      ]
+    },
+    {
+      "name": "ecvrfConfigured",
+      "discriminator": [
+        106,
+        210,
+        100,
+        16,
+        66,
+        112,
+        54,
+        159
+      ]
+    },
+    {
+      "name": "ecvrfDelivered",
+      "discriminator": [
+        15,
+        224,
+        217,
+        1,
+        88,
+        45,
+        136,
+        32
       ]
     },
     {
@@ -2320,6 +2924,351 @@ export type InventoryDraw = {
           },
           {
             "name": "deadlineSlot",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ecvrfBound",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "receipt",
+            "type": "pubkey"
+          },
+          {
+            "name": "deployment",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "publicKey",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "snapshot",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "available",
+            "type": {
+              "array": [
+                "u128",
+                4
+              ]
+            }
+          },
+          {
+            "name": "weights",
+            "type": {
+              "array": [
+                "u32",
+                4
+              ]
+            }
+          },
+          {
+            "name": "quoteBinding",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "quoteDigest",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "acceptedSlot",
+            "type": "u64"
+          },
+          {
+            "name": "timeout",
+            "type": "u64"
+          },
+          {
+            "name": "proceeds",
+            "type": "pubkey"
+          },
+          {
+            "name": "poolMint",
+            "type": "pubkey"
+          },
+          {
+            "name": "poolPrice",
+            "type": "u64"
+          },
+          {
+            "name": "quoteSigner",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ecvrfConfig",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "deployment",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "publicKey",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ecvrfConfigured",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "deployment",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "publicKey",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ecvrfDelivered",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "receipt",
+            "type": "pubkey"
+          },
+          {
+            "name": "asset",
+            "type": "pubkey"
+          },
+          {
+            "name": "prize",
+            "type": "pubkey"
+          },
+          {
+            "name": "tier",
+            "type": "u8"
+          },
+          {
+            "name": "position",
+            "type": "u8"
+          },
+          {
+            "name": "proof",
+            "type": {
+              "array": [
+                "u8",
+                80
+              ]
+            }
+          },
+          {
+            "name": "output",
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
+          },
+          {
+            "name": "commitment",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ecvrfRecord",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "receipt",
+            "type": "pubkey"
+          },
+          {
+            "name": "deployment",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "publicKey",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "snapshot",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "quoteDigest",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "acceptedSlot",
+            "type": "u64"
+          },
+          {
+            "name": "timeout",
+            "type": "u64"
+          },
+          {
+            "name": "poolMint",
+            "type": "pubkey"
+          },
+          {
+            "name": "poolPrice",
+            "type": "u64"
+          },
+          {
+            "name": "settlement",
+            "type": {
+              "option": {
+                "defined": {
+                  "name": "ecvrfSettlement"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ecvrfSettlement",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "proof",
+            "type": {
+              "array": [
+                "u8",
+                80
+              ]
+            }
+          },
+          {
+            "name": "output",
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
+          },
+          {
+            "name": "commitment",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "prize",
+            "type": "pubkey"
+          },
+          {
+            "name": "slot",
             "type": "u64"
           }
         ]

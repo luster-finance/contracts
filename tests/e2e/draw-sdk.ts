@@ -5,6 +5,16 @@ import { Connection, Ed25519Program, Keypair, PublicKey } from '@solana/web3.js'
 import {
   claimTicketInstruction,
   encodeBuybackOffer,
+  encodeEcvrfQuote,
+  requestEcvrfInstructions,
+  settleEcvrfInstruction,
+  refundEcvrfInstruction,
+  verifyEcvrfDelivery,
+  verifyEcvrfFinalizedAward,
+  verifyEcvrfFinalizedDelivery,
+  type EcvrfAdmission,
+  type EcvrfCandidate,
+  type EcvrfDelivery,
   encodeInventoryQuote,
   encodeMachineQuote,
   encodeMagicQuote,
@@ -21,6 +31,7 @@ import previousIdl from '../../client/idl/inventory_draw.json';
 import { inventoryProgram, nextSettlement as previousSettlement } from '../../client/inventory-draw.mjs';
 import { initializePaidInstruction, updatePaidConfigInstruction } from '../../client/payments.mjs';
 import type { Gacha } from '../../client/types/gacha';
+import { proveEcvrfAdmission } from '../../scripts/ecvrf-prover';
 import type { InventoryDraw } from '../../client/types/inventory_draw';
 
 // Rust supplies the scenario, signs the transaction and checks the finalized result.
@@ -69,6 +80,78 @@ async function magicRequest() {
 }
 
 const builders = {
+  'ecvrf purchase': async () => {
+    const fields = quoteFields();
+    const pool = publicKey('pool');
+    const quote = await encodeEcvrfQuote(connection, pool, fields);
+    return requestEcvrfInstructions(connection, pool, fields.buyer, fields.requestId, signed(quote));
+  },
+  'ecvrf delivery': async () => {
+    const proof = Buffer.from(String(args.proof), 'hex');
+    const instruction = await settleEcvrfInstruction(
+      connection,
+      publicKey('payer'),
+      publicKey('receipt'),
+      proof,
+    );
+    return instruction ? [instruction] : [];
+  },
+  'ecvrf refund': async () => [
+    await refundEcvrfInstruction(connection, publicKey('pool'), publicKey('receipt')),
+  ],
+  'ecvrf replay': async () => {
+    const { admission, candidates, settlement } = args.ecvrf as {
+      admission: EcvrfAdmission;
+      candidates: EcvrfCandidate[];
+      settlement: EcvrfDelivery | null;
+    };
+    if (!settlement) {
+      const proof = await proveEcvrfAdmission(connection, admission, Buffer.alloc(32, 79));
+      assert.equal(Buffer.from(proof).toString('hex'), args.proof);
+    } else {
+      assert.equal(
+        (await verifyEcvrfFinalizedDelivery(connection, admission, settlement, candidates)).asset,
+        settlement.asset,
+      );
+      const { award, candidateInventory } = await verifyEcvrfFinalizedAward(
+        connection,
+        admission,
+        settlement,
+      );
+      assert.equal(award.asset, settlement.asset);
+      assert.equal(candidateInventory, 'unavailable');
+      await assert.rejects(
+        verifyEcvrfFinalizedAward(connection, admission, { ...settlement, signature: admission.signature }),
+        /differs from finalized receipt and transaction/,
+      );
+      await assert.rejects(
+        verifyEcvrfFinalizedDelivery(connection, admission, settlement, []),
+        /Incomplete snapshot candidates/,
+      );
+      assert.throws(() =>
+        verifyEcvrfDelivery(admission, { ...settlement, proof: '00'.repeat(80) }, candidates),
+      );
+      assert.throws(() =>
+        verifyEcvrfDelivery(admission, { ...settlement, output: '00'.repeat(64) }, candidates),
+      );
+      assert.throws(() =>
+        verifyEcvrfDelivery(admission, { ...settlement, commitment: '00'.repeat(32) }, candidates),
+      );
+      assert.throws(() =>
+        verifyEcvrfDelivery(admission, { ...settlement, asset: admission.buyer }, candidates),
+      );
+      assert.throws(() => verifyEcvrfDelivery(admission, { ...settlement, position: 128 }, candidates));
+      assert.throws(() => verifyEcvrfDelivery(admission, settlement, candidates.slice(1)));
+      for (const field of ['input', 'snapshot', 'publicKey'] as const)
+        assert.throws(() =>
+          verifyEcvrfDelivery({ ...admission, [field]: '00'.repeat(32) }, settlement, candidates),
+        );
+      assert.throws(() =>
+        verifyEcvrfDelivery({ ...admission, quoteSignature: '00'.repeat(64) }, settlement, candidates),
+      );
+    }
+    return [];
+  },
   'magic purchase': magicRequest,
   'magic rejects pending ORAO': async () => {
     await assert.rejects(magicRequest(), /pending ORAO/);

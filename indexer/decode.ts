@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import bs58 from 'bs58';
-import { PublicKey } from '@solana/web3.js';
+import { Ed25519Program, PublicKey } from '@solana/web3.js';
 import { z } from 'zod';
 import gacha from '../client/idl/gacha.json';
 import { coreProgram } from '../client/payments.mjs';
-import { oraoProgram } from '../client/gacha.mjs';
+import { ecvrfQuoteSignature, oraoProgram } from '../client/gacha.mjs';
 import { decodeEvent, type MachineEvent } from './events';
 import type { Payment } from './model';
 
@@ -32,6 +32,10 @@ const poolInstructions = gacha.instructions.filter((i) =>
 );
 const machineInstructions = new Map(
   Object.entries({
+    configure_ecvrf: 'EcvrfConfigured',
+    request_ecvrf: 'EcvrfBound',
+    settle_ecvrf: 'EcvrfDelivered',
+    refund_ecvrf: 'DrawRefunded',
     request_magic: 'MagicBound',
     record_magic: 'MagicDelivery',
     settle_magic: 'MagicFixedSettled',
@@ -61,7 +65,13 @@ const fulfillTag = createHash('sha256').update('event:Fulfill').digest().subarra
 const native: Payment = { mint: '11111111111111111111111111111111', amount: '0' };
 export type Fact =
   | { kind: 'market'; event: MarketEvent }
-  | { kind: 'machine'; event: MachineEvent }
+  | { kind: 'machine'; event: Exclude<MachineEvent, { kind: 'EcvrfBound' }> }
+  | {
+      kind: 'ecvrfAdmission';
+      event: Extract<MachineEvent, { kind: 'EcvrfBound' }>;
+      quote: string;
+      quoteSignature: string;
+    }
   | { kind: 'initialize'; id: string }
   | { kind: 'seed'; pool: string; asset: string; serial: number; name: string }
   | {
@@ -142,7 +152,10 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
   ];
   if (!addresses.some((key) => watched.has(key))) return [];
   const inner = new Map((tx.meta.innerInstructions ?? []).map((i) => [i.index, i.instructions]));
-  const instructions = tx.transaction.message.instructions.flatMap((i, n) => [i, ...(inner.get(n) ?? [])]);
+  const top = tx.transaction.message.instructions;
+  const instructions = top.flatMap((i, n) =>
+    [i, ...(inner.get(n) ?? [])].map((ix) => ({ ...ix, parent: n })),
+  );
   if (
     known &&
     tx.meta.innerInstructions &&
@@ -163,6 +176,7 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
     actions: Action[];
     expected?: string;
     marketInstruction?: Buffer;
+    ecvrfQuote?: { quote: Buffer; verifier: Buffer };
     emitted: string[];
   }[] = [];
   const committed: Action[] = [];
@@ -180,11 +194,20 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
       const i = instructions[cursor++];
       if (!i) throw Error('RPC trace does not match instruction list');
       const bytes = watched.has(program) ? Buffer.from(bs58.decode(i.data)) : Buffer.alloc(0);
+      const expected =
+        program === gacha.address ? machineInstructions.get(bytes.subarray(0, 8).toString('hex')) : undefined;
+      const predecessor = top[i.parent - 1];
       frames.push({
         program,
-        expected:
-          program === gacha.address
-            ? machineInstructions.get(bytes.subarray(0, 8).toString('hex'))
+        expected,
+        ecvrfQuote:
+          expected === 'EcvrfBound' &&
+          predecessor &&
+          addresses[predecessor.programIdIndex] === Ed25519Program.programId.toBase58()
+            ? {
+                quote: bytes.subarray(60, 60 + bytes.readUInt32LE(56)),
+                verifier: Buffer.from(bs58.decode(predecessor.data)),
+              }
             : undefined,
         marketInstruction: program === marketProgram ? bytes : undefined,
         emitted: [],
@@ -217,6 +240,8 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
           });
         if (frame.expected)
           frame.actions.push(() => {
+            if (frame.expected === 'EcvrfBound' && frame.emitted.join() !== 'DrawRequested,EcvrfBound')
+              throw Error('Incomplete ECVRF admission events');
             if (!frame.emitted.includes(frame.expected!))
               throw Error('Missing machine event ' + frame.expected);
             return [];
@@ -227,6 +252,19 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
       frame.actions.push(() => {
         const event = decodeEvent(Buffer.from(line.slice(14), 'base64'));
         frame.emitted.push(event.kind);
+        if (event.kind === 'EcvrfBound') {
+          if (!frame.ecvrfQuote) throw Error('Missing ECVRF purchase quote');
+          const { quote, verifier } = frame.ecvrfQuote;
+          const quoteSignature = ecvrfQuoteSignature(verifier, quote, bs58.decode(event.quoteSigner));
+          return [
+            {
+              kind: 'ecvrfAdmission',
+              event,
+              quote: quote.toString('hex'),
+              quoteSignature: quoteSignature.toString('hex'),
+            },
+          ];
+        }
         return [{ kind: 'machine', event }];
       });
     } else if (frame.program === marketProgram && line.startsWith('Program data: ')) {

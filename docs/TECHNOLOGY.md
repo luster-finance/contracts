@@ -23,6 +23,8 @@ The Gacha ABI check, also run by `just test-unit` and `just verify`, loads the o
 
 The [MagicBlock protocol and localnet guide](MAGICBLOCK.md) lists the quote commitment, callback authority, refund deadline and pinned upstream build. The public clients retain their ORAO entry points.
 
+For [ECVRF](LUS-97-design.md), the pool admin fixes one public key and deployment ID per pool. The prover and relayer can run separately. Gacha verifies the proof with Agave curve and hashing syscalls and commits the result atomically with Core custody transfer. Run `just verify` with Agave 4.4.2 to match CI and the local test validator. Coordinate the quote issuer, SDK, indexer history start slot and Web routing before enabling the new route.
+
 ## Cluster cutover
 
 The recorded Devnet deployment has 100 pre-minted Core assets and a sealed root. Its first confirmed transfer awarded serial 10. Its recorded metadata URLs, names, root, signatures and randomness are immutable evidence. [Deployment, mint manifest and proofs](https://github.com/luster-finance/contracts/tree/b8907b97675587d2180729f8c69209019826a218/client)

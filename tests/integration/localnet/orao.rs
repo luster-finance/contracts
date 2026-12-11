@@ -308,7 +308,11 @@ fn sdk_purchase(
 }
 
 pub fn upgrade(net: &Localnet, keys: &[Pubkey]) {
-    let old = Localnet::root().join(".demo/vrf/pr18/inventory_draw.so");
+    upgrade_from(net, ".demo/vrf/pr18/inventory_draw.so", keys);
+}
+
+pub fn upgrade_from(net: &Localnet, fixture: &str, keys: &[Pubkey]) {
+    let old = Localnet::root().join(fixture);
     let current = Localnet::root().join("target/deploy/gacha.so");
     let wallet = std::env::var("ANCHOR_WALLET").unwrap();
     let image = std::path::PathBuf::from(&wallet).with_file_name("program-dump.so");
@@ -377,9 +381,9 @@ pub fn upgrade(net: &Localnet, keys: &[Pubkey]) {
     assert_eq!(net.account(DRAW, "finalized"), program);
     assert_eq!(net.accounts(keys, "finalized"), before);
     tx.report(
-        "upgraded old SBF with pending ORAO orders",
+        "upgraded Gacha SBF with pending orders",
         json!({"program":identifier,"programData":program_data,"authority":authority,
-            "preserved":keys.iter().map(ToString::to_string).collect::<Vec<_>>()}),
+            "fixture":fixture,"preserved":keys.iter().map(ToString::to_string).collect::<Vec<_>>()}),
     );
 }
 

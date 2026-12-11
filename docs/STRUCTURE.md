@@ -13,6 +13,8 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 
 The opt-in [MagicBlock route](MAGICBLOCK.md) lives in [magic.rs](../programs/gacha/src/magic.rs). It records verified output separately from prize transfer and uses ticket escrow for fixed and weighted purchases.
 
+The [ECVRF purchase route](LUS-97-design.md) lives in [ecvrf.rs](../programs/gacha/src/ecvrf.rs). The [reference prover](../scripts/ecvrf-prover.ts) consumes finalized admissions. The indexer projects the versioned purchase and delivery proof.
+
 ## Inventory settlement
 
 The fixed inventory's `settle` handler in [lib.rs](../programs/gacha/src/lib.rs) checks the FIFO head, ORAO proof and selected asset PDA. The weighted machine's `fulfill` handler in [tickets.rs](../programs/gacha/src/tickets.rs) checks the pending ticket, ORAO proof and registered prize. Both allow any payer to deliver the prize to the buyer on the receipt.
@@ -28,6 +30,7 @@ The fixed inventory's `settle` handler in [lib.rs](../programs/gacha/src/lib.rs)
 - [Signed payments and quote configuration](../client/PAID-DRAW.md).
 - [Inventory reservations, oracle proofs and escrow transfers](../client/INVENTORY-DRAW.md).
 - [Weighted machine instructions, signed quotes, odds and event contract](../client/MACHINES.md).
+- [ECVRF wire format, evidence sources and purchase builders](LUS-97-design.md#proof-wire-format-version-1).
 
 `client/payments.mts` and `client/gacha.mts` are the SDK sources. The checked-in `.mjs` files serve JavaScript consumers. Web uses TypeScript copies with local imports and vendors the IDLs. `scripts/test-validator.sh` owns local validator startup and cleanup.
 
