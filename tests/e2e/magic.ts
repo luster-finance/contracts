@@ -394,12 +394,13 @@ async function untilDeadline(orders: Order[]) {
     await Bun.sleep(300);
   }
 }
-async function claim(o: Order, recipient: PublicKey, refunded: boolean) {
+async function claim(o: Order, recipient: PublicKey, refunded: boolean, outcomeSignature: string) {
   const ix = await claimTicketInstruction(c, o.receipt);
   const native = o.m.equals(nativeMint);
   const before = native ? await balance(o.receipt) : await accountBalance(o.m, recipient);
   const signature = await send([admin], ix);
-  const tx = await finalized(signature);
+  const [tx, outcome] = await Promise.all([finalized(signature), finalized(outcomeSignature)]);
+  assert.notEqual(signature, outcomeSignature);
   if (native) {
     const index = tx.transaction.message.staticAccountKeys.findIndex((k) => k.equals(recipient));
     assert.ok(index >= 0);
@@ -414,11 +415,15 @@ async function claim(o: Order, recipient: PublicKey, refunded: boolean) {
   }
   const indexed = await waitForSnapshot<Draw>(
     '/draws/' + o.receipt,
-    (d) => d.signature === signature,
+    (d) => d.claim?.signature === signature,
     tx.slot,
   );
   assert.equal(indexed.status, refunded ? 'refunded' : 'settled');
+  assert.equal(indexed.signature, outcomeSignature);
+  assert.equal(indexed.updatedSlot, outcome.slot);
   assert.deepEqual(indexed.claim, {
+    signature,
+    slot: tx.slot,
     recipient: recipient.toBase58(),
     refunded,
     payment: { mint: o.m.toBase58(), amount: price.toString() },
@@ -431,6 +436,12 @@ async function claim(o: Order, recipient: PublicKey, refunded: boolean) {
     recipient.toBase58(),
     price.toString(),
     refunded ? 'refund' : 'proceeds',
+    'claim slot',
+    tx.slot,
+    'draw transaction',
+    outcomeSignature,
+    'slot',
+    outcome.slot,
   );
 }
 
@@ -478,7 +489,7 @@ try {
   );
   await assert.rejects(send([admin], win.instruction), /WaitForHead|InvalidState/);
   await assert.rejects(send([admin], wix), /InvalidState|AccountNotInitialized/);
-  await Promise.all([claim(fixed, treasury, false), claim(weighted, treasury, false)]);
+  await Promise.all([claim(fixed, treasury, false, fSig), claim(weighted, treasury, false, wSig)]);
   console.log('Finalized delivery', fSig, wSig, fAsset.toString(), wAsset.toString());
   await stop();
   const fixedToken = await purchase(poolAddress, token22),
@@ -507,7 +518,7 @@ try {
       sig = await send([admin], ix);
     await finalized(sig);
     await assert.rejects(send([admin], ix), /InvalidState/);
-    await claim(o, wallet, true);
+    await claim(o, wallet, true, sig);
   }
   // Leave the FIFO head expired but unrefunded, and refund the later reservation first.
   await Promise.all([refund(fixedSol), refund(weightedToken)]);
@@ -550,9 +561,10 @@ try {
   assert.equal(weightedPool.open, true);
   const next = await nextSettlement(c, owner);
   assert.ok(next && next.receipt.equals(newOrder.receipt));
-  await finalized(await send([admin], next.instruction));
+  const nextSig = await send([admin], next.instruction);
+  await finalized(nextSig);
   assert.equal(await ownerOf(next.asset), wallet.toString());
-  await claim(newOrder, treasury, false);
+  await claim(newOrder, treasury, false, nextSig);
   console.log(
     'E2E PASS MagicBlock fixed and weighted purchases, delayed claims, outage refunds and late official callbacks',
   );

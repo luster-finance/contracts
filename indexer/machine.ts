@@ -177,20 +177,6 @@ export function projectMachine(
       save({ ...pool, refunded: (pool.refunded ?? 0) + 1 });
       break;
     }
-    case 'PaymentClaimed': {
-      const draw = db.require('draw', e.receipt);
-      db.put(slot, 'draw', {
-        ...draw,
-        updatedSlot: slot,
-        signature,
-        claim: {
-          recipient: e.recipient,
-          refunded: e.refunded,
-          payment: { mint: e.payment_mint, amount: e.amount },
-        },
-      });
-      break;
-    }
     case 'TreasuryWithdrawn':
       save({
         ...pool,

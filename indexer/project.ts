@@ -55,6 +55,22 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
         db.put(slot, 'draw', { ...db.require('draw', e.receipt), selectionInventory: e.before });
         return;
       }
+      if (e.kind === 'PaymentClaimed') {
+        const draw = db.require('draw', e.receipt);
+        const claim = {
+          recipient: e.recipient,
+          refunded: e.refunded,
+          payment: { mint: e.payment_mint, amount: e.amount },
+        };
+        db.put(
+          slot,
+          'draw',
+          draw.provider === 'magicblock'
+            ? { ...draw, claim: { ...claim, signature, slot } }
+            : { ...draw, signature, updatedSlot: slot, claim },
+        );
+        return;
+      }
       if (e.kind !== 'PoolCreated' && db.get('pool', e.pool)?.kind === 'inventory') {
         const pool = db.require('pool', e.pool);
         if (e.kind === 'DrawRequested') {
@@ -94,18 +110,6 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
           const updated = { ...pool, refunded, open: pool.requested - refunded < pool.capacity };
           db.put(slot, 'pool', updated);
           preview(db, slot, updated);
-        } else if (e.kind === 'PaymentClaimed') {
-          const draw = db.require('draw', e.receipt);
-          db.put(slot, 'draw', {
-            ...draw,
-            signature,
-            updatedSlot: slot,
-            claim: {
-              recipient: e.recipient,
-              refunded: e.refunded,
-              payment: { mint: e.payment_mint, amount: e.amount },
-            },
-          });
         }
         return;
       }

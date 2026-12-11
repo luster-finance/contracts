@@ -195,3 +195,83 @@ test('restart, atomic block failure, fork replacement and finality floor', () =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a fixed draw keeps the refund transaction after payment is claimed', () => {
+  const db = new Store(':memory:', 'unit', 1);
+  const pool = 'pool',
+    receipt = 'draw',
+    buyer = 'buyer';
+  const payment = { mint: 'currency', amount: '100' };
+  const events: Fact[][] = [
+    [{ kind: 'initialize', id: pool }],
+    [
+      {
+        kind: 'request',
+        pool,
+        id: receipt,
+        buyer,
+        requestId: 'id',
+        randomness: 'result',
+        asset: null,
+        payment,
+      },
+      {
+        kind: 'machine',
+        event: {
+          kind: 'MagicBound',
+          pool,
+          receipt,
+          queue: 'queue',
+          root: 'root',
+          available: ['1'],
+          weights: [],
+        },
+      },
+    ],
+    [
+      {
+        kind: 'machine',
+        event: {
+          kind: 'DrawRefunded',
+          pool,
+          receipt,
+          buyer,
+          seed: 'seed',
+          randomness: 'result',
+          payment_mint: payment.mint,
+          amount: payment.amount,
+          deadline_slot: '3',
+        },
+      },
+    ],
+    [
+      {
+        kind: 'machine',
+        event: {
+          kind: 'PaymentClaimed',
+          pool,
+          receipt,
+          buyer,
+          recipient: buyer,
+          payment_mint: payment.mint,
+          amount: payment.amount,
+          refunded: true,
+        },
+      },
+    ],
+  ];
+  for (const [i, facts] of events.entries()) {
+    db.apply({
+      slot: i + 1,
+      hash: String(i + 1),
+      parent: { slot: i, hash: String(i) },
+      transactions: [{ signature: 'tx' + (i + 1), facts }],
+    });
+  }
+  expect(db.require('draw', receipt)).toMatchObject({
+    signature: 'tx3',
+    updatedSlot: 3,
+    claim: { signature: 'tx4', slot: 4 },
+  });
+  db.db.close();
+});
