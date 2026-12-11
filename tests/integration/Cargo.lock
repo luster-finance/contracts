@@ -1133,19 +1133,29 @@ name = "contract-integration"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",
+ "base64 0.22.1",
  "bincode",
  "gacha",
  "litesvm",
  "marketplace",
  "mpl-core",
+ "orao-solana-vrf",
  "payments",
+ "reqwest",
+ "serde_json",
+ "solana-compute-budget-interface",
  "solana-instruction 3.5.1",
  "solana-keypair",
  "solana-message 4.6.0",
  "solana-sdk-ids",
+ "solana-sha256-hasher",
  "solana-signer",
+ "solana-system-interface 3.3.0",
  "solana-transaction 4.3.0",
  "solana-transaction-error",
+ "spl-associated-token-account-interface",
+ "spl-token-2022-interface",
+ "spl-token-interface",
 ]
 
 [[package]]
@@ -4499,6 +4509,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef4b58f6d685adebefc945f28cf051cf3c11e295233e6dd3adfc0a71c3c6fb76"
 dependencies = [
  "blake3",
+ "serde",
+ "serde_derive",
  "solana-address 2.8.0",
  "solana-hash 4.6.0",
  "solana-instruction 3.5.1",
@@ -5447,6 +5459,8 @@ version = "4.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "444a979f617ef7ed4e01aa228800df52d0af55f533e1840e8d48d468e607885f"
 dependencies = [
+ "serde",
+ "serde_derive",
  "solana-address 2.8.0",
  "solana-hash 4.6.0",
  "solana-instruction 3.5.1",
