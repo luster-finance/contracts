@@ -4,6 +4,7 @@ const required = [
   'free inventory draw',
   'SOL inventory draw',
   'SPL inventory draw',
+  'Token-2022 inventory draw',
   'transfer-fee rollback',
   'weighted prize and proceeds',
   'weighted buyback',

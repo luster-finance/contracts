@@ -9,19 +9,19 @@
 
 The integration crate has its own lockfile and Rust 1.98.0 toolchain. Its native VM dependencies stay outside the SBF dependency graph. Each case loads the built programs by ID, seeds the loader's genesis upgrade authority and funds ephemeral signers. Application accounts are created by invoking the deployed instructions. Core creates the collection and asset used in custody checks. Only the test validator has an ORAO network and local oracle fulfiller.
 
-The validator harness verifies fixture hashes and provides ephemeral wallets, RPC and indexer ports. Set `DEMO_NFT_LOCAL_PORT` for concurrent runs. `Anchor.toml` points to the same Bun E2E entry point; the recommended just recipe provisions its dependencies and HTTP service.
+The validator harness verifies fixture hashes and provides ephemeral wallets, RPC and indexer ports. Set `DEMO_NFT_LOCAL_PORT` for concurrent runs. `anchor run test` invokes `just test-e2e`, which builds and provisions its own local validator, authorities, and HTTP service. No pre-existing RPC, indexer, or signing wallet is required.
 
 ## Public user flows
 
 | Client and flow | On-chain terminal state | Confirmed projection |
 | --- | --- | --- |
 | Inventory SDK: reserve free or pay in SOL, then resolve | Distinct FIFO receipts, oracle output, winner serial and Core ownership | ORAO SSE and draw GET, settlement signature, buyer inventory |
-| Inventory SDK: pay in SPL, then resolve | Exact treasury credit, settled paid receipt and buyer-owned asset | Pending payment amount and mint, settled draw by signature |
+| Inventory SDK: pay in SPL or extension-free Token-2022, then resolve | Exact treasury credit, settled paid receipt and buyer-owned asset | Pending payment amount and mint, settled draw by signature |
 | Inventory SDK: Token-2022 transfer-fee shortfall | Confirmed failed transaction; unchanged token balances and pool; receipt and randomness absent | A failed reservation creates no application event; the test reads the validator error and accounts |
 | Machine quote and replay SDK plus Anchor IDL: redeem prize, pay treasury, sell qualifying prize back | Escrow closure, asset delivery, buyback transfer and payout | Draw claim, buyback receipt, buyer and currency amount |
 | Machine IDL: reclaim timed-out SOL or Token-2022 ticket | Terminal refund and restored buyer principal | Refund entity and claim on the matching draw |
 | Web SOL builder: list, reprice, delist and buy | Core asset moves through escrow, payout recipients receive the documented splits | Listing status and price, confirmed sale signature and buyer/seller history |
-| Web SOL builder: fund and accept an item offer, including a listed item | Buyer owns asset, offer closed; listed-item acceptance combines delist and accept in one transaction | Offer and buyer activity, sale by signature |
+| Web SOL builder: fund and accept an item offer, including a listed item | Buyer owns asset; seller, treasury and both creators receive exact splits after fee and rent accounting. Listed-item acceptance combines delist and accept in one transaction | Offer and buyer activity, sale by signature |
 | Web SOL builder: cancel live offer or return expired orders | Bidder regains escrow and rent; expired asset returns to seller | Cancelled or expired order, wallet activity by signature |
 | Marketplace IDL: SPL and Token-2022 purchases, collection bids and cancellations | Exact payouts, owner change, vault closure and refund | Sale history, offer status and buyer activity |
 
@@ -46,7 +46,7 @@ The E2E case labels below refer to the [Inventory](../tests/e2e/inventory.ts), [
 | --- | --- | --- | --- |
 | `initialize` | Upgrade authority | LiteSVM inventory initialization + Inventory: buyer rejected with no pool or Core collection; authority creates both. | Authority transfer. |
 | `seed` | Pool admin | LiteSVM inventory + Inventory: non-admin leaves first asset absent and pool unchanged; admin seeds serials 1–100 and unlocks the full mask. | Out-of-order serial. |
-| `request` | Buyer; quote signer for paid draws | Inventory and Token reservations: concurrent reservations, signed SOL/SPL, expiry, duplicate, exhausted inventory. Submitted Token-2022 fee shortfall preserves balances, receipt, oracle and pool. | Successful fixed-pool Token-2022 payment. |
+| `request` | Buyer; quote signer for paid draws | Inventory and Token reservations: concurrent reservations, signed SOL, SPL and extension-free Token-2022, expiry, duplicate, exhausted inventory. Submitted Token-2022 fee shortfall preserves balances, receipt, oracle and pool. | Token mints with other extensions. |
 | `settle` | Any payer; recorded winner | Inventory: reverse oracle arrival, FIFO settlement, Core ownership, replay and retry. E2E checks the confirmed signature, asset and buyer. | Alternate settlement payer. |
 | `create_machine` | Upgrade authority and payer | Machine / poolCreated: regular wallet rejected, two independent machines created paused. | Distinct funding payer. |
 | `update_machine` | Machine admin | Machine / poolUpdated: invalid weights rejected; pause does not prevent settlement. | Admin and quote-key rotation. |

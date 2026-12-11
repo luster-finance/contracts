@@ -47,9 +47,12 @@ export async function testTokenReservations(
 ) {
   assert.equal(new URL(c.rpcEndpoint).hostname, '127.0.0.1');
   const amount = 2_500_000n;
-  let paidReceipt: PublicKey | undefined;
-  for (const tokenProgram of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
-    const feeMint = tokenProgram.equals(TOKEN_2022_PROGRAM_ID);
+  const paidReceipts: { receipt: PublicKey; tokenProgram: PublicKey }[] = [];
+  for (const [tokenProgram, feeMint] of [
+    [TOKEN_PROGRAM_ID, false],
+    [TOKEN_2022_PROGRAM_ID, false],
+    [TOKEN_2022_PROGRAM_ID, true],
+  ] as const) {
     const mint = Keypair.generate();
     const space = getMintLen(feeMint ? [ExtensionType.TransferFeeConfig] : []);
     const source = associatedTokenAddress(buyer.publicKey, mint.publicKey, tokenProgram);
@@ -114,7 +117,7 @@ export async function testTokenReservations(
     });
     const before = await readPool(c);
     assert.ok(before);
-    if (!feeMint) {
+    if (tokenProgram.equals(TOKEN_PROGRAM_ID)) {
       // Keep the real SPL accounts and request ID fixed while checking each signed field on-chain.
       const request = instructions[1];
       const coder = new Program<InventoryDraw>(inventory, { connection: c }).coder.instruction;
@@ -188,7 +191,7 @@ export async function testTokenReservations(
           { mint: mint.publicKey.toBase58(), amount: amount.toString() },
         ],
       );
-      paidReceipt = receipt;
+      paidReceipts.push({ receipt, tokenProgram });
       console.log(
         'Fixed inventory SPL reservation, treasury received',
         amount.toString(),
@@ -198,6 +201,6 @@ export async function testTokenReservations(
       );
     }
   }
-  assert.ok(paidReceipt);
-  return paidReceipt;
+  assert.equal(paidReceipts.length, 2);
+  return paidReceipts;
 }

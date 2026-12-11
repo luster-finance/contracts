@@ -1,3 +1,4 @@
+import { TOKEN_2022_PROGRAM_ID } from '@solana/spl-token';
 import { passed } from './outcomes';
 import { testMachines } from './machines';
 import { testTokenReservations } from './inventory-payments';
@@ -280,10 +281,10 @@ for (const address of pool.queue) {
 assert.equal(winners.size, 2);
 assert.equal(await nextSettlement(c, admin.publicKey), null);
 // Reserve every remaining ticket; the 101st request must fail before the oracle fee.
-const splReceipt = await testTokenReservations(c, admin, buyer, treasury.publicKey, (quote) =>
+const tokenReservations = await testTokenReservations(c, admin, buyer, treasury.publicKey, (quote) =>
   signBytes(admin, quote),
 );
-for (let i = 3; i < inventorySize; i += 3) {
+for (let i = winners.size + tokenReservations.length; i < inventorySize; i += 3) {
   const batch = await Promise.all(
     Array.from({ length: Math.min(3, inventorySize - i) }, () =>
       requestInstructions(c, buyer.publicKey, crypto.getRandomValues(new Uint8Array(16))),
@@ -302,19 +303,24 @@ console.log(
   'Inventory minted 100, validated concurrent free/paid reservations, reverse oracle fulfillment, FIFO transfer, retry and exhaustion.',
 );
 
-const pending = await readReceipt(c, splReceipt);
-assert.ok(pending);
-await fulfillOracle(Uint8Array.from(pending.seed), pending.randomness);
-const splSettlement = await nextSettlement(c, admin.publicKey);
-assert.ok(splSettlement && splSettlement.receipt.equals(splReceipt));
-const splSignature = await send(admin, splSettlement.instruction);
-const settled = await readReceipt(c, splReceipt);
-assert.ok(settled && settled.serial === splSettlement.serial);
-assert.equal((await readAsset(splSettlement.serial)).owner, buyer.publicKey.toBase58());
-await views.checkSettlement(
-  splReceipt.toBase58(),
-  splSignature,
-  splSettlement.asset.toBase58(),
-  buyer.publicKey.toBase58(),
-);
-passed('SPL inventory draw', splSignature);
+for (const { receipt: splReceipt, tokenProgram } of tokenReservations) {
+  const pending = await readReceipt(c, splReceipt);
+  assert.ok(pending);
+  await fulfillOracle(Uint8Array.from(pending.seed), pending.randomness);
+  const splSettlement = await nextSettlement(c, admin.publicKey);
+  assert.ok(splSettlement && splSettlement.receipt.equals(splReceipt));
+  const splSignature = await send(admin, splSettlement.instruction);
+  const settled = await readReceipt(c, splReceipt);
+  assert.ok(settled && settled.serial === splSettlement.serial);
+  assert.equal((await readAsset(splSettlement.serial)).owner, buyer.publicKey.toBase58());
+  await views.checkSettlement(
+    splReceipt.toBase58(),
+    splSignature,
+    splSettlement.asset.toBase58(),
+    buyer.publicKey.toBase58(),
+  );
+  passed(
+    tokenProgram.equals(TOKEN_2022_PROGRAM_ID) ? 'Token-2022 inventory draw' : 'SPL inventory draw',
+    splSignature,
+  );
+}

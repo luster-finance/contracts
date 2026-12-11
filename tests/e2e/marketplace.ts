@@ -365,6 +365,42 @@ const accept = (
     })
     .remainingAccounts(recipients(currency))
     .instruction();
+async function checkOfferSettlement(
+  signature: string,
+  offer: PublicKey,
+  extra: { listing?: PublicKey; vault?: PublicKey } = {},
+) {
+  const tx = await c.getTransaction(signature, {
+    commitment: 'confirmed',
+    maxSupportedTransactionVersion: 0,
+  });
+  assert.ok(tx?.meta && !tx.meta.err);
+  const { meta } = tx;
+  const balance = (key: PublicKey) => {
+    const i = tx.transaction.message.staticAccountKeys.findIndex((k) => k.equals(key));
+    assert.ok(i >= 0, 'Missing settlement account ' + key);
+    return {
+      before: meta.preBalances[i],
+      after: meta.postBalances[i],
+      delta: meta.postBalances[i] - meta.preBalances[i],
+    };
+  };
+  // The bidder recovers the offer rent, and the token vault rent for a token bid.
+  const order = balance(offer);
+  assert.equal(order.after, 0);
+  const offerRent = order.before - (extra.vault ? 0 : price.toNumber());
+  const vaultRent = extra.vault ? balance(extra.vault).before : 0;
+  if (extra.vault) assert.equal(balance(extra.vault).after, 0);
+  assert.equal(balance(buyer).delta, offerRent + vaultRent);
+  const listingRent = extra.listing ? balance(extra.listing).before : 0;
+  if (extra.listing) assert.equal(balance(extra.listing).after, 0);
+  assert.equal(balance(seller).delta + meta.fee - listingRent, extra.vault ? 0 : 92_503);
+  if (!extra.vault)
+    assert.deepEqual(
+      [treasury, first, last].map((key) => balance(key).delta),
+      [2500, 1650, 3350],
+    );
+}
 const other = await coin(),
   another = await coin();
 await assert.rejects(send([bidder], await make(1, other.asset, true, native)), /Target/);
@@ -393,6 +429,7 @@ const acceptSig = await send(
   ),
   ['offerAccepted', 'sold'],
 );
+await checkOfferSettlement(acceptSig, offerKey(1));
 await views.checkOffer(offerKey(1), buyer, 'filled', acceptSig, 'OfferAccepted');
 await views.checkSale(c, acceptSig, other.asset, buyer, seller);
 assert.equal(await owner(other.asset), buyer.toBase58());
@@ -426,6 +463,9 @@ const listedSale = await send(
 assert.equal(await owner(listedCoin.asset), buyer.toBase58());
 assert.equal(await web.readListing(listedCoin.asset), null);
 assert.equal(await web.readOffer(buyer, order), null);
+await checkOfferSettlement(listedSale, web.offerAddress(buyer, order), {
+  listing: listingKey(listedCoin.asset),
+});
 await views.checkOffer(web.offerAddress(buyer, order), buyer, 'filled', listedSale, 'OfferAccepted');
 await views.checkSale(c, listedSale, listedCoin.asset, buyer, seller);
 passed('Web SOL listed item offer acceptance', listedSale);
@@ -478,6 +518,8 @@ for (const tokenProgram of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
   await send([admin], await list(item, currency), ['listed']);
   await assert.rejects(send([bidder], await buy(item, native)), /Price/);
   const buySig = await send([bidder], await buy(item, currency), ['sold']);
+  assert.equal(await owner(item.asset), buyer.toBase58());
+  assert.equal(await c.getAccountInfo(listingKey(item.asset)), null);
   await views.checkSale(c, buySig, item.asset, buyer, seller, mint);
   assert.deepEqual(await Promise.all([seller, treasury, first, last].map(balance)), [
     92503n,
@@ -499,7 +541,14 @@ for (const tokenProgram of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
     tokenProgram,
   );
   const fresh = await coin();
+  const payees = [seller, treasury, first, last];
+  const balancesBefore = await Promise.all(payees.map(balance));
   const saleSig = await send([admin], await accept(nonce, fresh, currency), ['offerAccepted', 'sold']);
+  assert.deepEqual(
+    await Promise.all(payees.map(async (wallet, i) => (await balance(wallet)) - balancesBefore[i])),
+    [92_503n, 2500n, 1650n, 3350n],
+  );
+  await checkOfferSettlement(saleSig, offerKey(nonce), { vault: ata(currency, offerKey(nonce))! });
   assert.equal(await owner(fresh.asset), buyer.toBase58());
   await views.checkOffer(offerKey(nonce), buyer, 'filled', saleSig, 'OfferAccepted');
   assert.equal(await balance(buyer), 799994n);
