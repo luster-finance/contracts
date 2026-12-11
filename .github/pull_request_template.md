@@ -12,7 +12,11 @@
 
 ## Linked Issue
 
-<!-- Link the related Linear issue (LUS-123). If none is linked, write N/A and explain why. -->
+<!-- Replace the placeholder with the full URL of the related issue. If there is no issue yet, create one first.
+Linear example: https://linear.app/luster-finance/issue/LUS-123
+GitHub example: https://github.com/luster-finance/contracts/issues/123 -->
+
+Fixes https://linear.app/luster-finance/issue/LUS-<number>
 
 ## Visual Proof
 
