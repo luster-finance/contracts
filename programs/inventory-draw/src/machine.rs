@@ -1,5 +1,4 @@
 use anchor_lang::prelude::*;
-use solana_sha256_hasher::hashv;
 
 pub const TIERS: usize = 4;
 pub const POSITIONS: u8 = 128;
@@ -83,45 +82,8 @@ impl Machine {
         self.advance()
     }
     pub fn select(&self, output: &[u8; 64]) -> Result<(u8, u8)> {
-        let total: u64 = self
-            .policy
-            .weights
-            .iter()
-            .zip(self.available)
-            .filter(|(_, mask)| *mask != 0)
-            .map(|(w, _)| u64::from(*w))
-            .sum();
-        require!(total > 0, MachineError::Empty);
-        let mut ticket = sample(output, b"tier", total)?;
-        for (i, &mask) in self.available.iter().enumerate().filter(|(_, m)| **m != 0) {
-            let weight = u64::from(self.policy.weights[i]);
-            if ticket < weight {
-                let rank = sample(output, b"position", u64::from(mask.count_ones()))?;
-                let position = (0..POSITIONS)
-                    .filter(|p| mask & (1u128 << p) != 0)
-                    .nth(rank as usize)
-                    .ok_or(MachineError::InvalidPrize)?;
-                return Ok((i as u8, position));
-            }
-            ticket -= weight;
-        }
-        err!(MachineError::InvalidPrize)
+        crate::selection::weighted_position(output, &self.policy.weights, &self.available)
     }
-}
-
-// Reject the short prefix before reducing modulo n. One digest supplies four words.
-// Each rejection is below 2^-30 for the largest possible weight sum.
-fn sample(output: &[u8; 64], domain: &[u8], n: u64) -> Result<u64> {
-    let digest = hashv(&[b"luster-machine/select", domain, output]).to_bytes();
-    let threshold = n.wrapping_neg() % n;
-    digest
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|w| u64::from_le_bytes(*w))
-        .find(|w| *w >= threshold)
-        .map(|w| w % n)
-        .ok_or_else(|| error!(MachineError::SamplingExhausted))
 }
 
 #[account]

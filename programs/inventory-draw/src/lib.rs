@@ -1,16 +1,17 @@
 use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
-use mpl_core::instructions::{
-    CreateCollectionV2CpiBuilder, CreateV2CpiBuilder, TransferV1CpiBuilder,
-};
+use mpl_core::instructions::{CreateCollectionV2CpiBuilder, CreateV2CpiBuilder};
 use orao_solana_vrf::{self as vrf, state::RandomnessV2};
 use payments::PaidConfig;
 use solana_sha256_hasher::hashv;
 
+mod custody;
 pub mod events;
 pub mod machine;
 pub mod machine_accounts;
 mod registry;
+mod selection;
+mod settlement;
 mod tickets;
 use machine::Policy;
 use machine_accounts::*;
@@ -215,10 +216,7 @@ pub mod inventory_draw {
     /// Any payer can settle the head, even if the buyer is offline.
     pub fn settle(ctx: Context<Settle>) -> Result<()> {
         let a = ctx.accounts;
-        require!(
-            a.receipt.serial == 0 && a.pool.settled == a.receipt.sequence,
-            InventoryError::WaitForHead
-        );
+        a.pool.check_head(&a.receipt)?;
         let proof = a
             .randomness
             .fulfilled()
@@ -227,43 +225,13 @@ pub mod inventory_draw {
             proof.seed == a.receipt.seed && proof.client == a.receipt.buyer,
             InventoryError::WrongProof
         );
-        let serial = select(&proof.randomness, a.pool.available)?;
+        let serial = selection::fixed_serial(&proof.randomness, a.pool.available)?;
         let expected = Pubkey::find_program_address(&[b"coin", &[serial]], &crate::ID).0;
         require_keys_eq!(expected, a.asset.key(), InventoryError::WrongAsset);
-        TransferV1CpiBuilder::new(&a.core_program)
-            .asset(&a.asset)
-            .collection(Some(&a.collection))
-            .payer(&a.payer)
-            .authority(Some(&a.pool.to_account_info()))
-            .new_owner(&a.buyer)
-            .system_program(Some(&a.system_program))
-            .invoke_signed(&[&[b"pool", &[ctx.bumps.pool]]])?;
-        a.receipt.before = a.pool.available;
-        a.receipt.serial = serial;
-        a.pool.available &= !(1u128 << (serial - 1));
-        a.pool.settled += 1;
+        a.release_prize(ctx.bumps.pool)?;
+        a.pool.record_settlement(&mut a.receipt, serial);
         Ok(())
     }
-}
-
-// Reject the short prefix of the u32 domain, then map uniformly onto ascending live serials.
-fn select(output: &[u8; 64], mask: u128) -> Result<u8> {
-    let n = mask.count_ones();
-    require!(n > 0, InventoryError::SoldOut);
-    let threshold = n.wrapping_neg() % n;
-    for round in 0u32.. {
-        let hash = hashv(&[b"luster-inventory/select", output, &round.to_le_bytes()]).to_bytes();
-        for &bytes in hash.as_chunks::<4>().0 {
-            let value = u32::from_le_bytes(bytes);
-            if value >= threshold {
-                return (1..=SIZE)
-                    .filter(|i| mask & (1u128 << (i - 1)) != 0)
-                    .nth((value % n) as usize)
-                    .ok_or_else(|| error!(InventoryError::SoldOut));
-            }
-        }
-    }
-    unreachable!()
 }
 
 #[account]
