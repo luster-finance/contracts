@@ -64,7 +64,7 @@ test.each(['orao', 'magicblock'])('%s draw, claim and buyback history', async (p
     const f = facts[0];
     if (f.kind !== 'machine') throw Error('Expected machine event');
     expect(fixtures[i].name).toBe(f.event.kind);
-    if (f.event.kind === 'MagicDelivery') throw Error('Unexpected provider');
+    if (typeof f.event.pool !== 'string') throw Error('Unexpected provider');
     pool = f.event.pool;
     if (f.event.kind === 'DrawRequested' && provider === 'magicblock') {
       facts.push({

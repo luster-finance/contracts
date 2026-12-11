@@ -12,7 +12,11 @@ The addresses above belong to the recorded demo. Its sealed root and metadata di
 
 The [MagicBlock paid route](../docs/MAGICBLOCK.md) escrows the principal and can release a timed-out reservation. The following instructions describe ORAO purchases.
 
-## Integration
+## ECVRF purchases
+
+Use `encodeEcvrfQuote` and `requestEcvrfInstructions` from the canonical Gacha SDK. A separate `settleEcvrfInstruction` supplies the proof for atomic delivery. Read or replay it using the [ECVRF wire contract](../docs/LUS-97-design.md#proof-wire-format-version-1).
+
+## ORAO integration
 
 Use [the browser client](gacha.mjs) with [the Anchor IDL](idl/gacha.json). Persist a random 16-byte request ID before asking the buyer to sign. The receipt PDA is derived from `["request", buyer, requestId]`. Read it before retrying. An absent receipt means the reservation has not been observed. A receipt with serial 0 is pending. A positive serial identifies the coin awarded at settlement, whose present owner may change later.
 
@@ -20,7 +24,7 @@ Use [the browser client](gacha.mjs) with [the Anchor IDL](idl/gacha.json). Persi
 2. Submit all returned instructions in order. ORAO fulfills the request asynchronously. Call `nextSettlement(connection, payer)` to get the instruction for the oldest pending receipt. A null response means the queue is empty or its head is waiting for ORAO. A competing settler may finish first. Refresh the queue and the buyer's receipt after a failed or ambiguous confirmation.
 3. Read the settled receipt and derive its asset address with `assetAddress(serial)`. Asset PDAs use `["coin", serial as u8]`. Every asset links to the canonical collection through its Core update authority. Each award invokes Core TransferV1. Asset creation is available only to the seeding admin, in ascending order, until coin 100.
 
-## Inventory and randomness verification
+## ORAO inventory and randomness verification
 
 For each serial in ascending order, SHA-256 the raw UTF-8 bytes of its published JSON. Starting with 32 zero bytes, compute SHA-256 over the concatenation of ASCII `luster-inventory/inventory`, previous hash, serial byte, 32-byte asset address and metadata hash. Coin 100 seals this hash. The receipts commit to the sealed inventory and their queue positions before ORAO returns any output. Metadata uses schema `luster.demo-coin`. The manifest records the asset addresses, names, JSON and image hashes and mint signatures. The JSON and the image bytes can be checked again after mint.
 

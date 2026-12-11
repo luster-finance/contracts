@@ -70,7 +70,10 @@ pub fn claim(
         assert_eq!(tx.sol_delta(recipient), ticket.amount as i64);
         assert_eq!(tx.sol_delta(receipt), -(ticket.amount as i64));
     }
-    let magic = net.accounts(&[magic_result(receipt)], "finalized")[0].is_some();
+    let proof_draw = net
+        .accounts(&[magic_result(receipt), ecvrf_record(receipt)], "finalized")
+        .iter()
+        .any(Option::is_some);
     let draw = net.snapshot(&format!("/draws/{receipt}"), tx.slot, |draw| {
         draw["claim"]["recipient"] == recipient.to_string()
     });
@@ -78,7 +81,7 @@ pub fn claim(
         draw["status"],
         if refunded { "refunded" } else { "settled" }
     );
-    let (sig, slot) = if magic {
+    let (sig, slot) = if proof_draw {
         (&outcome.signature, outcome.slot)
     } else {
         (&tx.signature, tx.slot)
@@ -87,7 +90,7 @@ pub fn claim(
     assert_eq!(draw["updatedSlot"], slot);
     assert_eq!(draw["claim"]["payment"], payment(currency, ticket.amount));
     assert_eq!(draw["claim"]["refunded"], refunded);
-    if magic {
+    if proof_draw {
         assert_eq!(draw["claim"]["signature"], tx.signature);
         assert_eq!(draw["claim"]["slot"], tx.slot);
     } else {
@@ -109,7 +112,7 @@ pub fn claim(
     assert_eq!(failed.meta["err"], rejected.meta["err"]);
     tx.report(if refunded { "principal refund" } else { "proceeds claim" }, json!({
         "receipt":receipt.to_string(), "mint":currency.mint().to_string(), "recipient":recipient.to_string(),
-        "principal":ticket.amount, "balance_before":before, "balance_after":after, "returned_ata_rent":escrow_rent,
+        "principal":ticket.amount, "balance_before":before, "balance_after":after, "returned_ata_rent":escrow_rent, "escrow":currency.ata(receipt).map(|p|p.to_string()),
         "receipt_rent":receipt_rent, "outcome_signature":outcome.signature, "outcome_slot":outcome.slot,
         "rejected_replay":failed.signature, "rejected_replay_slot":failed.slot,
     }));
@@ -226,7 +229,7 @@ pub fn buyback(
     assert_eq!(indexed["slot"], tx.slot);
     assert_eq!(indexed["buyer"], net.buyer().to_string());
     assert_eq!(indexed["payment"], payment(currency, amount));
-    if claim["provider"] == "magicblock" {
+    if claim["provider"] == "magicblock" || claim["provider"] == "ecvrf" {
         assert_eq!(indexed["signature"], tx.signature);
         assert_eq!(draw["signature"], claim["signature"]);
     } else {
