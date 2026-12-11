@@ -7,37 +7,59 @@ jobs:
   linked-issue:
     runs-on: ubuntu-24.04
     steps:
+      - name: Install GitHub Flavored Markdown parser
+        run: |
+          if ! command -v cmark-gfm >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends cmark-gfm
+          fi
+
       - name: Require a full issue URL under Linked Issue
         shell: python3 {0}
         run: |
           import json
           import os
           import re
+          import subprocess
+          from html.parser import HTMLParser
           from pathlib import Path
 
-          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          body = re.sub(r"<!--.*?(?:-->|\Z)", "", event["pull_request"]["body"] or "", flags=re.S)
           issue_url = re.compile(
-              r"(?:^|[\s(<])https://(?:github\.com/luster-finance/[\w.-]+/issues/[1-9][0-9]*"
-              r"|linear\.app/luster-finance/issue/LUS-[1-9][0-9]*(?:/[^/?#\s<>)]+)?)/?"
-              r"(?:[?#][^\s<>)]*)?(?=[.,;!?]?(?:$|[\s>)]))"
+              r"https://(?:github\.com/luster-finance/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*"
+              r"|linear\.app/luster-finance/issue/LUS-[1-9][0-9]*(?:/[^/?#\s]+)?)/?(?:[?#]\S*)?"
           )
-          linked_issue = False
-          closing_fence = None
-          for line in body.splitlines():
-              line = line.expandtabs(4)
-              if closing_fence:
-                  if closing_fence.fullmatch(line):
-                      closing_fence = None
-                  continue
-              marker = re.match(r" {0,3}(`{3,}|~{3,})", line)
-              if marker:
-                  closing_fence = re.compile(r" {0,3}" + marker[1] + marker[1][0] + r"*\s*")
-              elif re.match(r" {0,3}#{1,2}(?: |$)", line):
-                  linked_issue = re.fullmatch(r" {0,3}## +Linked Issue(?: +#+)? *", line) is not None
-              elif linked_issue and not line.startswith("    ") and issue_url.search(line):
-                  print("Linked Issue URL found.")
-                  break
-          else:
+
+          class LinkedIssue(HTMLParser):
+              heading = None
+              in_section = False
+              found = False
+
+              def handle_starttag(self, tag, attrs):
+                  if tag in ("h1", "h2"):
+                      self.heading = ""
+                      self.in_section = False
+                  elif self.in_section and tag == "a" and issue_url.fullmatch(dict(attrs).get("href") or ""):
+                      self.found = True
+
+              def handle_data(self, data):
+                  if self.heading is not None:
+                      self.heading += data
+
+              def handle_endtag(self, tag):
+                  if tag in ("h1", "h2") and self.heading is not None:
+                      self.in_section = tag == "h2" and self.heading.strip() == "Linked Issue"
+                      self.heading = None
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          # Preserve HTML links for inspection only. The rendered HTML is never executed or published.
+          html = subprocess.run(
+              ["cmark-gfm", "--unsafe", "-e", "autolink", "-e", "table", "-e", "tagfilter"],
+              input=event["pull_request"]["body"] or "", text=True, capture_output=True, check=True,
+          ).stdout
+          links = LinkedIssue()
+          links.feed(html)
+          links.close()
+          if not links.found:
               print("::error::Paste a full Luster GitHub or Linear issue URL under '## Linked Issue'.")
               raise SystemExit(1)
+          print("Linked Issue URL found.")
