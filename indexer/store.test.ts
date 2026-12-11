@@ -4,11 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import bs58 from 'bs58';
+import { assetAddress, poolAddress } from '../client/gacha.mjs';
 import { decodeTransaction, type Fact } from './decode';
 import { Store } from './store';
 import { api } from './api';
 import idl from '../client/idl/gacha.json';
 import fixtures from './fixtures/machine-events.json';
+import oraoRequest from './fixtures/request.json';
+import oraoFulfill from './fixtures/fulfill.json';
 
 const calls: Record<string, string> = {
   PoolCreated: 'create_machine',
@@ -115,6 +118,8 @@ test.each(['orao', 'magicblock'])('%s draw, claim and buyback history', async (p
         [0, 8],
       ]);
       expect(db.require('pool', pool).open).toBe(false);
+      const indexed = await read(new Request('http://local/pools/' + pool)).json();
+      expect(indexed.data).not.toHaveProperty('ecvrfAdmission');
       const tier = await read(new Request('http://local/tiers/' + encodeURIComponent(pool + ':0'))).json();
       expect(tier.data.id).toBe(pool + ':0');
       expect(read(new Request('http://local/tiers/%E0%A4%A')).status).toBe(400);
@@ -144,6 +149,74 @@ test.each(['orao', 'magicblock'])('%s draw, claim and buyback history', async (p
   expect(db.require('draw', db.page('refund', 1, '').items[0].draw).status).toBe('refunded');
   db.db.close();
 });
+
+test('fixed ECVRF admission tracks ORAO replay and rollback without changing the existing open field', async () => {
+  const db = new Store(':memory:', 'unit', 1);
+  const read = api(db, () => true);
+  const pool = poolAddress.toBase58();
+  const detail = new Request(`http://local/pools/${pool}`);
+  const list = new Request('http://local/pools?limit=1');
+  const odds = new Request(`http://local/pools/${pool}/odds`);
+  let slot = 0;
+  const append = (facts: Fact[]) => {
+    const parent = { slot, hash: String(slot) };
+    slot++;
+    db.apply({ slot, hash: String(slot), parent, transactions: [{ signature: String(slot), facts }] });
+  };
+  const check = async (open: boolean, remaining: number, reason: string | null, existingOpen = true) => {
+    const { data } = await read(detail).json();
+    expect(data).toMatchObject({ id: pool, open: existingOpen, remaining, ecvrfAdmission: { open, reason } });
+    const page = await read(list).json();
+    expect(page.data).toEqual({ items: [data], next: null });
+  };
+
+  const seeds = Array.from({ length: 100 }, (_, index) => ({
+    kind: 'seed' as const,
+    pool,
+    serial: index + 1,
+    asset: assetAddress(index + 1).toBase58(),
+    name: `Prize ${index + 1}`,
+  }));
+  append([{ kind: 'initialize', id: pool }]);
+  await check(false, 0, 'unconfigured', false);
+  append([
+    { kind: 'machine', event: { kind: 'EcvrfConfigured', pool, deployment: 'deployment', publicKey: 'key' } },
+    ...seeds.slice(0, -1),
+  ]);
+  await check(false, 99, 'unsealed', false);
+  append(seeds.slice(-1));
+  await check(true, 100, null);
+  append(decodeTransaction(oraoRequest));
+  await check(false, 100, 'pending');
+  const blockedOdds = await read(odds).json();
+  expect(blockedOdds.data).toEqual([
+    expect.objectContaining({ numerator: 1, denominator: 1, remaining: 100 }),
+  ]);
+  append(decodeTransaction(oraoFulfill));
+  await check(false, 100, 'pending');
+  slot -= 2;
+  db.rollback(slot);
+  await check(true, 100, null);
+
+  append(
+    seeds.flatMap(({ serial, asset }): Fact[] => [
+      {
+        kind: 'request',
+        pool,
+        id: `ticket-${serial}`,
+        buyer: 'buyer',
+        requestId: String(serial),
+        randomness: `result-${serial}`,
+        asset: null,
+        payment: { mint: 'SOL', amount: '0' },
+      },
+      { kind: 'settle', id: `ticket-${serial}`, asset },
+    ]),
+  );
+  await check(false, 0, 'soldOut', false);
+  db.db.close();
+});
+
 test('only committed invocations count and missing events stop the cursor', () => {
   const tx = fixture(0);
   const other = '11111111111111111111111111111111';

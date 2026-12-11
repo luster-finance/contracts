@@ -28,6 +28,10 @@ export type Pool = {
   open: boolean;
   ticket: Payment | null;
 };
+export type FixedEcvrfAdmission =
+  | { open: true; reason: null }
+  | { open: false; reason: 'unconfigured' | 'unsealed' | 'soldOut' | 'pending' };
+export type PoolView = Pool & { ecvrfAdmission?: FixedEcvrfAdmission };
 export type Tier = { id: string; pool: string; weight: number; remaining: number };
 export type Prize = {
   id: string;

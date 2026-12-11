@@ -26,8 +26,8 @@ Import the TypeScript types from [model.ts](model.ts). Each successful query ret
 
 | GET path | Type of `data` | Meaning |
 | --- | --- | --- |
-| `/pools`, `/pools/{pool}` | `Page<Pool>`, `Pool` | Availability, reservations, settlements, capacity and configured ticket price |
-| `/pools/{pool}/odds` | `TierOdds[]` | Tier weights over unsettled escrow stock as numerator/denominator. Empty tiers contribute zero. Zero denominator means empty pool. Check `pool.open` for admission. These are the next ticket's exact odds, with each available prize at `numerator / (denominator × remaining)`, only while the pool has no pending or fulfilled reservation. An inventory prize stays available until settlement, yet FIFO settlement gives it to an earlier fulfilled reservation, so a later ticket cannot win it. |
+| `/pools`, `/pools/{pool}` | `Page<PoolView>`, `PoolView` | Availability, reservations, settlements, capacity, configured ticket price and fixed ECVRF admission |
+| `/pools/{pool}/odds` | `TierOdds[]` | Tier weights over unsettled escrow stock as numerator/denominator. Empty tiers contribute zero. A zero denominator means empty pool. Each available prize has a probability of `numerator / (denominator × remaining)` for the next draw when all prior reservations are resolved. An unresolved FIFO head can still receive a prize shown as available. |
 | `/pools/{pool}/tiers`, `/pools/{pool}/prizes`, `/pools/{pool}/remaining-prizes` | `Page<Tier>`, `Page<Prize>`, `Page<Prize>` | Registry and remaining draw inventory. |
 | `/recent-draws?limit=10`, `/pools/{pool}/draws` | `Draw[]`, `Page<Draw>` | Latest reservations across pools and pool history |
 | `/draws/{receipt}` | `Draw` | Buyer, payment, request slot, randomness, result, settlement and payment claim |
@@ -44,6 +44,21 @@ curl -fsS "$base/draws/BkX7XsGjo89w4eD96Vc3d3RCJDKB3NLxkWdYA5soHea4"
 cursor=$(curl -fsS "$base/pools/$pool" | jq -r .cursor)
 curl -N "$base/stream?cursor=$cursor"
 ```
+
+### Fixed ECVRF admission
+
+Read `pool.ecvrfAdmission?.open === true` from the pool detail or list to enable fixed ECVRF purchases. The optional field is available on fixed inventory responses from this version of the indexer. A missing field from an older deployment leaves fixed ECVRF availability unknown. Weighted pools retain their existing admission fields. `PoolView.open` retains its existing behavior for current clients, and the odds endpoint still returns an array.
+
+`FixedEcvrfAdmission` carries `open: true` with `reason: null`, or `open: false` with the first applicable reason below.
+
+| `reason` | Pool state at `head` |
+| --- | --- |
+| `unconfigured` | The fixed pool has no ECVRF configuration. |
+| `unsealed` | Seeding is incomplete. |
+| `soldOut` | No unawarded prize remains. |
+| `pending` | An admitted ticket still occupies the FIFO queue. This includes pending and fulfilled tickets from ECVRF, MagicBlock or ORAO until delivery or a supported timeout refund. |
+
+The indexer derives the unresolved queue count as `requested - (refunded ?? 0) - settled`. A supported timeout refund frees its queue position without consuming an asset. Refresh after a `pool` update, rollback or reset. The pool state is advisory at the indexed head. A competing request or a stale quote can still cause the chain to reject a purchase.
 
 ### Marketplace reads
 

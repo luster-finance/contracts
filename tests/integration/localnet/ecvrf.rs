@@ -326,7 +326,7 @@ impl Order {
         }));
     }
 
-    fn refund(&self, net: &Localnet, current: &Ticket) {
+    fn refund(&self, net: &Localnet, current: &Ticket) -> u64 {
         let fixed = self.pool == pool();
         let instruction = ix(
             DRAW,
@@ -374,11 +374,35 @@ impl Order {
         );
         tx.report("ECVRF timeout refund", json!({"receipt":self.receipt.to_string(),"rejected_replay":replay.signature, "record":self.record.to_string()}));
         claim(net, self.receipt, self.currency, &tx, true);
+        tx.slot
     }
 }
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn fixed_admission(net: &Localnet, stage: &str, slot: u64, remaining: u32, blocked: bool) {
+    let address = pool();
+    let snapshot = net.snapshot_at(&format!("/pools/{address}"), slot, |_| true);
+    let indexed = &snapshot["data"];
+    let inventory: Pool = net.read(address, "finalized");
+    assert_eq!(inventory.available.count_ones(), remaining);
+    assert_eq!(
+        inventory.queue.len() - usize::from(inventory.settled),
+        usize::from(blocked)
+    );
+    assert_eq!(indexed["remaining"], remaining);
+    assert_eq!(indexed["open"], true);
+    let reason = blocked.then_some("pending");
+    assert_eq!(
+        indexed["ecvrfAdmission"],
+        json!({"open": !blocked, "reason": reason})
+    );
+    println!(
+        "Fixed ECVRF admission {stage}: txSlot={slot} finalizedSlot={} remaining={remaining} admission={}",
+        snapshot["finalized"]["slot"], indexed["ecvrfAdmission"]
+    );
 }
 
 pub fn run(net: &Localnet) {
@@ -408,17 +432,28 @@ pub fn run(net: &Localnet) {
         InventoryError::InvalidPolicy.into(),
         &[pool()],
     );
-    for p in [pool(), machine] {
-        net.send(
-            &net.admin,
-            &[],
-            &[configuration(p, net.admin(), KEY.public_key().0)],
-        );
-    }
+    let configured = net.send(
+        &net.admin,
+        &[],
+        &[
+            configuration(pool(), net.admin(), KEY.public_key().0),
+            configuration(machine, net.admin(), KEY.public_key().0),
+        ],
+    );
+    fixed_admission(net, "before purchase", configured.slot, 100, false);
 
     // Match the MagicBlock fixed preset after one historical ORAO delivery.
     let oracle = orao::Oracle::initialize(net);
     let head = oracle.reserve_fixed(net, request_id(), Currency::Sol, None);
+    let orao_path = format!("/draws/{head}");
+    let reserved = net.snapshot(&orao_path, 0, |draw| draw["status"] == "pending");
+    fixed_admission(
+        net,
+        "ORAO pending",
+        integer(&reserved["requestSlot"]),
+        100,
+        true,
+    );
     let blocked = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
     net.reject(
         &net.admin,
@@ -428,8 +463,17 @@ pub fn run(net: &Localnet) {
         InventoryError::WaitForHead.into(),
         &blocked.watched(net),
     );
-    oracle.fulfill_fixed(net, head);
+    let fulfilled = oracle.fulfill_fixed(net, head);
+    fixed_admission(net, "ORAO fulfilled", fulfilled.slot, 100, true);
     oracle.settle_fixed(net, head);
+    let delivered = net.snapshot(&orao_path, 0, |draw| draw["status"] == "settled");
+    fixed_admission(
+        net,
+        "after ORAO delivery",
+        integer(&delivered["updatedSlot"]),
+        99,
+        false,
+    );
     net.reject(
         &net.admin,
         &[&net.buyer],
@@ -485,6 +529,7 @@ pub fn run(net: &Localnet) {
         -(integer(&rejected.meta["fee"]) as i64)
     );
     let f = fixed.admitted(net, &fixed_tx);
+    fixed_admission(net, "ECVRF pending", fixed_tx.slot, 99, true);
     let w = weighted.admitted(net, &net.success(&weighted_sig, "finalized"));
 
     let (f_proof, f_output) = fixed.proof_output(&f);
@@ -557,6 +602,7 @@ pub fn run(net: &Localnet) {
         json!({"receipt":fixed.receipt.to_string()}),
     );
     fixed.delivered(net, &fixed_win, f_selection.0, None, (f_proof, f_output));
+    fixed_admission(net, "after ECVRF delivery", fixed_win.slot, 98, false);
     weighted.delivered(
         net,
         &weighted_win,
@@ -607,7 +653,8 @@ pub fn run(net: &Localnet) {
         InventoryError::InvalidState.into(),
         &fixed.watched(net),
     );
-    fixed.refund(net, &f);
+    let refunded = fixed.refund(net, &f);
+    fixed_admission(net, "after ECVRF timeout refund", refunded, 98, false);
     weighted.refund(net, &w);
     assert_eq!(net.owner(selected.0, "finalized"), pool());
     assert_eq!(net.read::<Machine>(machine, "finalized").pending, None);
