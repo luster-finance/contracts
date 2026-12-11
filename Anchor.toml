@@ -20,4 +20,4 @@ cluster = "localnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]
-test = "bun tests/marketplace.ts && bun tests/inventory.ts"
+test = "bun tests/e2e/run.ts"

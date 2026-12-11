@@ -217,6 +217,30 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_last_prize_empties_the_tier_and_changes_quote_version() {
+        let mut pool = machine();
+        let prize = Prize {
+            pool: Pubkey::default(),
+            asset: Pubkey::default(),
+            tier: 2,
+            position: 127,
+            declared_value: 17,
+            rent_payer: Pubkey::default(),
+        };
+        pool.insert(prize.tier, prize.position, prize.declared_value)
+            .unwrap();
+        assert_eq!(pool.select(&[0; 64]).unwrap(), (2, 127));
+        let version = pool.version;
+        pool.remove(&prize).unwrap();
+        assert_eq!(
+            (pool.available[2], pool.remaining[2], pool.total_value[2]),
+            (0, 0, 0)
+        );
+        assert_eq!(pool.version, version + 1);
+        assert!(pool.select(&[0; 64]).is_err());
+    }
+
+    #[test]
     fn maximum_inventory_weights_and_declared_values_fit() {
         let mut p = machine();
         p.policy.weights = [u32::MAX; 4];

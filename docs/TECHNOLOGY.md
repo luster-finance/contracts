@@ -13,7 +13,7 @@ The inventory pool owns unsold Core assets and signs issuance and transfer. Weig
 
 ## Local build and checks
 
-Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt and Clippy, Bun 1.4.4, Node 24+ and just. `just quality` checks naming, formatting, lint, TypeScript, generated SDKs, the indexer and Rust. `just check` builds the three programs, compares their IDLs and types byte for byte, runs host tests and exercises the validator. `just verify` runs both. The harness verifies the hashes of the Metaplex Core and ORAO binaries and uses ephemeral local wallets.
+Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt and Clippy, Bun 1.4.4, Node 24+ and just. `just quality` checks naming, formatting, lint, TypeScript, generated SDKs, the indexer and Rust. `just check` builds the three programs, compares their IDLs and types byte for byte, runs host tests and exercises LiteSVM and the validator. `just verify` runs both. See the [test commands and instruction matrix](CONTRACT-TESTS.md) to run each layer independently. The harness verifies the hashes of the Metaplex Core and ORAO binaries and uses ephemeral local wallets.
 
 Anchor writes binaries to `target/deploy`, IDLs to `target/idl` and TypeScript types to `target/types`. Commit the generated IDLs and types under `client/` after an ABI change. Run `bun run generate:clients` for the distributed JavaScript.
 

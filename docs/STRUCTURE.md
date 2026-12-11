@@ -9,7 +9,7 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 | `programs/marketplace/` | Anchor Core marketplace. Fixed-price listings, funded item and collection offers, settlement and royalties. |
 | `client/` | Public interfaces, generated ESM clients, IDLs, Anchor-generated Web types and cluster records. |
 | `scripts/` | TypeScript operator commands, client generation, and the local validator lifecycle. |
-| `tests/` | Anchor validator suites. Inventory reservations, machine tickets, payments and marketplace trades run on one validator. |
+| `tests/unit/`, `tests/integration/`, `tests/e2e/` | Offline SDK tests, Rust LiteSVM transactions, and SDK-to-validator and indexer scenarios. [Commands and coverage by instruction](CONTRACT-TESTS.md) |
 
 ## Web interfaces
 

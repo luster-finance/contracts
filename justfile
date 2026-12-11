@@ -10,11 +10,21 @@ build:
     cmp target/types/payments.ts client/types/payments.ts
     cmp target/types/inventory_draw.ts client/types/inventory_draw.ts
 
-check: build
+test-unit:
     cargo fmt --all --check
+    bun install --frozen-lockfile --ignore-scripts
+    bun test tests/unit
     cargo test --workspace --locked
-    bun install --frozen-lockfile
+
+test-integration: build
+    bash scripts/test-fixtures.sh core
+    cd tests/integration && cargo test --locked
+
+test-e2e: build
+    bun install --frozen-lockfile --ignore-scripts
     bash scripts/test-validator.sh
+
+check: test-unit test-integration test-e2e
 
 deploy-devnet-payments:
     test "$(solana -u devnet genesis-hash)" = "$(bun -p "(await Bun.file('client/clusters.json').json()).devnet.genesisHash")"
@@ -36,5 +46,6 @@ quality:
     bun run check
     bun test indexer scripts/*.test.ts
     cargo clippy --workspace --all-targets --locked -- -D warnings
+    cd tests/integration && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
 
 verify: quality check

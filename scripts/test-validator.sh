@@ -1,20 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=$(pwd)
-cache="$root/.demo/nft"
-mkdir -p "$cache"
-core="$cache/core-release.so"
-if [[ ! -f "$core" ]]; then
-  curl -fsSL --retry 3 'https://github.com/metaplex-foundation/mpl-core/releases/download/release/core%400.15.3/mpl_core_program.so' -o "$core.tmp"
-  mv "$core.tmp" "$core"
-fi
-echo "5b4dacdae4af476d3c9d8aa6712883f559ba0e13705f9b244d96d1fd0dd56ce5  $core" | shasum -a 256 -c -
-orao="$cache/orao.so"
-if [[ ! -f "$orao" ]]; then
-  solana -u devnet program dump VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y "$orao.tmp"
-  mv "$orao.tmp" "$orao"
-fi
-echo "fe879afa2f899ad0fa2efbc876bccfea0529d89df4c1d46963292f9e05675330  $orao" | shasum -a 256 -c -
+shasum -a 256 -c tests/fixtures/web/SHA256SUMS
+bash scripts/test-fixtures.sh
+core=.demo/nft/core-release.so
+orao=.demo/nft/orao.so
 scratch=$(mktemp -d)
 pid=
 indexer_pid=
@@ -44,6 +33,7 @@ for ((i=0; i<60; i++)); do
   sleep 1
 done
 if [[ "$ready" != true ]]; then tail -50 "$scratch/ledger/validator.log"; exit 1; fi
+export ANCHOR_PROVIDER_URL="$rpc" ANCHOR_WALLET="$scratch/payer.json"
 export INDEXER_TEST_URL="http://127.0.0.1:$((port+60))"
 INDEXER_PORT="$((port+60))" INDEXER_RPC_URL="$rpc" INDEXER_GENESIS="$(solana -u "$rpc" genesis-hash)" \
   INDEXER_START_SLOT=1 INDEXER_DB="$scratch/index.sqlite" bun indexer/main.ts >"$scratch/index.log" 2>&1 &
@@ -54,4 +44,4 @@ for ((i=0; i<30; i++)); do
   sleep 1
 done
 if ! curl -fs "$INDEXER_TEST_URL/health" >/dev/null; then cat "$scratch/index.log"; exit 1; fi
-anchor test --provider.cluster "$rpc" --provider.wallet "$scratch/payer.json" --skip-build --skip-local-validator --skip-deploy || { tail -50 "$scratch/index.log"; exit 1; }
+bun tests/e2e/run.ts || { tail -50 "$scratch/index.log"; exit 1; }

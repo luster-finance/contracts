@@ -31,5 +31,5 @@ jobs:
           echo "e2c35a973bcfe476f3a89b120e99820f917229faf33d3e71f6625bd94199e741  $RUNNER_TEMP/anchor" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/anchor"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Check clients, build programs and exercise draws and trades on the local validator
+      - name: Check clients and run unit, LiteSVM integration and indexer E2E tests
         run: just verify

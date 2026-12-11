@@ -1,10 +1,11 @@
 // Driven by the ephemeral Anchor validator in scripts/test-validator.sh.
 import assert from 'node:assert/strict';
-import type { Draw, Page, Pool, Prize, Snapshot, StreamChange } from './model';
+import type { Draw, Page, Pool, Prize, Snapshot, StreamChange } from '../../indexer/model';
+
+import { indexerUrl, waitForSnapshot } from './indexer';
 
 export async function observeFulfillment(id: string) {
-  const base = process.env.INDEXER_TEST_URL;
-  if (!base) return;
+  const base = indexerUrl();
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
   const stream = await fetch(base + '/stream', { signal });
@@ -49,8 +50,7 @@ export async function observeFulfillment(id: string) {
 }
 
 export async function checkInventory(pool: string, buyer: string, assets: Set<string>) {
-  const base = process.env.INDEXER_TEST_URL;
-  if (!base) return;
+  const base = indexerUrl();
   const deadline = performance.now() + 20000;
   while (performance.now() < deadline) {
     const res = await fetch(base + '/pools/' + pool);
@@ -84,4 +84,9 @@ export async function checkInventory(pool: string, buyer: string, assets: Set<st
     await Bun.sleep(100);
   }
   throw Error('Indexer did not reach the final localnet draw');
+}
+
+export async function checkSettlement(receipt: string, signature: string, asset: string, buyer: string) {
+  const draw = await waitForSnapshot<Draw>('/draws/' + receipt, (d) => d.signature === signature);
+  assert.deepEqual([draw.id, draw.status, draw.asset, draw.buyer], [receipt, 'settled', asset, buyer]);
 }
