@@ -54,6 +54,8 @@ import {
   poolAddress,
   readMagicResult,
   readPool,
+  readReceipt,
+  requestInstructions,
   refundMagicInstruction,
   replayMachineDraw,
   requestMagicInstructions,
@@ -62,6 +64,7 @@ import {
 } from '../../client/inventory-draw.mjs';
 import type { Draw } from '../../indexer/model';
 import { waitForSnapshot } from './indexer';
+import { startOrao } from './orao';
 
 const rpc = process.env.ANCHOR_PROVIDER_URL!;
 assert.equal(new URL(rpc).hostname, '127.0.0.1');
@@ -181,7 +184,7 @@ await send(
     .createMachine(new BN(91), owner, owner, treasury, new BN(price.toString()), {
       weights: [1, 1, 1, 1],
       buybackBps: 0,
-      timeoutSlots: new BN(96),
+      timeoutSlots: new BN(87),
     })
     .accountsStrict({
       payer: owner,
@@ -204,7 +207,7 @@ await send(
       owner,
       owner,
       treasury,
-      { weights: [1, 1, 1, 1], buybackBps: 0, timeoutSlots: new BN(96) },
+      { weights: [1, 1, 1, 1], buybackBps: 0, timeoutSlots: new BN(87) },
       false,
     )
     .accountsStrict({ pool: machine, admin: owner })
@@ -263,7 +266,7 @@ for (let i = 1; i <= 100; i += 5)
     )),
   );
 
-async function purchase(pool: PublicKey, m: PublicKey) {
+async function preparePurchase(pool: PublicKey, m: PublicKey, quoteSigner = admin) {
   const requestId = randomBytes(16),
     receipt = machineTicket(pool, wallet, requestId),
     result = magicResultAddress(receipt);
@@ -276,18 +279,21 @@ async function purchase(pool: PublicKey, m: PublicKey) {
     expiresAt: Math.floor(Date.now() / 1000) + 300,
   });
   const signed = Ed25519Program.createInstructionWithPrivateKey({
-    privateKey: admin.secretKey,
+    privateKey: quoteSigner.secretKey,
     message: quote,
   });
   const signature = signed.data.subarray(signed.data.readUInt16LE(2), signed.data.readUInt16LE(2) + 64);
   const ix = await requestMagicInstructions(c, pool, wallet, requestId, queue, {
     quote,
-    quoteSigner: owner,
+    quoteSigner: quoteSigner.publicKey,
     signature,
     tokenProgram: mintProgram(m),
   });
-  const request = await send([buyer], ...ix);
-  return { pool, m, receipt, result, request };
+  return { pool, m, receipt, result, ix };
+}
+async function purchase(pool: PublicKey, m: PublicKey) {
+  const order = await preparePurchase(pool, m);
+  return { ...order, request: await send([buyer], ...order.ix) };
 }
 type Order = Awaited<ReturnType<typeof purchase>>;
 const accountBalance = (m: PublicKey, who: PublicKey) =>
@@ -330,6 +336,11 @@ async function checkPurchase(o: Order) {
       r.receipt.equals(o.receipt),
   );
   assert.deepEqual(t.seed, r.seed);
+  const timeout = o.pool.equals(poolAddress)
+    ? 96
+    : (await program.account.machine.fetch(o.pool)).policy.timeoutSlots.toNumber();
+  assert.equal(t.deadlineSlot.toNumber(), tx.slot + timeout);
+  assert.equal(r.deadlineSlot.toNumber(), t.deadlineSlot.toNumber());
   assert.equal(t.amount.toString(), price.toString());
   console.log(
     'Finalized request',
@@ -446,6 +457,35 @@ async function claim(o: Order, recipient: PublicKey, refunded: boolean, outcomeS
 }
 
 try {
+  const fulfillOrao = await startOrao(admin, Keypair.generate(), wallet, treasury, (payer, ...ix) =>
+    send([payer], ...ix),
+  );
+  const buyerQuote = await preparePurchase(poolAddress, nativeMint, buyer);
+  await assert.rejects(send([buyer], ...buyerQuote.ix), /WrongQuoteSigner/);
+  assert.equal(await c.getAccountInfo(buyerQuote.receipt), null);
+  const prepared = await preparePurchase(poolAddress, nativeMint);
+  await send([buyer], ...(await requestInstructions(c, wallet, randomBytes(16))));
+  const occupied = await readPool(c);
+  assert.ok(occupied && occupied.queue.length === 1);
+  const predecessor = occupied.queue[0];
+  const oraoReceipt = await readReceipt(c, predecessor);
+  assert.ok(oraoReceipt);
+  const funds = await c.getBalance(wallet);
+  await assert.rejects(preparePurchase(poolAddress, nativeMint), /pending ORAO/);
+  await assert.rejects(send([buyer], ...prepared.ix), /WaitForHead/);
+  assert.equal(await c.getBalance(wallet), funds);
+  assert.equal(await c.getAccountInfo(prepared.receipt), null);
+  assert.equal(await c.getAccountInfo(prepared.result), null);
+  assert.deepEqual((await readPool(c))?.queue, occupied.queue);
+  await fulfillOrao(Uint8Array.from(oraoReceipt.seed), oraoReceipt.randomness);
+  const head = await nextSettlement(c, owner);
+  assert.ok(head && head.receipt.equals(predecessor));
+  await finalized(await send([admin], head.instruction));
+  assert.equal(await ownerOf(head.asset), wallet.toString());
+  console.log(
+    'ORAO predecessor settled; blocked MagicBlock purchase preserved buyer funds and queue',
+    predecessor.toString(),
+  );
   oracle = start();
   const fixed = await purchase(poolAddress, nativeMint),
     weighted = await purchase(machine, mint);
@@ -489,6 +529,13 @@ try {
   );
   await assert.rejects(send([admin], win.instruction), /WaitForHead|InvalidState/);
   await assert.rejects(send([admin], wix), /InvalidState|AccountNotInitialized/);
+  const drain = () => Bun.spawnSync(['bun', 'scripts/check-magic-drain.ts']);
+  const blocked = drain();
+  assert.equal(blocked.exitCode, 1);
+  assert.deepEqual(
+    JSON.parse(blocked.stdout.toString()).pendingOrUnclaimedMagicTickets.sort(),
+    [fixed.receipt.toString(), weighted.receipt.toString()].sort(),
+  );
   await Promise.all([claim(fixed, treasury, false, fSig), claim(weighted, treasury, false, wSig)]);
   console.log('Finalized delivery', fSig, wSig, fAsset.toString(), wAsset.toString());
   await stop();
@@ -551,7 +598,7 @@ try {
     '/pools/' + poolAddress,
     (p) => p.refunded === 2,
   );
-  assert.equal(available.remaining, 99);
+  assert.equal(available.remaining, 98);
   assert.equal(available.open, true);
   const weightedPool = await waitForSnapshot<import('../../indexer/model').Pool>(
     '/pools/' + machine,
@@ -565,6 +612,12 @@ try {
   await finalized(nextSig);
   assert.equal(await ownerOf(next.asset), wallet.toString());
   await claim(newOrder, treasury, false, nextSig);
+  const drained = drain();
+  assert.equal(drained.exitCode, 0, drained.stderr.toString());
+  assert.deepEqual(JSON.parse(drained.stdout.toString()), {
+    fixedReservations: [],
+    pendingOrUnclaimedMagicTickets: [],
+  });
   console.log(
     'E2E PASS MagicBlock fixed and weighted purchases, delayed claims, outage refunds and late official callbacks',
   );

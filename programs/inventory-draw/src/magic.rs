@@ -73,6 +73,7 @@ pub struct RequestMagic<'info> {
     #[account(mut)]
     pub escrow_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
     pub token_program: Option<Interface<'info, TokenInterface>>,
+    pub previous_result: Option<Box<Account<'info, MagicResult>>>,
 }
 
 pub fn request(
@@ -93,6 +94,11 @@ pub fn request(
                 require_keys_eq!(p.key(), pool_key);
                 require!(p.seeded == SIZE, InventoryError::PoolNotSealed);
                 require!(p.queue.len() < usize::from(SIZE), InventoryError::SoldOut);
+                let pending = &p.queue[usize::from(p.settled)..];
+                require!(
+                    pending.last().copied() == a.previous_result.as_ref().map(|r| r.receipt),
+                    InventoryError::WaitForHead
+                );
                 t.available_before[0] = p.available;
                 p.queue.push(id);
                 (
@@ -276,7 +282,15 @@ pub struct SettleMagic<'info> {
     pub randomness: Account<'info, MagicResult>,
     /// CHECK: Bound to ticket buyer.
     pub buyer: UncheckedAccount<'info>,
-    pub core: CoreAsset<'info>,
+    /// CHECK: Canonical selected serial, checked during settlement.
+    #[account(mut, owner=mpl_core::ID)]
+    pub asset: UncheckedAccount<'info>,
+    /// CHECK: Pinned Core executable.
+    #[account(address=mpl_core::ID, executable)]
+    pub core_program: UncheckedAccount<'info>,
+    /// CHECK: Canonical inventory collection.
+    #[account(seeds=[b"collection"], bump, owner=mpl_core::ID)]
+    pub collection: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
 }
 pub fn settle(ctx: Context<SettleMagic>) -> Result<()> {
@@ -289,17 +303,16 @@ pub fn settle(ctx: Context<SettleMagic>) -> Result<()> {
     );
     let serial = selection::fixed_serial(&a.randomness.output, a.pool.available)?;
     require_keys_eq!(
-        a.core.asset.key(),
+        a.asset.key(),
         Pubkey::find_program_address(&[b"coin", &[serial]], &crate::ID).0,
         InventoryError::WrongAsset
     );
-    require!(
-        a.core.collection.as_ref().is_some_and(
-            |c| c.key() == Pubkey::find_program_address(&[b"collection"], &crate::ID).0
-        ),
-        InventoryError::WrongAsset
-    );
-    a.core.transfer(
+    CoreAsset {
+        asset: a.asset.clone(),
+        core_program: a.core_program.clone(),
+        collection: Some(a.collection.clone()),
+    }
+    .transfer(
         &a.payer,
         &a.pool.to_account_info(),
         &a.buyer,
@@ -307,7 +320,7 @@ pub fn settle(ctx: Context<SettleMagic>) -> Result<()> {
         &[&[b"pool", &[ctx.bumps.pool]]],
     )?;
     t.position = serial;
-    t.asset = a.core.asset.key();
+    t.asset = a.asset.key();
     t.state = TicketState::Won;
     let before = a.pool.available;
     a.randomness.selection_inventory = Some(before);

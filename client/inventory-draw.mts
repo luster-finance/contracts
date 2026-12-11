@@ -320,7 +320,9 @@ export async function nextSettlement(connection: Connection, payer: PublicKey) {
         receipt: address,
         randomness: ticket.randomness,
         buyer: ticket.buyer,
-        core: { asset, coreProgram, collection: collectionAddress },
+        asset,
+        coreProgram,
+        collection: collectionAddress,
         systemProgram: SystemProgram.programId,
       })
       .instruction();
@@ -403,6 +405,11 @@ export async function requestMagicInstructions(
   const spl = !q.mint.equals(nativeMint);
   if (spl && !paid.tokenProgram) throw new Error('SPL quote requires mint token program');
   const fixed = pool.equals(poolAddress);
+  const inventory = fixed ? await readPool(connection) : null;
+  const tail = inventory?.queue.slice(inventory.settled).at(-1);
+  const previousResult = tail ? magicResultAddress(tail) : null;
+  if (previousResult && !(await connection.getAccountInfo(previousResult))?.owner.equals(inventoryProgram))
+    throw new Error('Wait for the pending ORAO reservation to settle');
   return [
     Ed25519Program.createInstructionWithPublicKey({
       publicKey: paid.quoteSigner.toBytes(),
@@ -415,6 +422,7 @@ export async function requestMagicInstructions(
         buyer,
         receipt,
         randomness: magicResultAddress(receipt),
+        previousResult,
         oracleQueue: queue,
         inventory: fixed ? pool : null,
         config: fixed ? paidConfigAddress : null,

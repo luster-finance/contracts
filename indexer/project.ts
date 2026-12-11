@@ -10,10 +10,8 @@ function preview(db: Store, slot: number, pool: Pool) {
   for (const prize of db.page('prize', pool.capacity, '', { field: 'pool', value: pool.id }).items) {
     if (prize.available) mask |= 1n << BigInt(prize.serial - 1);
   }
-  for (let seq = pool.settled; seq < pool.requested; seq++) {
-    const draw = db.lookup('draw', 'sequence', seq, pool.id);
-    if (draw?.status === 'settled' || draw?.status === 'refunded') continue;
-    if (!draw?.output) break;
+  for (const draw of db.pendingDraws(pool.id)) {
+    if (!draw.output) break;
     const serial = selectSerial(Buffer.from(draw.output, 'hex'), mask);
     mask &= ~(1n << BigInt(serial - 1));
     if (!draw.asset)

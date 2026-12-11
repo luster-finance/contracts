@@ -1137,6 +1137,10 @@ export type InventoryDraw = {
           "optional": true
         },
         {
+          "name": "previousResult",
+          "optional": true
+        },
+        {
           "name": "programIdentity",
           "pda": {
             "seeds": [
@@ -1580,21 +1584,34 @@ export type InventoryDraw = {
           ]
         },
         {
-          "name": "core",
-          "accounts": [
-            {
-              "name": "asset",
-              "writable": true
-            },
-            {
-              "name": "coreProgram",
-              "address": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
-            },
-            {
-              "name": "collection",
-              "optional": true
-            }
-          ]
+          "name": "asset",
+          "writable": true
+        },
+        {
+          "name": "coreProgram",
+          "address": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
+        },
+        {
+          "name": "collection",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  108,
+                  108,
+                  101,
+                  99,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "systemProgram",

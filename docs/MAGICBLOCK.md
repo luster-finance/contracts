@@ -12,7 +12,7 @@ sealedRoot || oddsVersion:u64 || timeoutSlots:u64 || poolCurrencyMint ||
 decimals:u8 || ticketPrice:u64
 ```
 
-Integers use little-endian encoding. Weighted draws use a zero root. Fixed draws use zero version, currency key, decimals and ticket price. The fixed deadline is 96 slots from admission. Weighted draws use the machine policy at admission. The program captures the inventory bitmap at purchase and the weighted pool’s weights and version. The ticket holds SOL or its own canonical token account. Create the ticket’s associated token account before a token purchase and the recipient’s associated token account before claiming. The buyer must own the paying account. Token mints must have the standard 82-byte layout.
+Integers use little-endian encoding. Weighted draws use a zero root. Fixed draws use zero version, currency key, decimals and ticket price. The fixed deadline is 96 slots from admission. Weighted draws use the machine policy at admission, from 10 to 216,000 slots. At 400 milliseconds per slot this ranges from about 4 seconds to 24 hours (about 38 seconds for fixed inventory). Actual elapsed time follows the cluster slot rate. Both the signed seed and the stored deadline use that slot count. The 120-second wall-clock retention of the official queue is independent: if the queue purges the request earlier, the buyer still waits until the ticket deadline to claim a refund. The quote's timestamp only limits admission. The program captures the inventory bitmap at purchase and the weighted pool’s weights and version. The ticket holds SOL or its own canonical token account. Create the ticket’s associated token account before a token purchase and the recipient’s associated token account before claiming. The buyer must own the paying account. Token mints must have the standard 82-byte layout.
 
 | Instruction | Signer and accounts | Committed effect |
 | --- | --- | --- |
@@ -23,13 +23,19 @@ Integers use little-endian encoding. Weighted draws use a zero root. Fixed draws
 | `refund_magic` | Any submitter. The pending ticket and its result must match the supplied pool. | At or after the deadline an unanswered ticket becomes refunded. Remove its fixed reservation or clear the machine’s pending ticket. |
 | `claim_payment` | Any submitter. Recipient is the recorded buyer on refund or the recorded proceeds wallet on a win. | Pay the recorded principal once in its original currency. For SPL, drain the ticket ATA to the canonical recipient ATA and return its rent to the buyer. |
 
-A verified result accepted before its deadline remains claimable after the deadline. On-chain writes serialize settlement, refund and claim. Late callbacks leave expired and refunded tickets intact. In fixed inventory the queue stores receipt addresses in purchase order. Removing an expired reservation shifts pending positions while preserving their relative order. The authoritative head is `pool.queue[pool.settled]`. A settled ORAO receipt records its final queue position. No reserved prize bit is cleared on refund.
+A verified result accepted before its deadline remains claimable after the deadline. On-chain writes serialize settlement, refund and claim. Late callbacks leave expired and refunded tickets intact. Fixed MagicBlock admission requires an empty pending queue or the Inventory-owned MagicResult of its last reservation. The SDK reads the tail before building the purchase. A concurrent ORAO admission invalidates a previously built purchase; reload the queue and retry after ORAO settlement. An ORAO reservation may still follow a MagicBlock reservation. In fixed inventory the queue stores receipt addresses in purchase order. Removing an expired reservation shifts pending positions while preserving their relative order. The authoritative head is `pool.queue[pool.settled]`. A settled ORAO receipt records its final queue position. No reserved prize bit is cleared on refund.
 
 ## Replay and retrieval
 
 Read `readMagicResult(connection, receipt)` and the ticket. For a fixed result, use `selectSerial(output, selectionInventory)` with the bitmap captured immediately before delivery. Earlier FIFO winners can change the bitmap between purchase and settlement. For a weighted result, use `replayMachineDraw(output, ticket, 'magicblock')`. Each tier and position starts with the existing rejection sampler. If all four words are rejected, hash the last digest with the prefix `luster-machine/magic-retry` until a word is accepted. ORAO retains its 64-byte input and finite-sampler refund rule.
 
 Use `nextSettlement` for the fixed head, `fulfillMagicInstruction` for a weighted winner and `refundMagicInstruction` followed by `claimTicketInstruction` on expiry. Refund and claim may be submitted separately. Reload the terminal ticket before using the claim builder. The indexer exposes the provider, replay rule, queue, caller seed, snapshots, output, claim recipient and payment. An older ORAO database row may omit the provider and replay rule. Treat those rows as ORAO.
+
+## Downgrade on localnet
+
+Stop issuing MagicBlock quotes and wait for every outstanding quote to expire. Settle all pending fixed reservations under the current program, including ORAO receipts shifted by a refund. The earlier program requires each receipt’s original sequence to equal the queue head. Complete every MagicBlock prize delivery or timeout refund and run `claim_payment` for each ticket. A fixed ticket marked won or refunded may still hold the full principal.
+
+Run `ANCHOR_PROVIDER_URL=http://127.0.0.1:19899 bun scripts/check-magic-drain.ts` against the local validator before replacing the program. It reads finalized accounts and exits successfully when both the fixed pending queue and the list of pending or unclaimed MagicBlock tickets are empty. The fixed scan includes partially processed mixed queues. The ticket scan includes refunded reservations already removed from those queues.
 
 ## Local validator
 

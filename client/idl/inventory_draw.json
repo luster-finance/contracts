@@ -1131,6 +1131,10 @@
           "optional": true
         },
         {
+          "name": "previous_result",
+          "optional": true
+        },
+        {
           "name": "program_identity",
           "pda": {
             "seeds": [
@@ -1574,21 +1578,34 @@
           ]
         },
         {
-          "name": "core",
-          "accounts": [
-            {
-              "name": "asset",
-              "writable": true
-            },
-            {
-              "name": "core_program",
-              "address": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
-            },
-            {
-              "name": "collection",
-              "optional": true
-            }
-          ]
+          "name": "asset",
+          "writable": true
+        },
+        {
+          "name": "core_program",
+          "address": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
+        },
+        {
+          "name": "collection",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  108,
+                  108,
+                  101,
+                  99,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "system_program",
