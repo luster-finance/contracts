@@ -52,6 +52,19 @@ Weighted pools keep their existing single pending ticket lock. Independent pools
 
 Use `configureEcvrfInstruction` for enrollment, `encodeEcvrfQuote` at the quote service and `requestEcvrfInstructions` at purchase. Submit the proof using `settleEcvrfInstruction`. For a weighted prize the builder reads its finalized Core asset to supply the collection account when required. An explicitly supplied collection must match. The builder returns null for a retry with the same finalized proof. Use `refundEcvrfInstruction` at expiry and `claimTicketInstruction` to transfer refundable principal or settled proceeds. [Canonical Gacha SDK](../client/gacha.mts)
 
+### Web purchase lifecycle
+
+The Web purchase ID is the base58 address of `machineTicket(pool, buyer, nonce)`, where `nonce` is the original 16-byte request ID supplied to the SDK. `/draws/{receipt}` uses that address for `data.id` and returns the nonce as hex in `data.requestId`. For ECVRF, `data.ecvrf.admission.ticket` and `data.ecvrf.admission.nonce` repeat those identities. Keep this ID when reconciling a submitted purchase before requesting a fresh quote or nonce. Fixed ORAO uses `receiptAddress(buyer, nonce)` instead. MagicBlock and weighted ORAO use `machineTicket`.
+
+| Step | SDK → Gacha IDL | Signer and custody | Status visible in `/draws/{receipt}` |
+| --- | --- | --- | --- |
+| Request | `requestEcvrfInstructions` → `request_ecvrf` | The quote service signs the Payments quote. The buyer signs the purchase transaction, which moves principal to ticket escrow. | `pending` with admission, deadline and null settlement. |
+| Settle | `settleEcvrfInstruction` → `settle_ecvrf` | The first-party prover uses finalized admission. The relayer signs as fee payer. Gacha verifies the proof and transfers the Core asset to the recorded buyer. | On-chain `Won` maps to `settled`. The award and its proof are available together. |
+| Refund | `refundEcvrfInstruction` → `refund_ecvrf` | The caller signs as transaction fee payer. An expired pending ticket releases its reservation and makes the principal claimable. | `refunded` with null settlement. A new purchase can enter an otherwise available pool. |
+| Claim | `claimTicketInstruction` → `claim_payment` | The caller signs as transaction fee payer. The ticket fixes the proceeds wallet for a settled purchase and the buyer for a refund. | The prior outcome stays visible. `claim` records the transfer, and the on-chain ticket sets `claimed`. |
+
+For SPL purchases, include any needed escrow ATA creation before the adjacent quote verification and request instructions in the buyer's transaction. Claim requires the recorded recipient's ATA for the original mint and token program. Use the ECVRF draw's `claim.slot` and the response's `finalized.slot` to confirm principal arrived. Use finalized chain state to reconcile an ambiguous submit or a concurrent completion.
+
 ### Fixed cutover
 
 An older fixed ORAO receipt captures an optional quote paid directly to treasury and has no timeout refund instruction. The fixed ORAO `request` accepts the `quote: None` branch without reading Payments config. Rotating the quote signer or stopping the old quote issuer alone leaves that branch callable. The fixed `Pool` has no pause flag, `configure_ecvrf` only registers a key and deployment ID, and the existing `paused` flag applies to weighted machines. The local ECVRF suite admits an unquoted fixed ORAO request after ECVRF enrollment, then observes that it blocks ECVRF admission until delivery.

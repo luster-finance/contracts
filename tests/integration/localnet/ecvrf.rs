@@ -774,5 +774,24 @@ pub fn run(net: &Localnet) {
     assert_eq!(net.owner(selected.0, "finalized"), pool());
     assert_eq!(net.read::<Machine>(machine, "finalized").pending, None);
     deliver_collection_prize(net, token);
+
+    let replacement = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
+    let purchase = net.send(&net.buyer, &[], &replacement.build(net));
+    let purchase = net.success(&purchase.signature, "finalized");
+    assert_ne!(replacement.receipt, fixed.receipt);
+    replacement.admitted(net, &purchase);
+    let previous: Ticket = net.read(fixed.receipt, "finalized");
+    assert!(previous.state == TicketState::Refunded && previous.claimed);
+    fixed_admission(
+        net,
+        "purchase after timeout refund",
+        purchase.slot,
+        98,
+        true,
+    );
+
     println!("E2E PASS ecvrf_purchases_proof_delivery_and_refunds: fixed and weighted standalone and collection awards, purchase and settlement contention, invalid proof and payout, native and SPL principal refunds, buyback and indexer replay");
 }
+
+#[path = "item379.rs"]
+mod item379;

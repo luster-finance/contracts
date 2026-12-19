@@ -1,0 +1,33 @@
+name: LUS-97 Item 379 normal fixed localnet
+on:
+  push:
+    branches: [ci/lus-97-item379-normal]
+    paths:
+      - .github/workflows/item379-normal.yml
+      - tests/verification/item379-*.sh
+      - tests/e2e/item379-relayer.ts
+      - tests/integration/localnet/item379.rs
+permissions:
+  contents: read
+concurrency:
+  group: item379-normal-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  normal:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/ci/lus-97-item379-normal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify and build fixed inputs
+        id: build
+        run: bash tests/verification/item379-build.sh
+      - name: item379_fixed_settle
+        if: steps.build.outcome == 'success'
+        run: bash tests/verification/item379-normal.sh item379_fixed_settle
+      - name: item379_fixed_refund
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: bash tests/verification/item379-normal.sh item379_fixed_refund
