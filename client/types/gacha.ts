@@ -161,6 +161,54 @@ export type Gacha = {
       "args": []
     },
     {
+      "name": "closeFixedOracleRequests",
+      "docs": [
+        "Close ORAO and MagicBlock admissions for the fixed pool, keeping its existing reservations."
+      ],
+      "discriminator": [
+        26,
+        56,
+        134,
+        106,
+        60,
+        217,
+        29,
+        189
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "configureEcvrf",
       "discriminator": [
         36,

@@ -158,6 +158,202 @@ fn initialize_inventory(svm: &mut LiteSVM, authority: &Keypair) -> (Pubkey, Pubk
 }
 
 #[test]
+fn fixed_cutover_preserves_inventory_and_funded_ticket_refunds() {
+    use anchor_lang::{AccountSerialize, Space};
+    use gacha::{
+        accounts, instruction,
+        machine::{Ticket, TicketState},
+        magic::MagicResult,
+        InventoryError, Pool,
+    };
+    use orao_solana_vrf::{CONFIG_ACCOUNT_SEED, ID as ORAO, RANDOMNESS_ACCOUNT_SEED};
+    use solana_sha256_hasher::hashv;
+
+    let mut svm = LiteSVM::new().with_sigverify(true);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    svm.add_program_from_file(gacha::ID, root.join("target/deploy/gacha.so"))
+        .unwrap();
+    let admin = Keypair::new();
+    let buyer = Keypair::new();
+    for wallet in [&admin, &buyer] {
+        svm.airdrop(&wallet.pubkey(), 100_000_000).unwrap();
+    }
+    let pool = pda(gacha::ID, &[b"pool"]);
+    let nonce = [7; 16];
+    let (receipt, bump) = Pubkey::find_program_address(
+        &[b"ticket", pool.as_ref(), buyer.pubkey().as_ref(), &nonce],
+        &gacha::ID,
+    );
+    let randomness = pda(gacha::ID, &[b"magic-result", receipt.as_ref()]);
+    let mut state = svm.get_account(&admin.pubkey()).unwrap();
+    state.owner = gacha::ID;
+    state.lamports = 30_000_000;
+    state.data = vec![0; 8 + Pool::INIT_SPACE];
+    let root = [9; 32];
+    let available = 7;
+    Pool {
+        admin: admin.pubkey(),
+        seeded: gacha::SIZE,
+        settled: 0,
+        root,
+        available,
+        queue: vec![receipt],
+    }
+    .try_serialize(&mut state.data.as_mut_slice())
+    .unwrap();
+    let original_pool_data = state.data.clone();
+    svm.set_account(pool, state.clone()).unwrap();
+
+    let principal = 120_000;
+    let deadline = 100;
+    state.data = vec![0; 8 + Ticket::INIT_SPACE];
+    let ticket_rent = svm.minimum_balance_for_rent_exemption(state.data.len());
+    state.lamports = ticket_rent + principal;
+    Ticket {
+        pool,
+        buyer: buyer.pubkey(),
+        request_id: nonce,
+        bump,
+        odds_version: 0,
+        seed: [3; 32],
+        randomness,
+        deadline_slot: deadline,
+        payment_mint: payments::NATIVE_MINT,
+        amount: principal,
+        treasury: admin.pubkey(),
+        claimed: false,
+        state: TicketState::Pending,
+        asset: Pubkey::default(),
+        tier: 0,
+        position: 0,
+        declared_value: 0,
+        buyback_amount: 0,
+        buyback_until: 0,
+        available_before: [available, 0, 0, 0],
+        weights: [1, 0, 0, 0],
+    }
+    .try_serialize(&mut state.data.as_mut_slice())
+    .unwrap();
+    svm.set_account(receipt, state.clone()).unwrap();
+    state.data = vec![0; 8 + MagicResult::INIT_SPACE];
+    state.lamports = svm.minimum_balance_for_rent_exemption(state.data.len());
+    MagicResult {
+        receipt,
+        queue: Pubkey::new_unique(),
+        seed: [3; 32],
+        root,
+        deadline_slot: deadline,
+        accepted_slot: None,
+        selection_inventory: None,
+        output: [0; 32],
+    }
+    .try_serialize(&mut state.data.as_mut_slice())
+    .unwrap();
+    svm.set_account(randomness, state).unwrap();
+
+    let close = |signer| {
+        ix(
+            gacha::ID,
+            accounts::CloseFixedOracleRequests {
+                admin: signer,
+                pool,
+                system_program: system_program::ID,
+            },
+            instruction::CloseFixedOracleRequests {},
+        )
+    };
+    submit(&mut svm, &admin, close(admin.pubkey())).unwrap();
+    let closed = svm.get_account(&pool).unwrap();
+    assert_eq!(&closed.data[..original_pool_data.len()], original_pool_data);
+    svm.expire_blockhash();
+    submit(&mut svm, &admin, close(admin.pubkey())).unwrap();
+    assert_eq!(svm.get_account(&pool).unwrap(), closed);
+
+    let new_nonce = [8; 16];
+    let new_receipt = pda(
+        gacha::ID,
+        &[b"request", buyer.pubkey().as_ref(), &new_nonce],
+    );
+    let seed = hashv(&[b"luster-inventory/request", &root, new_receipt.as_ref()]).to_bytes();
+    let new_randomness = pda(ORAO, &[RANDOMNESS_ACCOUNT_SEED, &seed]);
+    let request = ix(
+        gacha::ID,
+        accounts::Request {
+            buyer: buyer.pubkey(),
+            pool,
+            receipt: new_receipt,
+            randomness: new_randomness,
+            network: pda(ORAO, &[CONFIG_ACCOUNT_SEED]),
+            oracle_treasury: admin.pubkey(),
+            vrf_program: ORAO,
+            instructions: solana_sdk_ids::sysvar::instructions::ID,
+            system_program: system_program::ID,
+            config: None,
+            payment_treasury: None,
+            payment_mint: None,
+            buyer_token: None,
+            treasury_token: None,
+            token_program: None,
+        },
+        instruction::Request {
+            request_id: new_nonce,
+            quote: None,
+        },
+    );
+    rejected(
+        submit(&mut svm, &buyer, request),
+        InventoryError::Paused.into(),
+    );
+    assert!(svm.get_account(&new_receipt).is_none());
+    assert!(svm.get_account(&new_randomness).is_none());
+    assert_eq!(svm.get_account(&pool).unwrap(), closed);
+
+    svm.warp_to_slot(deadline);
+    let refund = ix(
+        gacha::ID,
+        accounts::RefundMagic {
+            receipt,
+            randomness,
+            inventory: Some(pool),
+            machine: None,
+        },
+        instruction::RefundMagic {},
+    );
+    submit(&mut svm, &admin, refund).unwrap();
+    let claim = ix(
+        gacha::ID,
+        accounts::ClaimPayment {
+            pool,
+            receipt,
+            buyer: buyer.pubkey(),
+            recipient: buyer.pubkey(),
+            payment_mint: None,
+            escrow_token: None,
+            recipient_token: None,
+            token_program: None,
+        },
+        instruction::ClaimPayment {},
+    );
+    let buyer_balance = svm.get_balance(&buyer.pubkey()).unwrap();
+    submit(&mut svm, &admin, claim).unwrap();
+    assert_eq!(
+        svm.get_balance(&buyer.pubkey()).unwrap(),
+        buyer_balance + principal
+    );
+    let ticket = svm.get_account(&receipt).unwrap();
+    let decoded = Ticket::try_deserialize(&mut ticket.data.as_slice()).unwrap();
+    assert!(decoded.state == TicketState::Refunded && decoded.claimed);
+    assert_eq!(ticket.lamports, ticket_rent);
+    let after = svm.get_account(&pool).unwrap();
+    let inventory = Pool::try_deserialize(&mut after.data.as_slice()).unwrap();
+    assert_eq!(
+        (inventory.root, inventory.available, inventory.settled),
+        (root, available, 0)
+    );
+    assert!(inventory.queue.is_empty());
+}
+
+#[test]
 fn inventory_seed_requires_admin_and_places_the_core_asset_in_pool_custody() {
     let (mut svm, authority, buyer) = fixture();
     let (pool, collection) = initialize_inventory(&mut svm, &authority);

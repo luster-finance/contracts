@@ -195,6 +195,13 @@ export function readReceipt(connection: Connection, receipt: PublicKey) {
   return program(connection).account.receipt.fetchNullable(receipt);
 }
 
+export function closeFixedOracleRequestsInstruction(connection: Connection, admin: PublicKey) {
+  return program(connection)
+    .methods.closeFixedOracleRequests()
+    .accountsStrict({ admin, pool: poolAddress, systemProgram: SystemProgram.programId })
+    .instruction();
+}
+
 export function initializeInventory(connection: Connection, admin: PublicKey) {
   const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
   return program(connection)
