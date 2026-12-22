@@ -995,6 +995,8 @@ function ecvrfTransactions(connection, ticket, finalizedSlot) {
         throw new EcvrfReadError('transactionNotFound', `No matching finalized ${kind} transaction for ${ticket}`);
     };
 }
+// Browsers poll a pending draw, and deriving 100 addresses on every read would block the page.
+const prizeAddresses = [];
 /** Read one fixed-pool ECVRF purchase and its finalized outcome. */
 export async function readEcvrfDraw(connection, options) {
     const { ticket: address, purchaseSignature, settlementSignature, refundSignature, claimSignature, } = options;
@@ -1108,7 +1110,7 @@ export async function readEcvrfDraw(connection, options) {
     for (let serial = 1; serial <= inventorySize; serial++) {
         if (!(mask & (1n << BigInt(serial - 1))))
             continue;
-        const asset = assetAddress(serial).toBase58();
+        const asset = (prizeAddresses[serial] ??= assetAddress(serial).toBase58());
         candidates.push({ tier: 0, position: serial, prize: asset, asset });
     }
     const base = {

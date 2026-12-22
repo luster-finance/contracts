@@ -11,8 +11,9 @@ import {
   TransactionMessage,
 } from '@solana/web3.js';
 import bs58 from 'bs58';
-import { test } from 'bun:test';
+import { spyOn, test } from 'bun:test';
 import {
+  assetAddress,
   classifyEcvrfPurchaseError,
   ecvrfConfigAddress,
   ecvrfRecordAddress,
@@ -159,6 +160,7 @@ async function scenario(
     missing = false,
     recordless = false,
     mint = nativeMint,
+    mask = fixed.masks[0],
   } = {},
 ) {
   const drawPool = weighted ? new PublicKey(fixtures[1].pool) : poolAddress;
@@ -241,7 +243,7 @@ async function scenario(
     declaredValue: new BN(0),
     buybackAmount: new BN(0),
     buybackUntil: new BN(0),
-    availableBefore: fixed.masks.map((mask) => new BN(mask)),
+    availableBefore: [mask, ...fixed.masks.slice(1)].map((value) => new BN(value)),
     weights: fixed.weights,
   });
   const settlement =
@@ -335,6 +337,30 @@ test('a pending fixed purchase uses one finalized account snapshot and its suppl
     assert.equal(tier, 0);
   }
   assert.deepEqual(methods(calls), [accountRead, transactionRead]);
+});
+
+test('repeated reads derive each prize address once and return independent candidates', async () => {
+  const { connection } = await scenario('pending', { mask: String((1n << 100n) - 1n) });
+  const derive = spyOn(PublicKey, 'findProgramAddressSync');
+  const derivedPrizes = () =>
+    derive.mock.calls.filter(([seeds]) => Buffer.from(seeds[0]).toString() === 'coin').length;
+  try {
+    const first = await readEcvrfDraw(connection, read);
+    assert(derivedPrizes() > 0);
+    const expected = structuredClone(first.data.ecvrf.candidates);
+    assert.deepEqual(
+      expected.map(({ asset }) => asset),
+      Array.from({ length: 100 }, (_, i) => assetAddress(i + 1).toBase58()),
+    );
+    first.data.ecvrf.candidates[0].asset = 'changed';
+    first.data.ecvrf.candidates.pop();
+    derive.mockClear();
+    const second = await readEcvrfDraw(connection, read);
+    assert.equal(derivedPrizes(), 0);
+    assert.deepEqual(second.data.ecvrf.candidates, expected);
+  } finally {
+    derive.mockRestore();
+  }
 });
 
 test('a worker can find a CPI purchase without the admission signature', async () => {
