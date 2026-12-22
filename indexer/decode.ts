@@ -28,7 +28,7 @@ const txSchema = z.object({
 export const oracle = oraoProgram.toBase58();
 const core = coreProgram.toBase58();
 const poolInstructions = gacha.instructions.filter((i) =>
-  ['initialize', 'seed', 'request', 'settle'].includes(i.name),
+  ['initialize', 'seed', 'request', 'settle', 'close_fixed_oracle_requests'].includes(i.name),
 );
 const machineInstructions = new Map(
   Object.entries({
@@ -136,6 +136,8 @@ function instruction(program: string, accounts: string[], bytes: Buffer): Fact[]
     }
     case 'settle':
       return [{ kind: 'settle', id: account('receipt'), asset: account('asset') }];
+    case 'close_fixed_oracle_requests':
+      return [];
     default:
       throw Error('Unhandled instruction ' + def.name);
   }

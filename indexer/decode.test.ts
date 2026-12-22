@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import bs58 from 'bs58';
+import gacha from '../client/idl/gacha.json';
 import request from './fixtures/request.json';
 import fulfill from './fixtures/fulfill.json';
 import settle from './fixtures/settle.json';
@@ -32,4 +34,25 @@ test('DrawFulfilled carries the four pre-draw availability bitmaps', () => {
     (2n ** 70n + 1n).toString(),
     '0',
   ]);
+});
+test.each(gacha.instructions)('The indexer recognizes the $name instruction', ({ name, discriminator }) => {
+  const program = gacha.address;
+  const decode = () =>
+    decodeTransaction({
+      transaction: {
+        signatures: ['signature'],
+        message: {
+          accountKeys: [program],
+          instructions: [{ programIdIndex: 0, accounts: [], data: bs58.encode(discriminator) }],
+        },
+      },
+      meta: {
+        err: null,
+        innerInstructions: [],
+        logMessages: [`Program ${program} invoke [1]`, `Program ${program} success`],
+      },
+    });
+  // Closing admission emits no event and changes no indexed state.
+  if (name === 'close_fixed_oracle_requests') expect(decode()).toEqual([]);
+  else expect(decode).not.toThrow('Unknown instruction');
 });

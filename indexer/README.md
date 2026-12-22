@@ -60,6 +60,8 @@ Read `pool.ecvrfAdmission?.open === true` from the pool detail or list to enable
 
 The indexer derives the unresolved queue count as `requested - (refunded ?? 0) - settled`. A supported timeout refund frees its queue position without consuming an asset. Refresh after a `pool` update, rollback or reset. The pool state is advisory at the indexed head. A competing request or a stale quote can still cause the chain to reject a purchase.
 
+`close_fixed_oracle_requests` leaves indexed state unchanged. `PoolView.open` stays the same after it, although the chain then rejects new fixed ORAO and MagicBlock requests.
+
 ### Marketplace reads
 
 All routes use the same snapshot, pagination and fork semantics as draws. Sale and activity IDs sort by slot, transaction index and event position, in ascending chain order. Filter monetary queries by mint. SOL is `11111111111111111111111111111111`. Amounts and Unix timestamps are decimal strings. [Program events and design IDs](../docs/MARKETPLACE.md)
