@@ -1,0 +1,354 @@
+import { Program } from '@anchor-lang/core';
+import {
+  ComputeBudgetProgram,
+  Connection,
+  PublicKey,
+  SendTransactionError,
+  SYSVAR_SLOT_HASHES_PUBKEY,
+  Transaction,
+  type AccountInfo,
+} from '@solana/web3.js';
+import bs58 from 'bs58';
+import {
+  claimTicketInstruction,
+  gachaProgram,
+  poolAddress,
+  refundEcvrfInstruction,
+  settleEcvrfInstruction,
+  verifyEcvrfAdmission,
+  type EcvrfAdmission,
+  type EcvrfDelivery,
+} from '../client/gacha.mjs';
+import idl from '../client/idl/gacha.json';
+import paymentsIdl from '../client/idl/payments.json';
+import { nativeMint, programId as paymentsProgram, readPaidConfig } from '../client/payments.mjs';
+import type { Gacha } from '../client/types/gacha';
+import type { CheckChain } from './ecvrf-check';
+import { proveEcvrfAdmission } from './ecvrf-prover';
+import type { Purpose } from './ecvrf-settlement';
+import { BuildFailure, RpcFailure, type SendResult, type SettlementChain } from './ecvrf-settler';
+
+/** The fields of the SDK's finalized draw snapshot that settlement and its record use. */
+export type RelayedDraw = {
+  data: {
+    status: 'pending' | 'settled' | 'refunded';
+    /** The purchase while pending, and the settlement or refund afterwards. */
+    signature: string;
+    updatedSlot: number;
+    ecvrf: { admission: EcvrfAdmission; settlement: Pick<EcvrfDelivery, 'slotHash'> | null };
+  };
+};
+
+export type PriorityFee = {
+  /** Micro-lamports per compute unit. */
+  unitPrice: number;
+  /** Compute units requested by each transaction. Used only when `unitPrice` is not zero. */
+  unitLimit: number;
+  /** The most that one transaction may pay on top of its base fee. */
+  maxLamports: number;
+};
+
+type Options = {
+  /** The first source settles. The others only check the slot hash, or replace one that proved unusable. */
+  sources: readonly { name: string; connection: Connection }[];
+  deployment: string;
+  /** Reads the finalized purchase and its outcome. The SDK's `readEcvrfDraw` fits. */
+  readDraw(ticket: PublicKey): Promise<RelayedDraw>;
+  proverSeed: Uint8Array;
+  feePayer: {
+    publicKey: PublicKey;
+    signTransaction(transaction: Transaction): Promise<Transaction>;
+  };
+  priorityFee: PriorityFee;
+};
+
+/** An RPC connection that fails within `timeoutMs`, so one silent request cannot use up the deadline. */
+export function connectRpc(url: string, timeoutMs: number) {
+  const timed = (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+    fetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  return new Connection(url, {
+    commitment: 'confirmed',
+    disableRetryOnRateLimit: true,
+    fetch: timed as typeof fetch,
+  });
+}
+
+const programErrors = new Map([...paymentsIdl.errors, ...idl.errors].map(({ code, name }) => [code, name]));
+const customError = (code: number) => programErrors.get(code) ?? `Custom${code}`;
+
+/** Name a landed failure with the runtime's or the program's error name. */
+export function landedReason(error: unknown): string {
+  if (typeof error === 'string') return /^\w{1,64}$/.test(error) ? error : 'TransactionFailed';
+  if (!error || typeof error !== 'object') return 'TransactionFailed';
+  if ('InstructionError' in error && Array.isArray(error.InstructionError))
+    return landedReason(error.InstructionError[1]);
+  if ('Custom' in error && typeof error.Custom === 'number') return customError(error.Custom);
+  return landedReason(Object.keys(error)[0]);
+}
+
+/**
+ * Classify a failed send. Only an explicit simulation failure shows that this send went nowhere. The
+ * result uses fixed words, because the message of an RPC or `fetch` error can contain the RPC URL.
+ */
+export function classifySendError(error: unknown): SendResult {
+  if (!(error instanceof SendTransactionError)) return { status: 'unknown', reason: rpcReason(error) };
+  const { message } = error.transactionError;
+  if (/already been processed/i.test(message)) return { status: 'duplicate' };
+  if (!/^Transaction simulation failed\b/.test(message)) return { status: 'unknown', reason: 'transport' };
+  const custom = /custom program error: 0x([0-9a-f]{1,8})\b/.exec(message);
+  if (custom) return { status: 'rejected', reason: customError(Number.parseInt(custom[1], 16)) };
+  if (/blockhash not found/i.test(message)) return { status: 'rejected', reason: 'BlockhashNotFound' };
+  if (/insufficient funds for rent/i.test(message))
+    return { status: 'rejected', reason: 'InsufficientFundsForRent' };
+  if (/insufficient|no record of a prior credit/i.test(message))
+    return { status: 'rejected', reason: 'InsufficientFunds' };
+  return { status: 'rejected', reason: 'PreflightFailure' };
+}
+
+function rpcReason(error: unknown): RpcFailure['reason'] {
+  if (error instanceof RpcFailure) return error.reason;
+  const { code, message, name } = (error ?? {}) as { code?: unknown; message?: unknown; name?: unknown };
+  if (code === 429 || code === 'rateLimited' || String(message).startsWith('429 ')) return 'rateLimit';
+  return name === 'StructError' || code === 'invalidAccount' ? 'format' : 'transport';
+}
+
+/** Drop the original error, which can name the RPC URL. */
+async function rpc<T>(read: Promise<T>): Promise<T> {
+  try {
+    return await read;
+  } catch (error) {
+    throw new RpcFailure(rpcReason(error));
+  }
+}
+
+/** Failures of the prover and the SDK builder that another identical read would repeat. */
+function buildFailure(error: unknown) {
+  const message = error instanceof Error ? error.message : '';
+  const slotHash = /slot hash is (missing|expired|malformed)$/.exec(message)?.[1];
+  if (slotHash) return new BuildFailure(`SlotHash${slotHash[0].toUpperCase()}${slotHash.slice(1)}`);
+  if (message === 'Invalid RFC 9381 proof') return new BuildFailure('InvalidProof');
+  if (message.startsWith('Prover key mismatch')) return new BuildFailure('ProverRejected');
+  return new RpcFailure(rpcReason(error));
+}
+
+const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
+const programData = [gachaProgram, paymentsProgram].map(
+  (program) => PublicKey.findProgramAddressSync([program.toBuffer()], loader)[0],
+);
+
+function programState(account: AccountInfo<Buffer> | null) {
+  // Loader state 3: u32 tag, u64 slot of the last deployment, optional authority.
+  if (!account?.owner.equals(loader) || account.data.length < 45 || account.data.readUInt32LE(0) !== 3)
+    throw new RpcFailure('format');
+  return {
+    deployedSlot: Number(account.data.readBigUInt64LE(4)),
+    upgradeAuthority: account.data[12] === 1 ? new PublicKey(account.data.subarray(13, 45)).toBase58() : null,
+  };
+}
+
+/** Connect the settler and the checker to RPC, the SDK, the prover and the fee payer, for the fixed pool. */
+export function connectEcvrfChain(options: Options): SettlementChain & CheckChain {
+  const { sources, deployment, proverSeed, feePayer, priorityFee } = options;
+  const { unitPrice, unitLimit, maxLamports } = priorityFee;
+  if (![unitPrice, unitLimit, maxLamports].every((n) => Number.isSafeInteger(n) && n >= 0) || !sources.length)
+    throw new RangeError('Invalid relayer configuration');
+  if (Math.ceil((unitPrice * unitLimit) / 1_000_000) > maxLamports)
+    throw new RangeError('The priority fee exceeds its limit for one transaction');
+  const { connection } = sources[0];
+  const coder = new Program<Gacha>(idl as Gacha, { connection }).coder.accounts;
+
+  async function instruction(purpose: Purpose, admission: EcvrfAdmission, alternate: number) {
+    const ticket = new PublicKey(admission.ticket);
+    if (purpose === 'refund') return refundEcvrfInstruction(connection, poolAddress, ticket);
+    if (purpose === 'claim') return claimTicketInstruction(connection, ticket);
+    const reader = sources[alternate % sources.length].connection;
+    const proof = await proveEcvrfAdmission(reader, admission, proverSeed);
+    return settleEcvrfInstruction(reader, feePayer.publicKey, ticket, proof);
+  }
+
+  return {
+    async readAdmission(ticket) {
+      let admission: EcvrfAdmission;
+      try {
+        ({ admission } = (await options.readDraw(new PublicKey(ticket))).data.ecvrf);
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code === 'unsupportedTicket')
+          return { unsupported: 'not-fixed-ecvrf' };
+        throw new RpcFailure(rpcReason(error));
+      }
+      if (admission.kind !== 'inventory' || admission.pool !== poolAddress.toBase58())
+        return { unsupported: 'not-fixed-ecvrf' };
+      if (admission.currency !== nativeMint.toBase58()) return { unsupported: 'not-sol-payment' };
+      if (admission.deployment !== deployment) return { unsupported: 'other-deployment' };
+      try {
+        if (admission.ticket !== ticket) throw new Error('Admission of another ticket');
+        verifyEcvrfAdmission(admission);
+      } catch {
+        return { unsupported: 'invalid-admission' };
+      }
+      return { admission };
+    },
+
+    async readTicket(admission) {
+      const { context, value } = await rpc(
+        connection.getAccountInfoAndContext(new PublicKey(admission.ticket), 'finalized'),
+      );
+      if (!value?.owner.equals(gachaProgram)) throw new RpcFailure('format');
+      const ticket = coder.decode('ticket', value.data);
+      if (
+        ticket.pool.toBase58() !== admission.pool ||
+        ticket.buyer.toBase58() !== admission.buyer ||
+        ticket.deadlineSlot.toString() !== admission.deadlineSlot
+      )
+        throw new RpcFailure('format');
+      const state =
+        'pending' in ticket.state ? 'pending' : 'refunded' in ticket.state ? 'refunded' : 'settled';
+      return { slot: context.slot, state, claimed: ticket.claimed };
+    },
+
+    async readStatuses(signatures) {
+      const { value } = await rpc(
+        connection.getSignatureStatuses(signatures, { searchTransactionHistory: true }),
+      );
+      return new Map(
+        signatures.flatMap((signature, i) => {
+          const status = value[i];
+          return status
+            ? [
+                [
+                  signature,
+                  { slot: status.slot, error: status.err === null ? null : landedReason(status.err) },
+                ],
+              ]
+            : [];
+        }),
+      );
+    },
+
+    confirmedSlot: () => rpc(connection.getSlot('confirmed')),
+    finalizedSlot: () => rpc(connection.getSlot('finalized')),
+    finalizedBlockHeight: () => rpc(connection.getBlockHeight('finalized')),
+
+    async queueHead() {
+      const account = await rpc(connection.getAccountInfo(poolAddress, 'finalized'));
+      if (!account?.owner.equals(gachaProgram)) throw new RpcFailure('format');
+      const pool = coder.decode('pool', account.data);
+      return pool.queue[pool.settled]?.toBase58() ?? null;
+    },
+
+    async unclaimedRefunds() {
+      const { claimedOffset, unclaimedRefund } = refundFilter;
+      const accounts = await rpc(
+        connection.getProgramAccounts(gachaProgram, {
+          commitment: 'finalized',
+          dataSlice: { offset: 0, length: 0 },
+          filters: [
+            { memcmp: { ...coder.memcmp('ticket', poolAddress.toBuffer()) } },
+            { memcmp: { offset: claimedOffset, bytes: unclaimedRefund } },
+          ],
+        }),
+      );
+      return accounts.map(({ pubkey }) => pubkey.toBase58());
+    },
+
+    async build(purpose, admission, { fromSlot, alternate }) {
+      let built;
+      try {
+        built = await instruction(purpose, admission, alternate);
+      } catch (error) {
+        throw buildFailure(error);
+      }
+      if (!built) return null;
+      const { context, value } = await rpc(
+        connection.getLatestBlockhashAndContext({ commitment: 'finalized', minContextSlot: fromSlot }),
+      );
+      const transaction = new Transaction({ feePayer: feePayer.publicKey, ...value });
+      if (unitPrice)
+        transaction.add(
+          ComputeBudgetProgram.setComputeUnitLimit({ units: unitLimit }),
+          ComputeBudgetProgram.setComputeUnitPrice({ microLamports: unitPrice }),
+        );
+      const message = transaction.add(built).serializeMessage();
+      const signed = await feePayer.signTransaction(transaction);
+      if (!signed.signature || !signed.serializeMessage().equals(message))
+        throw new BuildFailure('FeePayerRejected');
+      return {
+        signature: bs58.encode(signed.signature),
+        transaction: signed.serialize().toString('base64'),
+        lastValidBlockHeight: value.lastValidBlockHeight,
+        // A node behind the slot after the admission cannot read the slot hash in preflight.
+        minContextSlot: Math.max(context.slot, Number(admission.acceptedSlot) + 1),
+      };
+    },
+
+    async send({ signature, transaction, minContextSlot }, { skipPreflight }) {
+      try {
+        const sent = await connection.sendRawTransaction(Buffer.from(transaction, 'base64'), {
+          // The settler repeats the transaction itself, so the RPC does not continue past the deadline.
+          maxRetries: 0,
+          preflightCommitment: 'confirmed',
+          skipPreflight,
+          minContextSlot,
+        });
+        return sent === signature ? { status: 'accepted' } : { status: 'unknown', reason: 'format' };
+      } catch (error) {
+        return classifySendError(error);
+      }
+    },
+
+    sources: sources.map(({ name, connection }) => ({
+      name,
+      async read() {
+        const { context, value } = await rpc(
+          connection.getAccountInfoAndContext(SYSVAR_SLOT_HASHES_PUBKEY, 'finalized'),
+        );
+        if (value?.owner.toBase58() !== 'Sysvar1111111111111111111111111111111111111')
+          throw new RpcFailure('format');
+        return { contextSlot: context.slot, data: value.data };
+      },
+    })),
+
+    async readOutcome(ticket) {
+      const { data } = await rpc(options.readDraw(new PublicKey(ticket)));
+      const { status, signature, updatedSlot: slot } = data;
+      if (status === 'refunded') return { status, signature, slot };
+      if (status !== 'settled' || !data.ecvrf.settlement) throw new RpcFailure('format');
+      return { status, signature, slot, slotHash: data.ecvrf.settlement.slotHash };
+    },
+
+    async readAdmissionBlock(slot) {
+      const [time, leaders] = await Promise.all([
+        connection.getBlockTime(slot).catch(() => null),
+        connection.getSlotLeaders(slot, 1).catch(() => []),
+      ]);
+      return { time, leader: leaders[0]?.toBase58() ?? null };
+    },
+
+    async readPrograms() {
+      const [{ context, value }, config] = await Promise.all([
+        rpc(
+          connection.getMultipleAccountsInfoAndContext(programData, {
+            commitment: 'finalized',
+            dataSlice: { offset: 0, length: 45 },
+          }),
+        ),
+        rpc(readPaidConfig(connection)),
+      ]);
+      if (!config) throw new RpcFailure('format');
+      const [gacha, payments] = value.map(programState);
+      return {
+        contextSlot: context.slot,
+        gacha,
+        payments,
+        quoteSigner: config.quoteSigner.toBase58(),
+        treasury: config.treasury.toBase58(),
+      };
+    },
+  };
+}
+
+/** `Ticket.claimed` false and then `TicketState::Refunded`, at their fixed place in the account. */
+const refundFilter = {
+  claimedOffset: 8 + 32 + 32 + 16 + 1 + 8 + 32 + 32 + 8 + 32 + 8 + 32,
+  unclaimedRefund: bs58.encode([0, 2]),
+};
