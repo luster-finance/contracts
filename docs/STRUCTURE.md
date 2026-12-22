@@ -11,7 +11,7 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 | `scripts/` | TypeScript operator commands, client generation, and the local validator lifecycle. |
 | `tests/unit/`, `tests/integration/`, `tests/e2e/` | Offline SDK tests, Rust LiteSVM and gacha localnet transactions, live SDK builder checks, and TypeScript marketplace localnet transactions. [Commands and coverage by instruction](CONTRACT-TESTS.md) |
 
-Fixed and weighted draws both use the [ECVRF purchase route](LUS-97-design.md) in [ecvrf.rs](../programs/gacha/src/ecvrf.rs). The [reference prover](../scripts/ecvrf-prover.ts) consumes finalized admissions. The [first-party relayer](../scripts/ecvrf-relayer.ts) builds and sends the settlement for one registered pool, and [ecvrf-settlement.ts](../scripts/ecvrf-settlement.ts) decides when a ticket can be sent, retried or left alone. The indexer projects the versioned purchase and delivery proof.
+Fixed and weighted draws both use the [ECVRF purchase route](LUS-97-design.md) in [ecvrf.rs](../programs/gacha/src/ecvrf.rs). The [reference prover](../scripts/ecvrf-prover.ts) consumes finalized admissions. The [settlement modules](#fixed-pool-settlement-off-chain) deliver, refund and claim fixed purchases paid in SOL. The indexer projects the versioned purchase and delivery proof.
 
 ## Inventory settlement
 
@@ -20,6 +20,22 @@ Fixed and weighted draws both use the [ECVRF purchase route](LUS-97-design.md) i
 - [selection.rs](../programs/gacha/src/selection.rs) maps the 32-byte selection seed to a live fixed serial or a weighted tier and occupied position.
 - [custody.rs](../programs/gacha/src/custody.rs) transfers Core prizes with the fixed pool or machine PDA signature.
 - [settlement.rs](../programs/gacha/src/settlement.rs) records the result after transfer. A fixed draw clears one serial and advances the queue. A weighted draw removes the prize, advances the odds version, clears the pending ticket and records its win and buyback terms.
+
+## Fixed pool settlement off chain
+
+These modules carry a fixed purchase paid in SOL to its delivery, or to its refund and claim. No worker hosts them yet. The host supplies storage, a clock and an alarm.
+
+| File | Responsibility |
+| --- | --- |
+| [ecvrf-settlement.ts](../scripts/ecvrf-settlement.ts) | Saved state of one ticket and the decision for its next step. It reads no clock, network or storage. |
+| [ecvrf-settler.ts](../scripts/ecvrf-settler.ts) | Interfaces for storage and the chain. Saves each signed transaction before its first send and repeats the same bytes. |
+| [ecvrf-relayer.ts](../scripts/ecvrf-relayer.ts) | web3.js, SDK, prover and fee payer behind those interfaces. Replaces RPC errors with fixed words, because they can contain the RPC URL. |
+| [ecvrf-check.ts](../scripts/ecvrf-check.ts) | One public record per draw with the slot hash from each RPC. A failed or different second RPC never delays a settlement. |
+| [ecvrf-watch.ts](../scripts/ecvrf-watch.ts) | When to run a pass, and when a pool can stop being watched. |
+
+A new transaction is built only after preflight explicitly fails, after a landed failure, or after the previous transaction expires, and only while the finalized ticket still needs it. A timeout or a lost reply repeats the saved transaction. From a finalized block at the deadline on, `refund_ecvrf` and then `claim_payment` are sent as separate transactions.
+
+`maxRebuildsAfterLanding` bounds the fees of one ticket. With a limit of `n`, a base fee of 5,000 lamports and a priority fee of `p`, one ticket costs at most `3 × (n + 1) × (5,000 + p)` lamports before an operator resumes it.
 
 ## Web interfaces
 
