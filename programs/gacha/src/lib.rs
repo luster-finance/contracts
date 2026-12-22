@@ -103,7 +103,7 @@ pub mod gacha {
             .payer(&a.admin)
             .update_authority(Some(&a.pool.to_account_info()))
             .system_program(&a.system_program)
-            .name("Luster Demo Edition".into())
+            .name("Luster Coin Pack".into())
             .uri(format!("{METADATA}/collection.json"))
             .invoke_signed(&[&[b"collection", &[ctx.bumps.collection]]])?;
         a.pool.admin = a.admin.key();

@@ -470,7 +470,7 @@ fn inventory_seed_requires_admin_and_places_the_core_asset_in_pool_custody() {
     let account = svm.get_account(&collection).unwrap();
     assert_eq!(account.owner, mpl_core::ID);
     let created = mpl_core::accounts::BaseCollectionV1::from_bytes(&account.data).unwrap();
-    assert_eq!(created.name, "Luster Demo Edition");
+    assert_eq!(created.name, "Luster Coin Pack");
     let asset = pda(gacha::ID, &[b"coin", &[1]]);
     let seed = |admin| {
         ix(
