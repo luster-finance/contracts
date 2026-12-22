@@ -123,7 +123,7 @@ const builders = {
       );
       assert.throws(() => verifyEcvrfDelivery(admission, { ...settlement, position: 128 }, candidates));
       assert.throws(() => verifyEcvrfDelivery(admission, settlement, candidates.slice(1)));
-      for (const field of ['input', 'snapshot', 'publicKey'] as const)
+      for (const field of ['seed', 'snapshot', 'publicKey'] as const)
         assert.throws(() =>
           verifyEcvrfDelivery({ ...admission, [field]: '00'.repeat(32) }, settlement, candidates),
         );

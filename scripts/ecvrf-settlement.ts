@@ -1,4 +1,4 @@
-import type { EcvrfAdmission } from '../client/gacha.mjs';
+import { ecvrfReplayRule, type EcvrfAdmission } from '../client/gacha.mjs';
 import type { Draw, Snapshot } from '../indexer/model';
 
 type RegisteredPool = { pool: string; deployment: string };
@@ -44,7 +44,7 @@ export function createEcvrfSettlement(target: RegisteredPool, io: SettlementIo) 
       !draw ||
       !admission ||
       draw.provider !== 'ecvrf' ||
-      draw.replayRule !== 'ecvrf-1' ||
+      draw.replayRule !== ecvrfReplayRule ||
       draw.id !== receipt ||
       admission.ticket !== receipt ||
       draw.pool !== pool ||

@@ -924,6 +924,7 @@ dependencies = [
  "solana-instructions-sysvar",
  "solana-sdk-ids",
  "solana-sha256-hasher",
+ "solana-sysvar",
 ]
 
 [[package]]

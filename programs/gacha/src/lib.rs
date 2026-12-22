@@ -244,4 +244,6 @@ pub enum InventoryError {
     InvalidPayment,
     #[msg("Buyback offer unavailable")]
     NoBuyback,
+    #[msg("The admission slot hash is unavailable")]
+    EntropyUnavailable,
 }

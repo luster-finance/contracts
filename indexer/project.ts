@@ -2,6 +2,7 @@ import { PublicKey } from '@solana/web3.js';
 import {
   gachaProgram,
   ecvrfRecordAddress,
+  ecvrfReplayRule,
   verifyEcvrfAdmission,
   verifyEcvrfDelivery,
   type EcvrfAdmission,
@@ -77,7 +78,7 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
         nonce: draw.requestId,
         oddsVersion: draw.oddsVersion ?? '0',
         deadlineSlot: draw.deadlineSlot,
-        input: draw.seed,
+        seed: draw.seed,
         currency: draw.payment.mint,
         amount: draw.payment.amount,
         signature,
@@ -90,7 +91,7 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
       db.put(slot, 'draw', {
         ...draw,
         provider: 'ecvrf',
-        replayRule: 'ecvrf-1',
+        replayRule: ecvrfReplayRule,
         ecvrf: { admission, candidates, settlement: null },
       });
       return;
