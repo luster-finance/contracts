@@ -3,53 +3,45 @@
 | Run from the repository root | What the command proves |
 | --- | --- |
 | `just test-unit` | Host Rust tests exercise fee rounding, weighted selection, tier exhaustion and quote-version transitions. Offline Bun tests in `tests/unit/` check the public SDK's signed quote bytes and replay boundaries. |
-| `just test-integration` | Builds the SBF programs and runs the [Rust tests](../tests/integration/contracts.rs) in LiteSVM 0.18.4 with signature verification. Covers authority, custody, and exact MagicBlock callback and refund boundaries. |
-| `just test-e2e` | Builds the current and prior SBF and starts two independent Agave validators with Core, ORAO, and the official MagicBlock program. Runs both [Rust draw tests](../tests/integration/localnet/main.rs) and all seven [TypeScript marketplace outcomes](../tests/e2e/outcomes.ts) against the SQLite-backed indexer. |
-| `just verify` | CI entry point. Runs naming, formatting, lint, types, generated client checks, host tests, Anchor builds, LiteSVM and the full validator suite. |
+| `just test-integration` | Builds the SBF programs and runs the [Rust tests](../tests/integration/contracts.rs) in LiteSVM 0.18.4 with signature verification. Covers authority, custody, ECVRF admission guards, and settlement and refund at the slots around the deadline. |
+| `just test-e2e` | Builds the SBF programs and starts one Agave validator with Metaplex Core. Runs all seven [TypeScript marketplace outcomes](../tests/e2e/outcomes.ts) and the [Rust draw test](../tests/integration/localnet/main.rs) against the SQLite-backed indexer. |
+| `just verify` | CI entry point. Runs naming, formatting, lint, types, generated client checks, indexer and script tests, host tests, Anchor builds, LiteSVM and the validator suite. |
 
-The integration crate uses Rust 1.98.0 and its own lockfile. Its default Cargo test run exercises LiteSVM. The validator runner explicitly selects each localnet test and provisions its services. LiteSVM uses a funded pending ticket and the [SBF callback fixture](../tests/fixtures/vrf-callback/src/lib.rs) to invoke the real draw program with the scoped oracle signer. It runs at deadline minus one, deadline, and deadline plus one. An accepted result can deliver after expiry. An unanswered result can refund at or after the deadline. The localnet tests create the tickets on-chain and let the upstream process deliver the MagicBlock results.
+The integration crate uses Rust 1.98.0 and its own lockfile. Its default Cargo test run exercises LiteSVM. The validator runner explicitly selects the localnet test and provisions its services.
 
-To check that the deadline assertion catches a regression, use a disposable checkout and change `slot >= self.deadline_slot` to `slot > self.deadline_slot` in `MagicResult::record_output`. Run `just test-integration`. The regression fails at slot 100, where the ticket records `Some(100)` and the test expects `None`.
+The deadline test loads the recorded [fixed purchase and proof](../tests/fixtures/ecvrf-contract.json) into LiteSVM with a real Core asset. It submits settlement and refund at the deadline minus one, the deadline, and the deadline plus one. Before the deadline the proof delivers the asset and refund returns `InvalidState` (7017). From the deadline on, settlement returns `InvalidState` and refund succeeds. To check that the test catches a regression, use a disposable checkout and change `slot < t.deadline_slot` to `slot <= t.deadline_slot` in `ecvrf::settle`. The case at the deadline slot then fails.
 
 The validator harness verifies fixture hashes and provides ephemeral wallets, RPC and indexer ports. Set `DEMO_NFT_LOCAL_PORT` for concurrent runs. `anchor run test` invokes `just test-e2e`, which builds and provisions its own local validator, authorities, and HTTP service. No pre-existing RPC, indexer, or signing wallet is required.
 
-After `just build`, `bun install --frozen-lockfile --ignore-scripts`, and `bash scripts/vrf-fixtures.sh`, run `bash scripts/test-validator.sh magic` or `bash scripts/test-validator.sh orao`. Each invocation starts its own ledger and indexer. The runner fails on validator startup errors, transaction or indexer mismatches, or a missing Rust completion marker. Successful transaction observations are JSON lines with a case, finalized signature, slot, fee, and the relevant account or principal values. GitHub Actions retains the output as the `contracts-verification-<run-attempt>` artifact. See the [recorded local run](CONTRACT-TEST-EVIDENCE.md) and the [MagicBlock authority matrix](MAGICBLOCK.md#purchase-and-authority).
+After `just build` and `bun install --frozen-lockfile --ignore-scripts`, run `bash scripts/test-validator.sh`. Each invocation starts its own ledger and indexer. The runner fails on validator startup errors, transaction or indexer mismatches, or a missing Rust completion marker. Successful transaction observations are JSON lines with a case, finalized signature, slot, fee, and the relevant account or principal values. GitHub Actions retains the output as the `contracts-verification-<run-attempt>` artifact.
 
-## TypeScript migration
+The [record of the ORAO and MagicBlock suites](CONTRACT-TEST-EVIDENCE.md) describes routes that this version no longer has.
 
-| Previous suite | Rust check | Currency and observed outcome |
-| --- | --- | --- |
-| `magic.ts` | [MagicBlock localnet](../tests/integration/localnet/magic.rs), [LiteSVM](../tests/integration/contracts.rs) | Fixed SOL and weighted SPL purchases, official callbacks, verified NFT delivery, and exact proceeds. SPL buyback credits the buyer. |
-| `magic.ts` | [MagicBlock localnet](../tests/integration/localnet/magic.rs) | Fixed SOL, fixed Token-2022, and weighted Token-2022 timeouts release reservations and return principal. Late callbacks preserve refunded and unanswered tickets. The next fixed SOL draw completes after the head is refunded. |
-| `inventory.ts`, `orao.ts`, `draw-views.ts` | [ORAO FIFO localnet](../tests/integration/localnet/orao.rs) | Concurrent free and paid SOL reservations, competing duplicate, reverse fulfillment, FIFO transfer, reservation limit, SSE, draw views, and buyer inventory and pulls. |
-| `inventory-payments.ts` | [ORAO token reservations](../tests/integration/localnet/orao.rs) | SPL and Token-2022 principal reach the treasury and produce buyer-owned NFTs. Invalid quote fields and Token-2022 shortfall leave balances, inventory, receipt and oracle accounts unchanged. |
-| `machines.ts` | [ORAO machine localnet](../tests/integration/localnet/orao_machine.rs), [shared claims and buybacks](../tests/integration/localnet/settlement.rs) | Weighted SPL delivery, proceeds, buyback and withdrawal. SOL and Token-2022 refunds restore principal. Successful machine transactions retain the one-event and 200,000-CU checks. Management, stale quote, in-flight lock, wrong recipient and failed buyback checks compare the actual errors and accounts. |
-| `upgrade.ts` | [ORAO upgrade](../tests/integration/localnet/orao.rs), [MagicBlock admission](../tests/integration/localnet/magic.rs) | The previous SBF creates pending ORAO receipts. The current SBF preserves those accounts and settles them. A prior fixed ORAO reservation blocks MagicBlock admission until the NFT is delivered. |
-| `run.ts` | [Validator runner](../scripts/test-validator.sh), [marketplace runner](../tests/e2e/run.ts) | Rust owns the draw transactions. TypeScript retains the standalone SOL, SPL and Token-2022 marketplace scenarios and [the SDK unit tests](../tests/unit/). |
+## Indexer coverage of the IDLs
+
+[`indexer/decode.test.ts`](../indexer/decode.test.ts) iterates over the checked-in IDLs. Every Gacha and Marketplace instruction must reach its own handler, and every Gacha event must decode in full. An instruction sent without its event must fail with the exact error for that instruction, so an unrelated decoding error does not pass. [`indexer/ecvrf-replay.test.ts`](../indexer/ecvrf-replay.test.ts) replays fixed and weighted purchases through delivery, refund, claim and buyback.
 
 ## SDK builders on localnet
 
-The [SDK contract check](../tests/e2e/draw-sdk.ts) reads the live accounts and returns the instructions produced by the public client. Rust checks the program IDs, account order, flags and instruction bytes against its own instructions. Rust then signs and submits the matching instructions and checks the on-chain and indexer outcomes above. The validator output includes an `SDK PASS` line for each check.
+The [SDK contract check](../tests/e2e/draw-sdk.ts) reads the live accounts and returns the instructions produced by the public client. Rust checks the program IDs, account order, flags and instruction bytes against its own instructions. Rust then signs and submits the matching instructions and checks the on-chain and indexer outcomes. The validator output includes an `SDK PASS` line for each check.
 
-The signed upgrade checks the program data address and authority before and after replacement. For ORAO settlement the SDK check also reads the live receipt with the previous IDL and compares the old SDK entry point's settlement instruction with Gacha's. The MagicBlock suite admits purchases under the merged PR #20 binary and carries their tickets and callback results through the LUS-97 upgrade.
-
-| SDK path in the previous TypeScript tests | Live check |
+| SDK path | Live check |
 | --- | --- |
-| `encodeMagicQuote`, `requestMagicInstructions` | Fixed and weighted SOL, SPL and Token-2022 reservations. An ORAO head makes the SDK reject before submission. The validator separately rejects an instruction built before that head appeared. An SDK-built purchase succeeds after the head settles. |
-| `nextSettlement` | Unanswered or blocked fixed draws produce no instruction. The fixed ORAO and MagicBlock winners produce the expected receipt, serial, asset and settlement instruction, which Rust submits. |
-| `fulfillMagicInstruction`, `refundMagicInstruction`, `claimTicketInstruction` | Weighted prize delivery, fixed and weighted refunds, and SOL, SPL and Token-2022 claims use SDK-built instructions. |
 | `initializeInventory`, `initializePaidInstruction`, `updatePaidConfigInstruction`, `seedInstruction` | Initialization, quote signer and treasury rotation, and the first inventory seed compare the SDK instruction with the Rust instruction. |
-| `encodeInventoryQuote`, `requestInstructions` | Free and SOL, SPL and Token-2022 paid ORAO reservations use the SDK builder. The signed quote layout also has [offline coverage](../tests/unit/payments.test.ts). |
-| `encodeMachineQuote`, `encodeBuybackOffer`, `selectSerial`, `replayMachineDraw` | Quotes and offers match the independently built Ed25519 instruction. The live settlement builders check the selected asset and [offline replay tests](../tests/unit/draw.test.ts) cover weighted and fixed selection. |
-| `encodeEcvrfQuote`, `requestEcvrfInstructions`, `settleEcvrfInstruction`, `refundEcvrfInstruction`, `verifyEcvrfFinalizedDelivery` | Independent Rust purchase and delivery bytes, finalized admission and proof replay, custody, concurrency, timeout and principal claims. Run the [ECVRF validator suite](../tests/integration/localnet/ecvrf.rs) with `bash scripts/test-validator.sh ecvrf` after the shared build and fixture setup. The fee meter uses finalized transactions from that validator before teardown. |
+| `encodeEcvrfQuote`, `requestEcvrfInstructions` | Fixed and weighted purchases in SOL, SPL and Token-2022 match independently built Rust bytes and are submitted. |
+| `settleEcvrfInstruction`, `verifyEcvrfFinalizedDelivery`, `verifyEcvrfFinalizedAward` | Proof delivery, finalized admission and proof replay, and rejection of changed proofs, outputs, commitments and candidates. |
+| `refundEcvrfInstruction`, `claimTicketInstruction` | Timeout refunds and SOL, SPL and Token-2022 claims use SDK-built instructions. |
+| `encodeBuybackOffer`, `selectSerial`, `replayMachineDraw` | Offers match the independently built Ed25519 instruction. The live settlement builder checks the selected asset and [offline replay tests](../tests/unit/draw.test.ts) cover weighted and fixed selection. |
+
+The fee meter reads finalized transactions from that validator before teardown.
 
 ## Public user flows
 
 | Client and flow | On-chain terminal state | Confirmed projection |
 | --- | --- | --- |
-| Reserve free or pay in SOL, then resolve | Distinct FIFO receipts, oracle output, winner serial and Core ownership | ORAO SSE and draw GET, settlement signature, buyer inventory |
-| Pay in SPL or extension-free Token-2022, then resolve | Exact treasury credit or escrow payout, settled paid receipt and buyer-owned asset | Pending payment amount and mint, settled draw by signature |
-| Token-2022 transfer-fee shortfall | Failed finalized transaction. Token balances and pool stay unchanged. Receipt and randomness are absent. | Validator error and accounts |
+| Buy a fixed draw in SOL, then settle | Ticket escrow, verified proof, winning serial and Core ownership | Pending and settled draw, settlement signature, pool admission and remaining stock |
+| Buy a weighted draw in SPL, then settle | Exact escrow payout, closed prize registry entry and buyer-owned asset | Pending payment amount and mint, settled draw and replayable proof |
+| Purchase with a Token-2022 transfer-fee mint | Rejected with `InvalidPayment`. Token balances and pool stay unchanged. Ticket and record are absent. | Validator error and accounts |
 | Redeem a weighted prize, pay treasury and sell the qualifying prize back | Escrow closure, asset delivery, buyback transfer and payout | Draw claim, buyback receipt, buyer and currency amount |
 | Reclaim a timed-out SOL or Token-2022 ticket | Terminal refund and restored buyer principal | Refund and claim on the matching draw |
 | Web SOL builder: list, reprice, delist and buy | Core asset moves through escrow, payout recipients receive the documented splits | Listing status and price, confirmed sale signature and buyer/seller history |
@@ -59,11 +51,11 @@ The signed upgrade checks the program data address and authority before and afte
 
 Web's SOL marketplace builder and its fee types are byte-for-byte pinned in `tests/fixtures/web/`. Its IDL and type links resolve to the repository interfaces. SOL marketplace tests call the builder's exported methods. Token marketplace trades and collection bids use the protocol IDL. The Rust draw tests use Anchor instruction accounts and the signed quote format, then compare state from the validator and indexer. [Pinned Web builder](https://github.com/luster-finance/web/blob/1a5ba5c1e972bcb2fe0da969c218e5c72ed7b089/src/contracts/marketplace.ts)
 
-The local oracle, ephemeral quote signer and real local transactions exercise settlement. Browser wallet interaction, a production quote service, independent oracle quorum, public-cluster deployments and reorg recovery are unverified here.
+A test VRF key, an ephemeral quote signer and real local transactions exercise settlement. Browser wallet interaction, a production quote service, production VRF key custody, public-cluster deployments and reorg recovery are unverified here.
 
 ## Instruction coverage
 
-The ORAO, MagicBlock, and marketplace cases are linked in the migration table. Rust submits rejected draw transactions to the validator and compares the instruction error and affected accounts.
+The Gacha cases are in the [ECVRF](../tests/integration/localnet/ecvrf.rs) and [machine](../tests/integration/localnet/machine.rs) localnet suites and in [LiteSVM](../tests/integration/contracts.rs). The marketplace cases are in the [TypeScript suite](../tests/e2e/marketplace.ts). Rust submits rejected draw transactions to the validator and compares the instruction error and affected accounts.
 
 ### Payments
 
@@ -76,21 +68,19 @@ The ORAO, MagicBlock, and marketplace cases are linked in the migration table. R
 
 | IDL instruction | Role | Case and observable result | Remaining gap |
 | --- | --- | --- | --- |
-| `initialize` | Upgrade authority | LiteSVM inventory initialization + Gacha: buyer rejected with no pool or Core collection; authority creates both. | Authority transfer. |
+| `initialize` | Upgrade authority | LiteSVM inventory initialization + Gacha: buyer rejected with no pool or Core collection; authority creates both, and the Core collection is named `Luster Coin Pack`. | Authority transfer. |
 | `seed` | Pool admin | LiteSVM inventory + Gacha: non-admin leaves first asset absent and pool unchanged; admin seeds serials 1–100 and unlocks the full mask. | Out-of-order serial. |
-| `close_fixed_oracle_requests` | Fixed pool admin | LiteSVM rejects a non-admin and leaves the pool unchanged. After closure with an unresolved head, fixed ORAO with and without a quote and fixed MagicBlock return `Paused`, and an earlier MagicBlock ticket still settles or refunds. The MagicBlock validator suite repeats the three rejections with valid purchases on a drained queue, resolves pending MagicBlock and paid ORAO tickets, and admits weighted MagicBlock and fixed ECVRF purchases. | Closure in the same slot as an earlier request. |
-| `request` | Buyer; quote signer for paid draws | Fixed and token reservations: concurrent reservations, signed SOL, SPL and extension-free Token-2022, expiry, duplicate, exhausted inventory. Submitted Token-2022 fee shortfall preserves balances, receipt, oracle and pool. | Token mints with other extensions. |
-| `settle` | Any payer; recorded winner | Fixed inventory: reverse oracle arrival, FIFO settlement, Core ownership, replay and retry. E2E checks the confirmed signature, asset and buyer. | Alternate settlement payer. |
+| `configure_ecvrf` | Fixed pool or machine admin | ECVRF localnet: rejects a non-admin and a zero, non-canonical or mixed-order key and creates no config. The admin enrolls one key for the fixed pool and one for the machine. | Second enrollment for one pool. |
+| `request_ecvrf` | Buyer and quote signer | LiteSVM: an unsealed, sold-out or occupied fixed pool returns 7002, 7003 or 7005. ECVRF and Machine localnet: a wrong signer, program, buyer, request, treasury, mint, amount or expiry, a missing signature, a stale quote, a transfer-fee mint, and a paused, empty or occupied machine leave every balance and account unchanged. Two concurrent fixed purchases admit one. Escrow receives the exact price. | Token mints with other extensions. |
+| `settle_ecvrf` | Any payer for the recorded buyer | LiteSVM: accepts the proof one slot before the deadline and returns 7017 at the deadline and one slot after. ECVRF localnet: rejects another ticket's proof, another key's proof, malformed proof points, and a substituted asset. Fixed, standalone and collection prizes reach the buyer, and a second settlement fails. A paused machine still delivers. | Two payers settling different pools in one slot. |
+| `refund_ecvrf` | Anyone from the deadline slot | LiteSVM: returns 7017 one slot before the deadline and succeeds at the deadline and one slot after. ECVRF localnet: fixed SOL and weighted Token-2022 tickets are refunded once, the pool reopens and the stock is unchanged. | Refund of a collection-backed prize draw. |
 | `create_machine` | Upgrade authority and payer | Machine / poolCreated: regular wallet rejected, two independent machines created paused. | Distinct funding payer. |
 | `update_machine` | Machine admin | Machine / poolUpdated: invalid weights rejected; pause does not prevent settlement. | Admin and quote-key rotation. |
 | `set_ticket_price` | Machine admin | Machine / priceChanged: rejects non-admin, zero price and pending draw; repricing invalidates an outstanding quote. | Maximum price. |
-| `register_prize` | Machine admin and payer | Machine / prizeRegistered: rejects unsafe update authority, admits slot 127 and transfers Core ownership. | Collection-backed registration. |
+| `register_prize` | Machine admin and payer | Machine / prizeRegistered: rejects unsafe update authority, admits slot 127 and transfers Core ownership. ECVRF localnet registers a collection-backed prize. | Assets with plugins. |
 | `remove_prize` | Machine admin and payer | Machine / prizeRemoved: rejects mismatched asset and pending draw; releases asset to admin. | Separate rent payer. |
-| `request_ticket` | Buyer and quote signer | Machine / drawRequested: rejects stale or missing signatures and concurrent reservation; escrow receives exact price. | Multiple buyers competing in one slot. |
-| `fulfill_ticket` | Any payer for the recorded buyer | ORAO weighted delivery waits for ORAO and checks the selected prize, buyer ownership and independent replay. | Multiple nonempty ORAO tiers. MagicBlock exercises multiple live tiers. |
-| `refund_ticket` | Anyone after deadline, subject to oracle state | Unresolved SOL and Token-2022 tickets become refundable. The program rejects refunds for fulfilled tickets and repeat refunds. Signed LiteSVM tests cover the MagicBlock deadline slot. | Exact deadline-slot equality for ORAO. |
-| `claim_payment` | Anyone can claim for the ticket recipient | Rejects a wrong recipient or any duplicate claim. Proceeds reach treasury and refunds restore buyer principal. | Escrow with unsolicited token deposits. |
-| `buyback` | Winning buyer and quote signer | Machine / buybackExecuted: rejects missing signature and unfunded payout, then returns asset to pool and credits buyer. | Successful purchase at last eligible slot. |
+| `claim_payment` | Anyone can claim for the ticket recipient | ECVRF and Machine localnet: rejects a wrong recipient or any duplicate claim. Proceeds reach treasury and refunds restore buyer principal. | Escrow with unsolicited token deposits. |
+| `buyback` | Winning buyer and quote signer | Machine / buybackExecuted: rejects a missing signature, changed terms, an expired offer and an unfunded payout, then returns asset to pool and credits buyer. | Successful purchase at last eligible slot. |
 | `withdraw_treasury` | Machine admin; configured destination | Machine / treasuryWithdrawn: non-admin and wrong destination leave vault and treasury balances intact; accepted withdrawal moves exactly 100,000 base units. | Entire vault balance. |
 
 ### Marketplace
