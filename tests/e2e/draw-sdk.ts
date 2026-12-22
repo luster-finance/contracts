@@ -9,6 +9,7 @@ import {
   requestEcvrfInstructions,
   settleEcvrfInstruction,
   refundEcvrfInstruction,
+  readEcvrfSlotHash,
   verifyEcvrfDelivery,
   verifyEcvrfFinalizedAward,
   verifyEcvrfFinalizedDelivery,
@@ -118,6 +119,21 @@ const builders = {
       assert.throws(() =>
         verifyEcvrfDelivery(admission, { ...settlement, commitment: '00'.repeat(32) }, candidates),
       );
+      assert.throws(() =>
+        verifyEcvrfDelivery(admission, { ...settlement, slotHash: '00'.repeat(32) }, candidates),
+      );
+      await assert.rejects(
+        verifyEcvrfFinalizedAward(connection, admission, { ...settlement, slotHash: '00'.repeat(32) }),
+        /Invalid RFC 9381 proof/,
+      );
+      // Two addresses of the one local validator stand in for independent RPC sources.
+      const sources = ['127.0.0.1', 'localhost'].map((name) => {
+        const url = new URL(rpc);
+        url.hostname = name;
+        return { name, connection: new Connection(url.href) };
+      });
+      const check = await readEcvrfSlotHash(sources, admission.acceptedSlot, settlement.slotHash);
+      assert.equal(check.status, 'found', JSON.stringify(check));
       assert.throws(() =>
         verifyEcvrfDelivery(admission, { ...settlement, asset: admission.buyer }, candidates),
       );

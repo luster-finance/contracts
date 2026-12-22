@@ -1,9 +1,9 @@
 use super::{
-    rpc::{integer, ix, pda, Localnet, Tx},
+    rpc::{eventually, integer, ix, pda, Localnet, Tx},
     settlement::{buyback, claim, payment},
     setup::*,
 };
-use anchor_lang::{prelude::Pubkey, InstructionData};
+use anchor_lang::{prelude::Pubkey, AccountDeserialize, InstructionData};
 use gacha::{
     accounts,
     ecvrf::EcvrfRecord,
@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use solana_ecvrf::{Proof, SecretKey};
 use solana_instruction::Instruction;
 use solana_keypair::Keypair;
+use solana_sdk_ids::sysvar;
 use solana_signer::Signer;
 
 pub const PRICE: u64 = 120_000;
@@ -236,7 +237,8 @@ impl Order {
         }
         let draw = self.indexed(net, tx.slot, "pending");
         assert_eq!(draw["provider"], "ecvrf");
-        assert_eq!(draw["replayRule"], "ecvrf-1");
+        assert_eq!(draw["replayRule"], "ecvrf-2");
+        assert_eq!(draw["ecvrf"]["admission"]["seed"], hex(&ticket.seed));
         assert_eq!(draw["payment"], payment(self.currency, PRICE));
         assert_eq!(draw["ecvrf"]["admission"]["signature"], tx.signature);
         assert!(draw["ecvrf"]["settlement"].is_null());
@@ -310,9 +312,17 @@ impl Order {
         )
     }
 
-    pub fn proof_output(&self, ticket: &Ticket) -> (Proof, [u8; 64]) {
-        let proof = KEY.prove(&ticket.seed);
-        let output = proof.verify(&KEY.public_key(), &ticket.seed).unwrap();
+    /// The VRF input, once a finalized block has recorded the hash of the admission slot.
+    fn input(&self, net: &Localnet, ticket: &Ticket) -> [u8; 32] {
+        let record: EcvrfRecord = net.read(self.record, "finalized");
+        let slot_hash = slot_hash(net, record.accepted_slot);
+        digest(&[b"luster/gacha/ecvrf/input/2", &ticket.seed, &slot_hash])
+    }
+
+    pub fn proof_output(&self, net: &Localnet, ticket: &Ticket) -> (Proof, [u8; 64]) {
+        let input = self.input(net, ticket);
+        let proof = KEY.prove(&input);
+        let output = proof.verify(&KEY.public_key(), &input).unwrap();
         (proof, output)
     }
 
@@ -334,6 +344,7 @@ impl Order {
             (result.proof, result.output, result.slot, result.prize),
             (proof.0, output, tx.slot, prize.unwrap_or(asset))
         );
+        assert_eq!(result.slot_hash, slot_hash(net, record.accepted_slot));
         let draw = self.indexed(net, tx.slot, "settled");
         assert_eq!(draw["asset"], asset.to_string());
         assert_eq!(draw["ecvrf"]["settlement"]["signature"], tx.signature);
@@ -341,10 +352,16 @@ impl Order {
             draw["ecvrf"]["settlement"]["commitment"],
             hex(&result.commitment)
         );
+        assert_eq!(
+            draw["ecvrf"]["settlement"]["slotHash"],
+            hex(&result.slot_hash)
+        );
         net.sdk("ecvrf replay", json!({"ecvrf":draw["ecvrf"]}), &[]);
-        if self.pool != pool() {
-            tx.report("ECVRF weighted finalized witness", draw["ecvrf"].clone());
-        }
+        let kind = draw["ecvrf"]["admission"]["kind"].as_str().unwrap();
+        tx.report(
+            &format!("ECVRF {kind} finalized witness"),
+            draw["ecvrf"].clone(),
+        );
         let returned = prize.map(|p| -tx.sol_delta(p)).unwrap_or_default();
         if let Some(p) = prize {
             assert_eq!(net.accounts(&[p], "finalized"), vec![None]);
@@ -352,7 +369,7 @@ impl Order {
         tx.report("ECVRF atomic proof and delivery", json!({
             "receipt":self.receipt.to_string(), "record":self.record.to_string(), "asset":asset.to_string(),
             "registry":prize.map(|p|p.to_string()), "registry_rent_returned":returned,
-            "proof":hex(&result.proof), "input":hex(&ticket.seed), "commitment":hex(&result.commitment),
+            "proof":hex(&result.proof), "seed":hex(&ticket.seed), "slot_hash":hex(&result.slot_hash), "commitment":hex(&result.commitment),
         }));
     }
 
@@ -409,6 +426,39 @@ impl Order {
         claim(net, self.receipt, self.currency, &tx, true);
         tx.slot
     }
+}
+
+/// Reads the SlotHashes account and waits while the finalized bank is `slot` itself.
+fn slot_hash(net: &Localnet, slot: u64) -> [u8; 32] {
+    eventually(&format!("finalized hash of slot {slot}"), || {
+        let account = net.account(sysvar::slot_hashes::ID, "finalized");
+        let (count, rows) = account.data.split_first_chunk::<8>().unwrap();
+        rows.chunks_exact(40)
+            .take(usize::from_le_bytes(*count))
+            .find(|row| row[..8] == slot.to_le_bytes())
+            .map(|row| row[8..].try_into().unwrap())
+    })
+}
+
+/// Runs a signed purchase on a fork of the ledger and compares it with the admission that landed.
+fn admit_twice(net: &Localnet, order: &Order, build: &[Instruction]) -> Tx {
+    let simulated = net.simulate(&net.buyer, build, &[order.receipt, order.record]);
+    let read = |account: &super::rpc::Account| {
+        EcvrfRecord::try_deserialize(&mut account.data.as_slice()).unwrap()
+    };
+    let earlier = read(&simulated[1]);
+    let earlier_seed = Ticket::try_deserialize(&mut simulated[0].data.as_slice())
+        .unwrap()
+        .seed;
+    net.wait_slot(earlier.accepted_slot + 1);
+    let purchase = net.send(&net.buyer, &[], build);
+    let landed: EcvrfRecord = net.read(order.record, "confirmed");
+    assert!(landed.accepted_slot > earlier.accepted_slot);
+    assert_eq!(landed.quote_digest, earlier.quote_digest);
+    assert_eq!(landed.snapshot, earlier.snapshot);
+    let landed_seed = net.read::<Ticket>(order.receipt, "confirmed").seed;
+    assert_ne!(landed_seed, earlier_seed);
+    purchase
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -553,7 +603,7 @@ fn deliver_collection_prize(net: &Localnet, currency: Currency) {
     let order = Order::new(net, machine, currency, &net.admin, PRICE);
     let purchase = net.send(&net.buyer, &[], &order.build(net));
     let ticket = order.admitted(net, &net.success(&purchase.signature, "finalized"));
-    let (proof, output) = order.proof_output(&ticket);
+    let (proof, output) = order.proof_output(net, &ticket);
     let selected = (asset_key, Some(registry), Some(admin));
     assert_eq!(order.select(net, &ticket, &output), selected);
     let built = net.sdk(
@@ -671,8 +721,8 @@ pub fn run(net: &Localnet) {
     fixed_admission(net, "ECVRF pending", fixed_tx.slot, 100, true);
     let w = weighted.admitted(net, &net.success(&weighted_sig, "finalized"));
 
-    let (f_proof, f_output) = fixed.proof_output(&f);
-    let (w_proof, w_output) = weighted.proof_output(&w);
+    let (f_proof, f_output) = fixed.proof_output(net, &f);
+    let (w_proof, w_output) = weighted.proof_output(net, &w);
     let f_selection = fixed.select(net, &f, &f_output);
     let w_selection = weighted.select(net, &w, &w_output);
     let wrong_serial = if f_selection.0 == coin(1) { 2 } else { 1 };
@@ -682,7 +732,11 @@ pub fn run(net: &Localnet) {
             InventoryError::WrongProof,
         ),
         (
-            fixed.deliver_ix(net, SecretKey([78; 32]).prove(&f.seed).0, f_selection),
+            fixed.deliver_ix(
+                net,
+                SecretKey([78; 32]).prove(&fixed.input(net, &f)).0,
+                f_selection,
+            ),
             InventoryError::WrongProof,
         ),
         (
@@ -797,7 +851,7 @@ pub fn run(net: &Localnet) {
     let w_request = net.submit(&net.buyer, &[], &weighted.build(net));
     let f = fixed.admitted(net, &net.success(&f_request, "finalized"));
     let w = weighted.admitted(net, &net.success(&w_request, "finalized"));
-    let (proof, output) = fixed.proof_output(&f);
+    let (proof, output) = fixed.proof_output(net, &f);
     let selected = fixed.select(net, &f, &output);
     let mut malformed = proof.0;
     malformed[0..32].fill(0);
@@ -830,7 +884,7 @@ pub fn run(net: &Localnet) {
     deliver_collection_prize(net, token);
 
     let replacement = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
-    let purchase = net.send(&net.buyer, &[], &replacement.build(net));
+    let purchase = admit_twice(net, &replacement, &replacement.build(net));
     let purchase = net.success(&purchase.signature, "finalized");
     assert_ne!(replacement.receipt, fixed.receipt);
     replacement.admitted(net, &purchase);

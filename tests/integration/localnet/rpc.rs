@@ -211,13 +211,7 @@ impl Localnet {
             .as_array()
             .unwrap()
             .iter()
-            .map(|value| {
-                (!value.is_null()).then(|| Account {
-                    lamports: integer(&value["lamports"]),
-                    data: STANDARD.decode(string(&value["data"][0])).unwrap(),
-                    owner: key(&value["owner"]),
-                })
-            })
+            .map(|value| (!value.is_null()).then(|| decode_account(value)))
             .collect()
     }
 
@@ -249,6 +243,45 @@ impl Localnet {
         additional: &[&Keypair],
         instructions: &[Instruction],
     ) -> String {
+        let tx = self.sign(payer, additional, instructions);
+        let wire = STANDARD.encode(bincode::serialize(&tx).unwrap());
+        let signature = self.call(
+            "sendTransaction",
+            json!([wire,{"encoding":"base64","skipPreflight":true,
+            "preflightCommitment":"confirmed","maxRetries":3}]),
+        );
+        assert_eq!(string(&signature), tx.signatures[0].to_string());
+        string(&signature).into()
+    }
+
+    /// Runs a signed transaction on the confirmed bank without landing it.
+    pub fn simulate(
+        &self,
+        payer: &Keypair,
+        instructions: &[Instruction],
+        addresses: &[Pubkey],
+    ) -> Vec<Account> {
+        let tx = self.sign(payer, &[], instructions);
+        let addresses: Vec<_> = addresses.iter().map(ToString::to_string).collect();
+        let result = self.call(
+            "simulateTransaction",
+            json!([STANDARD.encode(bincode::serialize(&tx).unwrap()), {
+                "encoding":"base64", "sigVerify":true, "commitment":"confirmed",
+                "accounts":{"encoding":"base64", "addresses":addresses},
+            }]),
+        );
+        let value = &result["value"];
+        assert!(value["err"].is_null(), "{value}");
+        let accounts = value["accounts"].as_array().unwrap();
+        accounts.iter().map(decode_account).collect()
+    }
+
+    fn sign(
+        &self,
+        payer: &Keypair,
+        additional: &[&Keypair],
+        instructions: &[Instruction],
+    ) -> Transaction {
         let n = self.nonce.get() + 1;
         self.nonce.set(n);
         let mut ixs = vec![ComputeBudgetInstruction::set_compute_unit_limit(
@@ -265,15 +298,7 @@ impl Localnet {
                 .copied()
                 .filter(|k| k.pubkey() != payer.pubkey()),
         );
-        let tx = Transaction::new(&signers, message, hash);
-        let wire = STANDARD.encode(bincode::serialize(&tx).unwrap());
-        let signature = self.call(
-            "sendTransaction",
-            json!([wire,{"encoding":"base64","skipPreflight":true,
-            "preflightCommitment":"confirmed","maxRetries":3}]),
-        );
-        assert_eq!(string(&signature), tx.signatures[0].to_string());
-        string(&signature).into()
+        Transaction::new(&signers, message, hash)
     }
 
     pub fn send(
@@ -408,6 +433,14 @@ pub fn eventually<T>(label: &str, mut inspect: impl FnMut() -> Option<T>) -> T {
         }
         assert!(Instant::now() < end, "timed out waiting for {label}");
         sleep(Duration::from_millis(150));
+    }
+}
+
+fn decode_account(value: &Value) -> Account {
+    Account {
+        lamports: integer(&value["lamports"]),
+        data: STANDARD.decode(string(&value["data"][0])).unwrap(),
+        owner: key(&value["owner"]),
     }
 }
 

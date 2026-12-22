@@ -2,16 +2,19 @@ use anchor_lang::solana_program::bpf_loader_upgradeable::{
     get_program_data_address, UpgradeableLoaderState,
 };
 use anchor_lang::{
-    prelude::Pubkey, AccountDeserialize, AccountSerialize, InstructionData, Space, ToAccountMetas,
+    prelude::Pubkey, solana_program::program_pack::Pack, AccountDeserialize, AccountSerialize,
+    InstructionData, Space, ToAccountMetas,
 };
 use litesvm::{
     types::{FailedTransactionMetadata, TransactionMetadata},
     LiteSVM,
 };
+use solana_ecvrf::SecretKey;
 use solana_instruction::{error::InstructionError, Instruction};
 use solana_keypair::Keypair;
 use solana_message::Message;
-use solana_sdk_ids::system_program;
+use solana_sdk_ids::{system_program, sysvar};
+use solana_sha256_hasher::hashv;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
 use solana_transaction_error::TransactionError;
@@ -67,9 +70,42 @@ fn ix(
 }
 
 fn submit(svm: &mut LiteSVM, signer: &Keypair, ix: Instruction) -> TransactionResult {
-    let message = Message::new(&[ix], Some(&signer.pubkey()));
-    svm.send_transaction(Transaction::new(&[signer], message, svm.latest_blockhash()))
+    submit_all(svm, &[signer], &[ix])
+}
+
+/// The first signer pays.
+fn submit_all(svm: &mut LiteSVM, signers: &[&Keypair], ixs: &[Instruction]) -> TransactionResult {
+    let message = Message::new(ixs, Some(&signers[0].pubkey()));
+    svm.send_transaction(Transaction::new(signers, message, svm.latest_blockhash()))
         .map_err(Box::new)
+}
+
+fn digest(parts: &[&[u8]]) -> [u8; 32] {
+    hashv(parts).to_bytes()
+}
+
+/// Replaces the SlotHashes sysvar with `rows`, newest first.
+fn set_slot_hashes(svm: &mut LiteSVM, rows: &[(u64, [u8; 32])]) {
+    let mut account = svm.get_account(&sysvar::slot_hashes::ID).unwrap();
+    account.data = (rows.len() as u64).to_le_bytes().to_vec();
+    for (slot, hash) in rows {
+        account.data.extend(slot.to_le_bytes());
+        account.data.extend(hash);
+    }
+    account.data.resize(20_488, 0);
+    svm.set_account(sysvar::slot_hashes::ID, account).unwrap();
+}
+
+/// A distinct stand-in for the bank hash of `slot`.
+fn bank_hash(slot: u64) -> [u8; 32] {
+    digest(&[b"bank hash", &slot.to_le_bytes()])
+}
+
+fn ledger(slots: impl IntoIterator<Item = u64>) -> Vec<(u64, [u8; 32])> {
+    slots
+        .into_iter()
+        .map(|slot| (slot, bank_hash(slot)))
+        .collect()
 }
 
 fn pda(program: Pubkey, seeds: &[&[u8]]) -> Pubkey {
@@ -236,7 +272,7 @@ fn fixed_ecvrf_admission_needs_a_sealed_idle_pool_with_stock() {
             receipt,
             record: pda(gacha::ID, &[b"ecvrf-record", receipt.as_ref()]),
             ecvrf_config,
-            instructions: solana_sdk_ids::sysvar::instructions::ID,
+            instructions: sysvar::instructions::ID,
             inventory: Some(pool),
             config: Some(pda(payments::ID, &[b"paid-config"])),
             machine: None,
@@ -351,7 +387,7 @@ fn ecvrf_settlement_and_refund_switch_at_the_deadline_slot() {
             request_id,
             bump,
             odds_version: number("oddsVersion"),
-            seed: hex(&fixed["input"]),
+            seed: hex(&fixed["seed"]),
             randomness: record,
             deadline_slot: deadline,
             payment_mint: key("currency"),
@@ -421,6 +457,8 @@ fn ecvrf_settlement_and_refund_switch_at_the_deadline_slot() {
         },
         instruction::RefundEcvrf {},
     );
+    let slot_hash = hex(&fixed["slotHash"]);
+    set_slot_hashes(&mut svm, &[(accepted_slot, slot_hash)]);
     let outcome = |svm: &LiteSVM| {
         let ticket = svm.get_account(&receipt).unwrap();
         let ticket = Ticket::try_deserialize(&mut ticket.data.as_slice()).unwrap();
@@ -450,6 +488,12 @@ fn ecvrf_settlement_and_refund_switch_at_the_deadline_slot() {
             assert!(outcome(&branch) == (TicketState::Pending, None, pool, vec![receipt]));
             submit(&mut branch, &authority, settle.clone()).unwrap();
             assert!(outcome(&branch) == (TicketState::Won, Some(slot), buyer, vec![receipt]));
+            let settled = branch.get_account(&record).unwrap();
+            let settled = EcvrfRecord::try_deserialize(&mut settled.data.as_slice()).unwrap();
+            let settled = settled.settlement.unwrap();
+            assert_eq!(settled.slot_hash, slot_hash);
+            assert_eq!(settled.output, hex(&fixed["output"]));
+            assert_eq!(settled.commitment, hex(&fixed["commitment"]));
         } else {
             rejected(
                 submit(&mut branch, &authority, settle.clone()),
@@ -460,6 +504,480 @@ fn ecvrf_settlement_and_refund_switch_at_the_deadline_slot() {
             assert!(outcome(&branch) == (TicketState::Refunded, None, pool, vec![]));
         }
         println!("ECVRF deadline slot {slot} (deadline {deadline}): settlement and refund matched");
+    }
+}
+
+const PROVER: SecretKey = SecretKey([79; 32]);
+const DEPLOYMENT: [u8; 32] = [97; 32];
+const ENTROPY_UNAVAILABLE: u32 = 7020;
+const WRONG_PROOF: u32 = 7007;
+const INVALID_POLICY: u32 = 7009;
+
+fn policy(timeout_slots: u64) -> gacha::machine::Policy {
+    gacha::machine::Policy {
+        weights: [80, 15, 4, 1],
+        buyback_bps: 2500,
+        timeout_slots,
+    }
+}
+
+/// A mint with six decimals for the machine price.
+fn currency(svm: &mut LiteSVM) -> Pubkey {
+    let mint = Pubkey::new_unique();
+    let mut data = vec![0; spl_token_interface::state::Mint::LEN];
+    spl_token_interface::state::Mint {
+        decimals: 6,
+        is_initialized: true,
+        ..Default::default()
+    }
+    .pack_into_slice(&mut data);
+    let mut account = svm.get_account(&sysvar::slot_hashes::ID).unwrap();
+    account.lamports = svm.minimum_balance_for_rent_exemption(data.len());
+    account.owner = spl_token_interface::ID;
+    account.data = data;
+    svm.set_account(mint, account).unwrap();
+    mint
+}
+
+fn create_machine(authority: Pubkey, mint: Pubkey, id: u64, timeout: u64) -> (Pubkey, Instruction) {
+    let pool = pda(gacha::ID, &[b"machine", &id.to_le_bytes()]);
+    let create = ix(
+        gacha::ID,
+        gacha::accounts::CreateMachine {
+            payer: authority,
+            authority,
+            program: gacha::ID,
+            program_data: get_program_data_address(&gacha::ID),
+            pool,
+            currency_mint: mint,
+            system_program: system_program::ID,
+        },
+        gacha::instruction::CreateMachine {
+            pool_id: id,
+            admin: authority,
+            quote_signer: authority,
+            treasury: authority,
+            price: 120_000,
+            policy: policy(timeout),
+        },
+    );
+    (pool, create)
+}
+
+fn read<T: AccountDeserialize>(svm: &LiteSVM, address: Pubkey) -> T {
+    T::try_deserialize(&mut svm.get_account(&address).unwrap().data.as_slice()).unwrap()
+}
+
+/// A pending purchase from a machine that holds one real Core asset, so every valid proof wins it.
+struct Purchase {
+    svm: LiteSVM,
+    authority: Keypair,
+    accepted_slot: u64,
+    pool: Pubkey,
+    receipt: Pubkey,
+    record: Pubkey,
+    buyer: Pubkey,
+    prize: Pubkey,
+    asset: Pubkey,
+}
+
+impl Purchase {
+    fn new(timeout: u64, accepted_slot: u64) -> Self {
+        use gacha::{
+            ecvrf::EcvrfRecord,
+            machine::{Machine, Ticket, TicketState},
+        };
+        use mpl_core::instructions::{CreateV2, CreateV2InstructionArgs};
+
+        let (mut svm, authority, buyer) = fixture();
+        let admin = authority.pubkey();
+        let buyer = buyer.pubkey();
+        let mint = currency(&mut svm);
+        let (pool, create) = create_machine(admin, mint, 7, timeout);
+        submit(&mut svm, &authority, create).unwrap();
+        let asset = Keypair::new();
+        let prize = pda(gacha::ID, &[b"prize", pool.as_ref(), &[0], &[0]]);
+        let create_asset = CreateV2 {
+            asset: asset.pubkey(),
+            collection: None,
+            authority: None,
+            payer: admin,
+            owner: Some(admin),
+            update_authority: Some(pool),
+            system_program: system_program::ID,
+            log_wrapper: None,
+        }
+        .instruction(CreateV2InstructionArgs {
+            data_state: mpl_core::types::DataState::AccountState,
+            name: "Draw prize".into(),
+            uri: "https://example.org/prize".into(),
+            plugins: None,
+            external_plugin_adapters: None,
+        });
+        let register = ix(
+            gacha::ID,
+            gacha::accounts::RegisterPrize {
+                payer: admin,
+                admin,
+                pool,
+                prize,
+                core: gacha::accounts::CoreAsset {
+                    asset: asset.pubkey(),
+                    core_program: mpl_core::ID,
+                    collection: None,
+                },
+                system_program: system_program::ID,
+            },
+            gacha::instruction::RegisterPrize {
+                tier: 0,
+                position: 0,
+                declared_value: 200_000,
+            },
+        );
+        submit_all(&mut svm, &[&authority, &asset], &[create_asset, register]).unwrap();
+
+        // LiteSVM runs without the Ed25519 program, so the admission is stored as state.
+        let mut machine: Machine = read(&svm, pool);
+        let request_id = [7; 16];
+        let (receipt, bump) = Pubkey::find_program_address(
+            &[b"ticket", pool.as_ref(), buyer.as_ref(), &request_id],
+            &gacha::ID,
+        );
+        let record = pda(gacha::ID, &[b"ecvrf-record", receipt.as_ref()]);
+        let snapshot = digest(&[
+            b"luster/gacha/ecvrf/snapshot/1",
+            &[1],
+            &[0; 32],
+            &machine.version.to_le_bytes(),
+            &machine.available.map(u128::to_le_bytes).concat(),
+            &machine.policy.weights.map(u32::to_le_bytes).concat(),
+        ]);
+        let binding = digest(&[
+            b"luster/gacha/ecvrf/quote/1",
+            gacha::ID.as_ref(),
+            &DEPLOYMENT,
+            pool.as_ref(),
+            receipt.as_ref(),
+            buyer.as_ref(),
+            &request_id,
+            &PROVER.public_key().0,
+            &snapshot,
+            admin.as_ref(),
+            &timeout.to_le_bytes(),
+            mint.as_ref(),
+            &machine.price.to_le_bytes(),
+        ]);
+        let quote_digest = [5; 32];
+        let ticket = Ticket {
+            pool,
+            buyer,
+            request_id,
+            bump,
+            odds_version: machine.version,
+            seed: digest(&[
+                b"luster/gacha/ecvrf/admission/2",
+                &binding,
+                &quote_digest,
+                &accepted_slot.to_le_bytes(),
+            ]),
+            randomness: record,
+            deadline_slot: accepted_slot + timeout,
+            payment_mint: payments::NATIVE_MINT,
+            amount: machine.price,
+            treasury: admin,
+            claimed: false,
+            state: TicketState::Pending,
+            asset: Pubkey::default(),
+            tier: 0,
+            position: 0,
+            declared_value: 0,
+            buyback_amount: 0,
+            buyback_until: 0,
+            available_before: machine.available,
+            weights: machine.policy.weights,
+        };
+        let proof_record = EcvrfRecord {
+            receipt,
+            deployment: DEPLOYMENT,
+            public_key: PROVER.public_key().0,
+            root: [0; 32],
+            snapshot,
+            quote_digest,
+            accepted_slot,
+            timeout,
+            pool_mint: mint,
+            pool_price: machine.price,
+            settlement: None,
+        };
+        machine.pending = Some(receipt);
+        store(&mut svm, pool, &machine, 0);
+        store(&mut svm, receipt, &ticket, machine.price);
+        store(&mut svm, record, &proof_record, 0);
+        Self {
+            svm,
+            authority,
+            accepted_slot,
+            pool,
+            receipt,
+            record,
+            buyer,
+            prize,
+            asset: asset.pubkey(),
+        }
+    }
+
+    /// The same purchase on another ledger.
+    fn fork(&self) -> Self {
+        Self {
+            svm: self.svm.clone(),
+            authority: self.authority.insecure_clone(),
+            ..*self
+        }
+    }
+
+    /// Moves to `slot` with the given SlotHashes rows.
+    fn at(&mut self, slot: u64, rows: &[(u64, [u8; 32])]) {
+        self.svm.warp_to_slot(slot);
+        set_slot_hashes(&mut self.svm, rows);
+        self.svm.expire_blockhash();
+    }
+
+    fn input(&self, slot_hash: [u8; 32]) -> [u8; 32] {
+        let ticket: gacha::machine::Ticket = read(&self.svm, self.receipt);
+        digest(&[b"luster/gacha/ecvrf/input/2", &ticket.seed, &slot_hash])
+    }
+
+    /// Settles with the proof of an input that contains `slot_hash`.
+    fn settle(&mut self, slot_hash: [u8; 32]) -> TransactionResult {
+        let admin = self.authority.pubkey();
+        let settle = ix(
+            gacha::ID,
+            gacha::accounts::SettleEcvrf {
+                payer: admin,
+                receipt: self.receipt,
+                record: self.record,
+                buyer: self.buyer,
+                inventory: None,
+                machine: Some(self.pool),
+                prize: Some(self.prize),
+                rent_payer: Some(admin),
+                core: gacha::accounts::CoreAsset {
+                    asset: self.asset,
+                    core_program: mpl_core::ID,
+                    collection: None,
+                },
+                system_program: system_program::ID,
+            },
+            gacha::instruction::SettleEcvrf {
+                proof: PROVER.prove(&self.input(slot_hash)).0,
+            },
+        );
+        submit(&mut self.svm, &self.authority, settle)
+    }
+
+    fn reject(&mut self, slot_hash: [u8; 32], code: u32) {
+        let watched = [
+            self.pool,
+            self.receipt,
+            self.record,
+            self.prize,
+            self.asset,
+            self.buyer,
+        ];
+        let before = watched.map(|address| self.svm.get_account(&address));
+        rejected(self.settle(slot_hash), code);
+        let after = watched.map(|address| self.svm.get_account(&address));
+        assert_eq!(after, before);
+        self.svm.expire_blockhash();
+    }
+
+    /// Settles, checks the recorded result and returns the commitment.
+    fn win(&mut self, slot_hash: [u8; 32]) -> [u8; 32] {
+        let input = self.input(slot_hash);
+        let units = self.settle(slot_hash).unwrap().compute_units_consumed;
+        let ticket: gacha::machine::Ticket = read(&self.svm, self.receipt);
+        assert!(ticket.state == gacha::machine::TicketState::Won);
+        let asset = self.svm.get_account(&self.asset).unwrap();
+        let asset = mpl_core::accounts::BaseAssetV1::from_bytes(&asset.data).unwrap();
+        assert_eq!(asset.owner, self.buyer);
+        let record: gacha::ecvrf::EcvrfRecord = read(&self.svm, self.record);
+        let settled = record.settlement.unwrap();
+        assert_eq!(settled.slot_hash, slot_hash);
+        assert_eq!(
+            settled.commitment,
+            digest(&[
+                b"luster/gacha/ecvrf/commit/2",
+                gacha::ID.as_ref(),
+                &DEPLOYMENT,
+                self.pool.as_ref(),
+                self.receipt.as_ref(),
+                &PROVER.public_key().0,
+                &input,
+                &record.snapshot,
+                &PROVER.prove(&input).0,
+                &settled.output,
+                &[0],
+                &[0],
+                self.asset.as_ref(),
+            ])
+        );
+        println!(
+            "ECVRF weighted settlement {} slots after admission used {units} CU",
+            settled.slot - self.accepted_slot
+        );
+        settled.commitment
+    }
+}
+
+#[test]
+fn settlement_needs_the_hash_of_the_admission_slot() {
+    let accepted = 1000;
+    let mut draw = Purchase::new(96, accepted);
+    let hash = bank_hash(accepted);
+    for (slot, rows) in [
+        // A purchase and its settlement in one slot. The newest row is the parent slot.
+        (accepted, ledger((488..accepted).rev())),
+        (accepted + 1, vec![]),
+        (accepted + 3, ledger([1002, 1001, 999, 998])),
+        (accepted + 90, ledger((accepted + 1..=accepted + 512).rev())),
+    ] {
+        draw.at(slot, &rows);
+        draw.reject(hash, ENTROPY_UNAVAILABLE);
+    }
+    draw.at(accepted + 1, &ledger((489..=accepted).rev()));
+    for other in [bank_hash(accepted - 1), [0; 32]] {
+        draw.reject(other, WRONG_PROOF);
+    }
+    draw.win(hash);
+}
+
+#[test]
+fn settlement_finds_the_admission_slot_among_skipped_slots() {
+    let mut draw = Purchase::new(96, 1000);
+    draw.at(1041, &ledger([1040, 1007, 1000, 640]));
+    draw.win(bank_hash(1000));
+}
+
+#[test]
+fn another_hash_for_the_same_slot_is_another_draw() {
+    let mut first = Purchase::new(96, 1000);
+    let mut second = first.fork();
+    let hashes = [[1; 32], [2; 32]];
+    first.at(1001, &[(1000, hashes[0])]);
+    second.at(1001, &[(1000, hashes[1])]);
+    let seed = |draw: &Purchase| read::<gacha::machine::Ticket>(&draw.svm, draw.receipt).seed;
+    assert_eq!(seed(&first), seed(&second));
+    first.reject(hashes[1], WRONG_PROOF);
+    second.reject(hashes[0], WRONG_PROOF);
+    assert_ne!(first.win(hashes[0]), second.win(hashes[1]));
+}
+
+#[test]
+fn a_256_slot_deadline_settles_until_its_last_slot() {
+    let accepted = 1000;
+    let mut last = Purchase::new(256, accepted);
+    let mut late = last.fork();
+    // A chain without skipped slots, which evicts rows fastest.
+    let full = |slot: u64| ledger((slot - 512..slot).rev());
+    last.at(accepted + 255, &full(accepted + 255));
+    last.win(bank_hash(accepted));
+    late.at(accepted + 256, &full(accepted + 256));
+    late.reject(bank_hash(accepted), 7017);
+}
+
+#[test]
+fn a_deadline_over_256_slots_is_refused_at_setup_and_admission() {
+    use gacha::{accounts, instruction, machine::Machine};
+
+    let (mut svm, authority, buyer) = fixture();
+    let admin = authority.pubkey();
+    let mint = currency(&mut svm);
+    let (pool, create) = create_machine(admin, mint, 1, 257);
+    rejected(submit(&mut svm, &authority, create), INVALID_POLICY);
+    assert!(svm.get_account(&pool).is_none());
+    let (_, create) = create_machine(admin, mint, 1, 256);
+    submit(&mut svm, &authority, create).unwrap();
+    let update = |timeout| {
+        ix(
+            gacha::ID,
+            accounts::ManageMachine { admin, pool },
+            instruction::UpdateMachine {
+                admin,
+                quote_signer: admin,
+                treasury: admin,
+                policy: policy(timeout),
+                paused: false,
+            },
+        )
+    };
+    let before = svm.get_account(&pool);
+    rejected(submit(&mut svm, &authority, update(257)), INVALID_POLICY);
+    assert_eq!(svm.get_account(&pool), before);
+    submit(&mut svm, &authority, update(256)).unwrap();
+
+    let ecvrf_config = pda(gacha::ID, &[b"ecvrf-config", pool.as_ref()]);
+    let configure = ix(
+        gacha::ID,
+        accounts::ConfigureEcvrf {
+            admin,
+            ecvrf_config,
+            pool,
+            inventory: None,
+            machine: Some(pool),
+            system_program: system_program::ID,
+        },
+        instruction::ConfigureEcvrf {
+            deployment: DEPLOYMENT,
+            public_key: PROVER.public_key().0,
+        },
+    );
+    submit(&mut svm, &authority, configure).unwrap();
+    let request_id = [7; 16];
+    let receipt = pda(
+        gacha::ID,
+        &[
+            b"ticket",
+            pool.as_ref(),
+            buyer.pubkey().as_ref(),
+            &request_id,
+        ],
+    );
+    let request = ix(
+        gacha::ID,
+        accounts::RequestEcvrf {
+            buyer: buyer.pubkey(),
+            receipt,
+            record: pda(gacha::ID, &[b"ecvrf-record", receipt.as_ref()]),
+            ecvrf_config,
+            instructions: sysvar::instructions::ID,
+            inventory: None,
+            config: None,
+            machine: Some(pool),
+            payment_mint: None,
+            buyer_token: None,
+            escrow_token: None,
+            token_program: None,
+            system_program: system_program::ID,
+        },
+        instruction::RequestEcvrf {
+            pool_key: pool,
+            request_id,
+            quote: vec![],
+        },
+    );
+    // Setup refuses 257 slots, so that machine is stored directly. An accepted deadline reaches
+    // quote parsing.
+    for (timeout, code) in [
+        (257, INVALID_POLICY),
+        (256, payments::DrawError::MalformedQuote.into()),
+    ] {
+        let mut machine: Machine = read(&svm, pool);
+        machine.policy.timeout_slots = timeout;
+        machine.available[0] = 1;
+        store(&mut svm, pool, &machine, 0);
+        rejected(submit(&mut svm, &buyer, request.clone()), code);
+        assert!(svm.get_account(&receipt).is_none());
+        svm.expire_blockhash();
     }
 }
 
