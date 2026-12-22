@@ -1,6 +1,6 @@
 import type { Gacha } from './types/gacha';
 import type { SignedQuote } from './payments.mjs';
-import { type IdlAccounts, Program } from '@anchor-lang/core';
+import { type BN, type IdlAccounts, Program } from '@anchor-lang/core';
 import { verifyVRF, vrfProofToHash } from '@collectorcrypt/ecvrf';
 import { deserializeAssetV1, Key } from '@metaplex-foundation/mpl-core';
 import { lamports, publicKey as umiPublicKey } from '@metaplex-foundation/umi';
@@ -12,6 +12,7 @@ import {
   type Connection,
   Ed25519Program,
   PublicKey,
+  SolanaJSONRPCErrorCode,
   SystemProgram,
   SYSVAR_INSTRUCTIONS_PUBKEY,
   type VersionedTransactionResponse,
@@ -23,9 +24,11 @@ import {
   encodeQuote,
   nativeMint,
   paidConfigAddress,
+  QUOTE_LENGTH,
   readPaidConfig,
 } from './payments.mjs';
 import idl from './idl/gacha.json' with { type: 'json' };
+import paymentsIdl from './idl/payments.json' with { type: 'json' };
 
 export const gachaProgram = new PublicKey(idl.address);
 type Bytes = string | Uint8Array | number[];
@@ -825,4 +828,536 @@ export function refundEcvrfInstruction(connection: Connection, pool: PublicKey, 
       machine: fixed ? null : pool,
     })
     .instruction();
+}
+
+export type FixedEcvrfAdmission =
+  | { open: true; reason: null }
+  | { open: false; reason: 'unconfigured' | 'unsealed' | 'soldOut' | 'pending' };
+
+export function fixedEcvrfAdmission({
+  configured,
+  sealed,
+  inStock,
+  requested,
+  settled,
+}: {
+  configured: boolean;
+  sealed: boolean;
+  inStock: boolean;
+  requested: number;
+  settled: number;
+}): FixedEcvrfAdmission {
+  if (!configured) return { open: false, reason: 'unconfigured' };
+  if (!sealed) return { open: false, reason: 'unsealed' };
+  if (!inStock) return { open: false, reason: 'soldOut' };
+  if (requested !== settled) return { open: false, reason: 'pending' };
+  return { open: true, reason: null };
+}
+
+type EcvrfReadCode =
+  | 'rateLimited'
+  | 'rpcError'
+  | 'transactionNotFound'
+  | 'transactionMismatch'
+  | 'ticketNotFound'
+  | 'invalidAccount'
+  | 'unsupportedTicket';
+
+export class EcvrfReadError extends Error {
+  readonly code: EcvrfReadCode;
+  constructor(code: EcvrfReadCode, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'EcvrfReadError';
+    this.code = code;
+  }
+}
+
+const errorCode = (error: unknown) => (error instanceof Error && 'code' in error ? error.code : null);
+
+async function ecvrfRpc<T>(request: Promise<T>) {
+  try {
+    return await request;
+  } catch (cause) {
+    // web3.js reports an HTTP status only in the message.
+    const limited = errorCode(cause) === 429 || (cause instanceof Error && /^429\b/.test(cause.message));
+    throw new EcvrfReadError(limited ? 'rateLimited' : 'rpcError', 'Finalized ECVRF RPC read failed', {
+      cause,
+    });
+  }
+}
+
+function decodeEcvrfAccount<N extends keyof IdlAccounts<Gacha>>(
+  coder: ReturnType<typeof program>['coder']['accounts'],
+  name: N,
+  account: Awaited<ReturnType<Connection['getAccountInfo']>>,
+) {
+  if (!account?.owner.equals(gachaProgram))
+    throw new EcvrfReadError('invalidAccount', `Missing program-owned ${name} account`);
+  try {
+    return coder.decode<IdlAccounts<Gacha>[N]>(name, account.data);
+  } catch (cause) {
+    throw new EcvrfReadError('invalidAccount', `Invalid ${name} account`, { cause });
+  }
+}
+
+type RecordFields<T> = {
+  [K in keyof T]: T[K] extends number[] ? string : T[K] extends PublicKey ? string : number;
+};
+
+/** Write every decoded IDL field in the JSON form of `EcvrfDelivery`. */
+function recordFields<T extends Record<string, number[] | PublicKey | BN>>(record: T) {
+  return Object.fromEntries(
+    Object.entries(record).map(([name, value]) => [
+      name,
+      Array.isArray(value)
+        ? bytes(value).toString('hex')
+        : 'toBase58' in value
+          ? value.toBase58()
+          : value.toNumber(),
+    ]),
+  ) as RecordFields<T>;
+}
+
+/** Read the fixed pool's admission status from one finalized RPC snapshot. */
+export async function readFixedEcvrfAdmission(connection: Connection): Promise<FixedEcvrfAdmission> {
+  const coder = program(connection).coder.accounts;
+  const {
+    value: [poolAccount, configAccount],
+  } = await ecvrfRpc(
+    connection.getMultipleAccountsInfoAndContext([poolAddress, ecvrfConfigAddress(poolAddress)], 'finalized'),
+  );
+  const pool = decodeEcvrfAccount(coder, 'pool', poolAccount);
+  if (configAccount) decodeEcvrfAccount(coder, 'ecvrfConfig', configAccount);
+  return fixedEcvrfAdmission({
+    configured: configAccount !== null,
+    sealed: pool.seeded === inventorySize,
+    inStock: !pool.available.isZero(),
+    requested: pool.queue.length,
+    settled: pool.settled,
+  });
+}
+
+type EcvrfPayment = { mint: string; amount: string };
+type EcvrfClaim = {
+  recipient: string;
+  payment: EcvrfPayment;
+  refunded: boolean;
+  signature: string;
+  slot: number;
+};
+type FixedEcvrfDrawBase = {
+  provider: 'ecvrf';
+  replayRule: 'ecvrf-1';
+  id: string;
+  pool: string;
+  buyer: string;
+  requestId: string;
+  randomness: string;
+  seed: string;
+  deadlineSlot: string;
+  payment: EcvrfPayment;
+  requestSlot: number;
+  updatedSlot: number;
+  signature: string;
+};
+type FixedEcvrfWitness = {
+  admission: EcvrfAdmission & { kind: 'inventory' };
+  candidates: EcvrfCandidate[];
+};
+export type FixedEcvrfDraw = FixedEcvrfDrawBase &
+  (
+    | {
+        status: 'pending';
+        asset: null;
+        output: null;
+        ecvrf: FixedEcvrfWitness & { settlement: null };
+        claim?: never;
+      }
+    | {
+        status: 'refunded';
+        asset: null;
+        output: null;
+        ecvrf: FixedEcvrfWitness & { settlement: null };
+        claim?: EcvrfClaim;
+      }
+    | {
+        status: 'settled';
+        asset: string;
+        output: string;
+        ecvrf: FixedEcvrfWitness & { settlement: EcvrfDelivery };
+        claim?: EcvrfClaim;
+      }
+  );
+export type ReadEcvrfDrawOptions = {
+  ticket: PublicKey;
+  purchaseSignature?: string;
+  settlementSignature?: string;
+  refundSignature?: string;
+  claimSignature?: string;
+};
+export type FixedEcvrfDrawSnapshot = { finalized: { slot: number }; data: FixedEcvrfDraw };
+
+type ExecutedInstruction = ReturnType<typeof executedInstructions>[number];
+type EcvrfTransaction = { slot: number; instructions: ExecutedInstruction[] };
+
+function ecvrfTransactions(connection: Connection, ticket: PublicKey, finalizedSlot: number) {
+  const transactions = new Map<string, EcvrfTransaction | null>();
+  const history: Awaited<ReturnType<Connection['getSignaturesForAddress']>> = [];
+  let moreHistory = true;
+
+  // A transaction this client cannot parse has no instructions, so it matches nothing.
+  async function fetchTransaction(signature: string): Promise<EcvrfTransaction | null> {
+    let tx: VersionedTransactionResponse | null;
+    try {
+      tx = await ecvrfRpc(
+        connection.getTransaction(signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 }),
+      );
+    } catch (error) {
+      const unsupported = SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION;
+      if (error instanceof EcvrfReadError && errorCode(error.cause) === unsupported)
+        return { slot: -1, instructions: [] };
+      throw error;
+    }
+    if (!tx) return null;
+    try {
+      return { slot: tx.slot, instructions: tx.meta?.err === null ? executedInstructions(tx) : [] };
+    } catch {
+      return { slot: tx.slot, instructions: [] };
+    }
+  }
+
+  async function load(signature: string) {
+    let tx = transactions.get(signature);
+    if (tx === undefined) {
+      tx = await fetchTransaction(signature);
+      transactions.set(signature, tx);
+    }
+    return tx;
+  }
+
+  return async function locate<T>({
+    kind,
+    signature,
+    minSlot,
+    maxSlot = finalizedSlot,
+    match,
+  }: {
+    kind: 'purchase' | 'settlement' | 'refund' | 'claim';
+    signature?: string;
+    minSlot: number;
+    maxSlot?: number;
+    match: (ix: ExecutedInstruction) => T | null;
+  }) {
+    function find(tx: EcvrfTransaction, signature: string) {
+      if (tx.slot < minSlot || tx.slot > maxSlot) return null;
+      for (const ix of tx.instructions) {
+        if (!ix.program?.equals(gachaProgram)) continue;
+        const data = match(ix);
+        if (data !== null) return { slot: tx.slot, signature, data };
+      }
+      return null;
+    }
+    if (signature !== undefined) {
+      const tx = await load(signature);
+      if (!tx) throw new EcvrfReadError('transactionNotFound', `Missing ${kind} transaction ${signature}`);
+      const found = find(tx, signature);
+      if (found) return found;
+      throw new EcvrfReadError('transactionMismatch', `Transaction ${signature} does not match ${kind}`);
+    }
+    for (let i = 0; ; i++) {
+      if (i === history.length && moreHistory) {
+        const before = history.at(-1)?.signature;
+        const page = await ecvrfRpc(
+          connection.getSignaturesForAddress(ticket, { before, minContextSlot: finalizedSlot }, 'finalized'),
+        );
+        history.push(...page);
+        moreHistory = page.length === 1000 && page.at(-1)?.signature !== before;
+      }
+      const entry = history[i];
+      if (!entry || entry.slot < minSlot) break;
+      if (entry.err !== null || entry.slot > maxSlot) continue;
+      const tx = await load(entry.signature);
+      const found = tx?.slot === entry.slot && find(tx, entry.signature);
+      if (found) return found;
+    }
+    throw new EcvrfReadError(
+      'transactionNotFound',
+      `No matching finalized ${kind} transaction for ${ticket}`,
+    );
+  };
+}
+
+// Browsers poll a pending draw, and deriving 100 addresses on every read would block the page.
+const prizeAddresses: string[] = [];
+
+/** Read one fixed-pool ECVRF purchase and its finalized outcome. */
+export async function readEcvrfDraw(
+  connection: Connection,
+  options: ReadEcvrfDrawOptions,
+): Promise<FixedEcvrfDrawSnapshot> {
+  const {
+    ticket: address,
+    purchaseSignature,
+    settlementSignature,
+    refundSignature,
+    claimSignature,
+  } = options;
+  const recordKey = ecvrfRecordAddress(address);
+  const {
+    context: finalized,
+    value: [ticketAccount, recordAccount],
+  } = await ecvrfRpc(connection.getMultipleAccountsInfoAndContext([address, recordKey], 'finalized'));
+  if (!ticketAccount) throw new EcvrfReadError('ticketNotFound', `Missing finalized ticket ${address}`);
+  const { accounts, instruction } = program(connection).coder;
+  const ticket = decodeEcvrfAccount(accounts, 'ticket', ticketAccount);
+  if (!ticket.pool.equals(poolAddress))
+    throw new EcvrfReadError('unsupportedTicket', `Ticket ${address} belongs to a weighted pool`);
+  if (!recordAccount)
+    throw new EcvrfReadError('unsupportedTicket', `Ticket ${address} was not purchased through ECVRF`);
+  const record = decodeEcvrfAccount(accounts, 'ecvrfRecord', recordAccount);
+  if (
+    !record.receipt.equals(address) ||
+    !ticket.randomness.equals(recordKey) ||
+    !machineTicket(ticket.pool, ticket.buyer, bytes(ticket.requestId)).equals(address)
+  )
+    throw new EcvrfReadError('invalidAccount', `Ticket ${address} does not match its ECVRF record`);
+
+  const pending = 'pending' in ticket.state;
+  const won = 'won' in ticket.state;
+  const refunded = 'refunded' in ticket.state;
+  const settlement = record.settlement;
+  if ((!pending && !won && !refunded) || won !== !!settlement || (pending && ticket.claimed))
+    throw new EcvrfReadError('invalidAccount', `Unexpected ECVRF state for ${address}`);
+  if ((won && refundSignature !== undefined) || (refunded && settlementSignature !== undefined))
+    throw new EcvrfReadError('transactionMismatch', `Ticket ${address} has the other finalized outcome`);
+  if (
+    (pending && (settlementSignature ?? refundSignature) !== undefined) ||
+    (!ticket.claimed && claimSignature !== undefined)
+  )
+    throw new EcvrfReadError(
+      'transactionNotFound',
+      `Finalized ticket ${address} does not reflect a supplied signature`,
+    );
+
+  const id = address.toBase58();
+  const pool = poolAddress.toBase58();
+  const buyer = ticket.buyer.toBase58();
+  const randomness = recordKey.toBase58();
+  const recipient = (refunded ? ticket.buyer : ticket.treasury).toBase58();
+  const asset = ticket.asset.toBase58();
+  const payment = { mint: ticket.paymentMint.toBase58(), amount: ticket.amount.toString() };
+  const requestSlot = record.acceptedSlot.toNumber();
+  const deadlineSlot = ticket.deadlineSlot.toString();
+  const seed = bytes(ticket.seed).toString('hex');
+  const quoteDigest = bytes(record.quoteDigest);
+  const locate = ecvrfTransactions(connection, address, finalized.slot);
+  const purchase = await locate({
+    kind: 'purchase',
+    signature: purchaseSignature,
+    minSlot: requestSlot,
+    maxSlot: requestSlot,
+    match: ({ data, accounts, predecessor }) => {
+      if (
+        accounts[0] !== buyer ||
+        accounts[1] !== id ||
+        accounts[2] !== randomness ||
+        accounts[3] !== ecvrfConfigAddress(ticket.pool).toBase58() ||
+        accounts[5] !== pool ||
+        !predecessor?.program?.equals(Ed25519Program.programId)
+      )
+        return null;
+      const quote = data.subarray(-QUOTE_LENGTH);
+      if (
+        quote.length !== QUOTE_LENGTH ||
+        !data.equals(
+          instruction.encode('requestEcvrf', { poolKey: ticket.pool, requestId: ticket.requestId, quote }),
+        ) ||
+        !digest(quote).equals(quoteDigest) ||
+        predecessor.data.length < 16
+      )
+        return null;
+      const keyAt = predecessor.data.readUInt16LE(6);
+      const signer = predecessor.data.subarray(keyAt, keyAt + 32);
+      if (signer.length !== 32) return null;
+      try {
+        return {
+          quote: quote.toString('hex'),
+          quoteSigner: new PublicKey(signer).toBase58(),
+          quoteSignature: ecvrfQuoteSignature(predecessor.data, quote, signer).toString('hex'),
+        };
+      } catch {
+        return null;
+      }
+    },
+  });
+  const snapshot = bytes(record.snapshot);
+  const quoteContext = {
+    kind: 'inventory' as const,
+    deployment: bytes(record.deployment).toString('hex'),
+    pool,
+    ticket: id,
+    buyer,
+    nonce: bytes(ticket.requestId).toString('hex'),
+    publicKey: bytes(record.publicKey).toString('hex'),
+    root: bytes(record.root).toString('hex'),
+    proceeds: ticket.treasury.toBase58(),
+    timeout: record.timeout.toString(),
+    poolMint: record.poolMint.toBase58(),
+    poolPrice: record.poolPrice.toString(),
+    masks: ticket.availableBefore.map(String),
+    weights: ticket.weights,
+    oddsVersion: ticket.oddsVersion.toString(),
+  };
+  const admission = {
+    ...quoteContext,
+    ...purchase.data,
+    program: gachaProgram.toBase58(),
+    acceptedSlot: record.acceptedSlot.toString(),
+    deadlineSlot,
+    snapshot: snapshot.toString('hex'),
+    quoteBinding: ecvrfQuoteBinding(quoteContext, snapshot).toString('hex'),
+    quoteDigest: quoteDigest.toString('hex'),
+    input: seed,
+    currency: payment.mint,
+    amount: payment.amount,
+    signature: purchase.signature,
+  } satisfies FixedEcvrfWitness['admission'];
+  const mask = BigInt(admission.masks[0]);
+  const candidates: EcvrfCandidate[] = [];
+  for (let serial = 1; serial <= inventorySize; serial++) {
+    if (!(mask & (1n << BigInt(serial - 1)))) continue;
+    const asset = (prizeAddresses[serial] ??= assetAddress(serial).toBase58());
+    candidates.push({ tier: 0, position: serial, prize: asset, asset });
+  }
+  const base: FixedEcvrfDrawBase = {
+    provider: 'ecvrf',
+    replayRule: 'ecvrf-1',
+    id,
+    pool,
+    buyer,
+    requestId: admission.nonce,
+    randomness,
+    seed,
+    deadlineSlot,
+    payment,
+    requestSlot,
+    updatedSlot: requestSlot,
+    signature: purchase.signature,
+  };
+  const ecvrf = { admission, candidates, settlement: null };
+  const head = { slot: finalized.slot };
+  if (pending)
+    return { finalized: head, data: { ...base, status: 'pending', asset: null, output: null, ecvrf } };
+
+  const outcomeData = settlement
+    ? instruction.encode('settleEcvrf', { proof: settlement.proof })
+    : instruction.encode('refundEcvrf', {});
+  const settlementSlot = settlement?.slot.toNumber();
+  const outcome = await locate({
+    kind: settlement ? 'settlement' : 'refund',
+    signature: settlement ? settlementSignature : refundSignature,
+    minSlot: settlementSlot ?? ticket.deadlineSlot.toNumber(),
+    maxSlot: settlementSlot,
+    match: ({ data, accounts }) => {
+      const sameTicket = settlement
+        ? accounts[1] === id &&
+          accounts[2] === randomness &&
+          accounts[3] === buyer &&
+          accounts[4] === pool &&
+          accounts[8] === asset
+        : accounts[0] === id && accounts[1] === randomness && accounts[2] === pool;
+      return sameTicket && data.equals(outcomeData) ? true : null;
+    },
+  });
+  const claimData = instruction.encode('claimPayment', {});
+  const claimTx = ticket.claimed
+    ? await locate({
+        kind: 'claim',
+        signature: claimSignature,
+        minSlot: outcome.slot,
+        match: ({ data, accounts }) =>
+          data.equals(claimData) &&
+          accounts[0] === pool &&
+          accounts[1] === id &&
+          accounts[2] === buyer &&
+          accounts[3] === recipient &&
+          accounts[4] === (ticket.paymentMint.equals(nativeMint) ? gachaProgram.toBase58() : payment.mint)
+            ? true
+            : null,
+      })
+    : null;
+  const outcomeDraw = {
+    ...base,
+    updatedSlot: outcome.slot,
+    signature: outcome.signature,
+    ...(claimTx && {
+      claim: { recipient, payment, refunded, signature: claimTx.signature, slot: claimTx.slot },
+    }),
+  };
+  if (!settlement)
+    return {
+      finalized: head,
+      data: { ...outcomeDraw, status: 'refunded', asset: null, output: null, ecvrf },
+    };
+
+  const delivery: EcvrfDelivery = {
+    ...recordFields(settlement),
+    asset,
+    tier: ticket.tier,
+    position: ticket.position,
+    record: randomness,
+    signature: outcome.signature,
+  };
+  return {
+    finalized: head,
+    data: {
+      ...outcomeDraw,
+      status: 'settled',
+      asset,
+      output: delivery.output,
+      ecvrf: { ...ecvrf, settlement: delivery },
+    },
+  };
+}
+
+const purchaseRejections = {
+  WaitForHead: 'pending',
+  SoldOut: 'soldOut',
+  PoolNotSealed: 'unsealed',
+  WrongRequest: 'staleQuote',
+  QuoteExpired: 'expiredQuote',
+} as const;
+export type EcvrfPurchaseRejection = (typeof purchaseRejections)[keyof typeof purchaseRejections] | 'other';
+
+// Gacha links the Payments quote validator, so its own frame also fails with Payments codes.
+const purchaseErrors = new Map([
+  [idl.address, [...idl.errors, ...paymentsIdl.errors]],
+  [paymentsIdl.address, paymentsIdl.errors],
+]);
+
+const isRejection = (name: string): name is keyof typeof purchaseRejections =>
+  Object.hasOwn(purchaseRejections, name);
+
+function purchaseLogs(error: unknown): unknown[] {
+  if (!error || typeof error !== 'object') return [];
+  if ('meta' in error) return purchaseLogs(error.meta);
+  if ('data' in error) return purchaseLogs(error.data);
+  if ('err' in error && error.err === null) return [];
+  const logs = 'logMessages' in error ? error.logMessages : 'logs' in error ? error.logs : null;
+  return Array.isArray(logs) ? logs : [];
+}
+
+/**
+ * Classify a rejected ECVRF purchase by the program and code in its logs. Accepts a `SendTransactionError`,
+ * a JSON-RPC preflight error, a simulation value, or a finalized transaction or its `meta`.
+ */
+export function classifyEcvrfPurchaseError(error: unknown): EcvrfPurchaseRejection {
+  // A failed CPI aborts its callers, so the first failure line names the program that raised the error.
+  for (const log of purchaseLogs(error)) {
+    const failure = /^Program (\w+) failed: custom program error: (0x[0-9a-f]+)$/.exec(String(log));
+    if (!failure) continue;
+    const name = purchaseErrors.get(failure[1])?.find(({ code }) => code === Number(failure[2]))?.name;
+    return name && isRejection(name) ? purchaseRejections[name] : 'other';
+  }
+  return 'other';
 }

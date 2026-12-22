@@ -1,6 +1,7 @@
+import { fixedEcvrfAdmission } from '../client/gacha.mjs';
 import { floor, history, marketPage, type Filters } from './market';
 import type { Store } from './store';
-import type { FixedEcvrfAdmission, Kind, Pool, PoolView, Snapshot } from './model';
+import type { Kind, Pool, PoolView, Snapshot } from './model';
 
 const lists = {
   pools: 'pool',
@@ -19,15 +20,19 @@ function integer(value: string | null, fallback: number) {
   const n = Number(value);
   return /^\d+$/.test(value) && Number.isSafeInteger(n) ? n : -1;
 }
-function fixedEcvrfAdmission(pool: Pool): FixedEcvrfAdmission {
-  if (!pool.ecvrf) return { open: false, reason: 'unconfigured' };
-  if (pool.seeded !== pool.capacity) return { open: false, reason: 'unsealed' };
-  if (pool.remaining <= 0) return { open: false, reason: 'soldOut' };
-  if (pool.requested - (pool.refunded ?? 0) !== pool.settled) return { open: false, reason: 'pending' };
-  return { open: true, reason: null };
-}
 function poolView(pool: Pool): PoolView {
-  return pool.kind === 'inventory' ? { ...pool, ecvrfAdmission: fixedEcvrfAdmission(pool) } : pool;
+  return pool.kind === 'inventory'
+    ? {
+        ...pool,
+        ecvrfAdmission: fixedEcvrfAdmission({
+          configured: !!pool.ecvrf,
+          sealed: pool.seeded === pool.capacity,
+          inStock: pool.remaining > 0,
+          requested: pool.requested - (pool.refunded ?? 0),
+          settled: pool.settled,
+        }),
+      }
+    : pool;
 }
 function stream(db: Store, after: number, ready: () => boolean) {
   let cursor = after,

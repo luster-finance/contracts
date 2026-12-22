@@ -240,6 +240,7 @@ impl Order {
         assert_eq!(draw["payment"], payment(self.currency, PRICE));
         assert_eq!(draw["ecvrf"]["admission"]["signature"], tx.signature);
         assert!(draw["ecvrf"]["settlement"].is_null());
+        self.compare_sdk(net, &draw);
         tx.report("ECVRF purchase", json!({
             "pool":self.pool.to_string(), "receipt":self.receipt.to_string(), "record":self.record.to_string(),
             "mint": self.currency.mint().to_string(), "principal": PRICE, "receipt_rent":ticket_rent,
@@ -253,6 +254,13 @@ impl Order {
         net.snapshot(&format!("/draws/{}", self.receipt), slot, |draw| {
             draw["status"] == status
         })
+    }
+
+    /// Read the draw through the SDK and match the indexed one. The SDK reads fixed-pool draws only.
+    fn compare_sdk(&self, net: &Localnet, draw: &Value) {
+        if self.pool == pool() {
+            net.sdk("ecvrf read draw", json!({"draw":draw}), &[]);
+        }
     }
 
     pub fn select(
@@ -341,6 +349,7 @@ impl Order {
             draw["ecvrf"]["settlement"]["commitment"],
             hex(&result.commitment)
         );
+        self.compare_sdk(net, &draw);
         net.sdk("ecvrf replay", json!({"ecvrf":draw["ecvrf"]}), &[]);
         if self.pool != pool() {
             tx.report("ECVRF weighted finalized witness", draw["ecvrf"].clone());
@@ -397,6 +406,7 @@ impl Order {
             .is_none());
         let draw = self.indexed(net, tx.slot, "refunded");
         assert!(draw["ecvrf"]["settlement"].is_null());
+        self.compare_sdk(net, &draw);
         let replay = net.reject(
             &net.admin,
             &[],
@@ -406,7 +416,8 @@ impl Order {
             &self.watched(net),
         );
         tx.report("ECVRF timeout refund", json!({"receipt":self.receipt.to_string(),"rejected_replay":replay.signature, "record":self.record.to_string()}));
-        claim(net, self.receipt, self.currency, &tx, true);
+        let claimed = claim(net, self.receipt, self.currency, &tx, true);
+        self.compare_sdk(net, &claimed);
         tx.slot
     }
 }
@@ -431,6 +442,11 @@ fn fixed_admission(net: &Localnet, stage: &str, slot: u64, remaining: u32, block
     assert_eq!(
         indexed["ecvrfAdmission"],
         json!({"open": !blocked, "reason": reason})
+    );
+    net.sdk(
+        "ecvrf read admission",
+        json!({"admission":indexed["ecvrfAdmission"]}),
+        &[],
     );
     println!(
         "Fixed ECVRF admission {stage}: txSlot={slot} finalizedSlot={} remaining={remaining} admission={}",
@@ -659,6 +675,11 @@ pub fn run(net: &Localnet) {
         rejected.meta["err"],
         json!({"InstructionError":[2,{"Custom":u32::from(InventoryError::WaitForHead)}]})
     );
+    net.sdk(
+        "ecvrf classify rejection",
+        json!({"meta":rejected.meta,"reason":"pending"}),
+        &[],
+    );
     assert!(net
         .accounts(&[lost.receipt, lost.record], "finalized")
         .iter()
@@ -764,13 +785,18 @@ pub fn run(net: &Localnet) {
     fixed.delivered(net, &fixed_win, f_selection.0, None, (f_proof, f_output));
     fixed_admission(net, "after ECVRF delivery", fixed_win.slot, 99, false);
     // The delivery changed the stock that the losing purchase had quoted.
-    net.reject(
+    let stale = net.reject(
         &net.admin,
         &[&net.buyer],
         &lost.request,
         2,
         payments::DrawError::WrongRequest.into(),
         &lost.watched(net),
+    );
+    net.sdk(
+        "ecvrf classify rejection",
+        json!({"meta":stale.meta,"reason":"staleQuote"}),
+        &[],
     );
     weighted.delivered(
         net,
@@ -780,7 +806,8 @@ pub fn run(net: &Localnet) {
         (w_proof, w_output),
     );
     net.sdk("ecvrf delivery", json!({"payer":net.admin().to_string(), "receipt":fixed.receipt.to_string(), "proof":hex(&f_proof.0)}), &[]);
-    claim(net, fixed.receipt, fixed.currency, &fixed_win, false);
+    let claimed = claim(net, fixed.receipt, fixed.currency, &fixed_win, false);
+    fixed.compare_sdk(net, &claimed);
     let paid = claim(net, weighted.receipt, token, &weighted_win, false);
     buyback(
         net,
