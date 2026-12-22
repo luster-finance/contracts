@@ -1,4 +1,3 @@
-import { digest } from '../client/gacha.mjs';
 import type { Store } from './store';
 import type { MachineEvent } from './events';
 import type { Pool } from './model';
@@ -10,13 +9,7 @@ export function projectMachine(
   e: Exclude<
     MachineEvent,
     {
-      kind:
-        | 'MagicDelivery'
-        | 'MagicBound'
-        | 'MagicFixedSettled'
-        | 'EcvrfBound'
-        | 'EcvrfConfigured'
-        | 'EcvrfDelivered';
+      kind: 'EcvrfBound' | 'EcvrfConfigured' | 'EcvrfDelivered';
     }
   >,
 ) {
@@ -120,8 +113,6 @@ export function projectMachine(
       });
       if (e.kind === 'DrawFulfilled') {
         const draw = db.require('draw', e.receipt);
-        if (draw.asset && draw.asset !== e.asset)
-          throw Error('Weighted VRF prediction differs from settlement');
         db.put(slot, 'draw', {
           ...draw,
           updatedSlot: slot,
@@ -134,11 +125,9 @@ export function projectMachine(
       }
       if (e.kind === 'BuybackExecuted') {
         const draw = db.require('draw', e.receipt);
-        const pinnedDelivery = draw.provider === 'magicblock' || draw.provider === 'ecvrf';
         db.put(slot, 'draw', {
           ...draw,
           status: 'boughtBack',
-          ...(pinnedDelivery ? {} : { updatedSlot: slot, signature }),
         });
         db.put(slot, 'buyback', {
           id: e.receipt,
@@ -146,7 +135,7 @@ export function projectMachine(
           buyer: e.buyer,
           draw: e.receipt,
           slot,
-          ...(pinnedDelivery ? { signature } : {}),
+          signature,
           payment: { mint: e.currency_mint, amount: e.amount },
         });
       }
@@ -161,8 +150,6 @@ export function projectMachine(
         sequence: pool.requested,
         requestId: e.request_id,
         seed: e.seed,
-        provider: 'orao',
-        replayRule: 'orao-1',
         randomness: e.randomness,
         output: null,
         asset: null,
@@ -197,37 +184,4 @@ export function projectMachine(
       });
       break;
   }
-}
-
-// The machine locks registry and odds updates from request through resolution (LUS-42).
-export function weightedWinner(db: Store, pool: string, hex: string): string | null {
-  function sample(domain: string, n: number) {
-    const bound = BigInt(n),
-      threshold = (1n << 64n) % bound;
-    let hash = digest('luster-machine/select', domain, Buffer.from(hex, 'hex'));
-    for (;;) {
-      for (let i = 0; i < 32; i += 8) {
-        const value = hash.readBigUInt64LE(i);
-        if (value >= threshold) return Number(value % bound);
-      }
-      if (hex.length !== 64) return null;
-      hash = digest('luster-machine/magic-retry', hash);
-    }
-  }
-  const active = db.page('tier', 4, '', { field: 'pool', value: pool }).items.filter((t) => t.remaining > 0);
-  let roll = sample(
-    'tier',
-    active.reduce((n, t) => n + t.weight, 0),
-  );
-  if (roll === null) return null;
-  for (const t of active) {
-    if (roll < t.weight) {
-      const prizes = db.available(t.id);
-      if (prizes.length !== t.remaining) throw Error('Active prize registry differs from tier count');
-      const rank = sample('position', prizes.length);
-      return rank === null ? null : prizes[rank].id;
-    }
-    roll -= t.weight;
-  }
-  throw Error('No active tier');
 }

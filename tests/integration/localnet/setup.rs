@@ -34,7 +34,6 @@ pub const SYSTEM: Pubkey = system_program::ID;
 pub const INSTRUCTIONS: Pubkey = sysvar::instructions::ID;
 pub const CORE: Pubkey = mpl_core::ID;
 pub const NATIVE: Pubkey = payments::NATIVE_MINT;
-pub const VRF: Pubkey = Pubkey::from_str_const("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
 
 pub fn pool() -> Pubkey {
     pda(DRAW, &[b"pool"])
@@ -59,10 +58,6 @@ pub fn ticket(pool: Pubkey, buyer: Pubkey, request_id: [u8; 16]) -> Pubkey {
 }
 pub fn ecvrf_record(receipt: Pubkey) -> Pubkey {
     pda(DRAW, &[b"ecvrf-record", receipt.as_ref()])
-}
-
-pub fn magic_result(receipt: Pubkey) -> Pubkey {
-    pda(DRAW, &[b"magic-result", receipt.as_ref()])
 }
 
 pub fn initialize(net: &Localnet, test_authorities: bool) {
@@ -561,7 +556,7 @@ pub fn weighted_selection(output: &[u8], weights: [u32; 4], available: [u128; 4]
             {
                 break word % limit;
             }
-            assert_eq!(output.len(), 32, "ORAO selection exhausted");
+            assert_eq!(output.len(), 32, "Expected a 32-byte selection seed");
             hash = digest(&[b"luster-machine/magic-retry", &hash]);
         }
     };

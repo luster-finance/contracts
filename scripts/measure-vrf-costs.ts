@@ -5,7 +5,6 @@ const MAX_COMPUTE_UNIT_LIMIT = 1_400_000;
 const transactionCase = z.object({
   case: z.string().min(1),
   signature: z.string().min(1),
-  oracleFee: z.object({ recipient: z.string(), otherDeltaLamports: z.number().int().default(0) }).nullable(),
   rentAccounts: z
     .array(z.object({ address: z.string(), principalDeltaLamports: z.number().int().optional() }))
     .default([]),
@@ -66,9 +65,6 @@ export async function measureVrfTransaction(
       returned: lamports < 0n ? Number(-lamports) : 0,
     };
   });
-  const oracleFee = measured.oracleFee
-    ? Number(delta(measured.oracleFee.recipient) - BigInt(measured.oracleFee.otherDeltaLamports))
-    : 0;
   return {
     case: measured.case,
     signature: measured.signature,
@@ -82,7 +78,6 @@ export async function measureVrfTransaction(
     computeUnitLimit,
     computeUnitPriceMicroLamports: microLamports.toString(),
     computeUnitsConsumed: meta.computeUnitsConsumed,
-    oracleFeeLamports: oracleFee,
     rent,
   };
 }
@@ -94,8 +89,6 @@ const testRecord = z.object({
     receipt: z.string(),
     mint: z.string().optional(),
     principal: z.number().optional(),
-    queue: z.string().optional(),
-    result: z.string().optional(),
     record: z.string().optional(),
     registry: z.string().nullish(),
     escrow: z.string().nullish(),
@@ -112,15 +105,12 @@ function transactionCasesFromTestLog(log: string) {
     const principal = o.mint === 'So11111111111111111111111111111111111111112' ? o.principal : 0;
     const rentAccounts: z.output<typeof transactionCase>['rentAccounts'] = [];
     switch (name) {
-      case 'ECVRF purchase':
-      case 'MagicBlock purchase': {
-        const address = o.record ?? o.result;
-        if (!address) throw new Error('Missing randomness account');
-        rentAccounts.push({ address: o.receipt, principalDeltaLamports: principal }, { address });
+      case 'ECVRF purchase': {
+        if (!o.record) throw new Error('Missing ECVRF record');
+        rentAccounts.push({ address: o.receipt, principalDeltaLamports: principal }, { address: o.record });
         break;
       }
       case 'ECVRF atomic proof and delivery':
-      case 'MagicBlock prize delivery':
         if (o.registry) rentAccounts.push({ address: o.registry });
         break;
       case 'principal refund':
@@ -128,8 +118,6 @@ function transactionCasesFromTestLog(log: string) {
         rentAccounts.push({ address: o.receipt, principalDeltaLamports: -(principal ?? 0) });
         if (o.escrow) rentAccounts.push({ address: o.escrow });
         break;
-      case 'official MagicBlock callback':
-      case 'MagicBlock refund marked':
       case 'ECVRF timeout refund':
       case 'ECVRF invalid proof attempt':
       case 'ECVRF settlement replay':
@@ -141,19 +129,12 @@ function transactionCasesFromTestLog(log: string) {
       case: name + ' ' + o.receipt,
       signature,
       rentAccounts,
-      oracleFee: o.queue
-        ? {
-            recipient: o.queue,
-            otherDeltaLamports: 0,
-          }
-        : null,
     });
     if (o.rejected_replay)
       cases.push({
         case: name + ' replay ' + o.receipt,
         signature: o.rejected_replay,
         rentAccounts: [],
-        oracleFee: null,
       });
   }
   if (!cases.length) throw new Error('No draw transaction cases in localnet test log');

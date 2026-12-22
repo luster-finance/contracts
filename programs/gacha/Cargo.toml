@@ -14,18 +14,16 @@ cpi = ["no-entrypoint"]
 no-entrypoint = []
 no-idl = []
 no-log-ix-name = []
-idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "payments/idl-build", "orao-solana-vrf/idl-build"]
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "payments/idl-build"]
 anchor-debug = []
 custom-heap = []
 custom-panic = []
 
 [dependencies]
-ephemeral-vrf-sdk = { version = "=0.20.1", features = ["anchor"] }
 borsh = "1"
 anchor-lang = "=1.2.2"
 anchor-spl = { version = "=1.2.2", default-features = false, features = ["associated_token", "token", "token_2022", "solana-v3"] }
 payments = { path = "../payments", features = ["cpi"] }
-orao-solana-vrf = { version = "=0.8.1", default-features = false, features = ["cpi", "solana-v3"] }
 mpl-core = "=0.12.1"
 solana-curve25519 = "=4.0.1"
 solana-ecvrf = "=0.0.1"

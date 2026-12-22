@@ -1,7 +1,5 @@
 import { PublicKey } from '@solana/web3.js';
 import {
-  assetAddress,
-  selectSerial,
   gachaProgram,
   ecvrfRecordAddress,
   verifyEcvrfAdmission,
@@ -10,24 +8,21 @@ import {
   type EcvrfDelivery,
 } from '../client/gacha.mjs';
 import { projectMarket } from './market';
-import { projectMachine, weightedWinner } from './machine';
+import { projectMachine } from './machine';
 import type { Store } from './store';
 import type { Fact } from './decode';
-import type { Draw, Pool } from './model';
+import type { Draw } from './model';
 
-function preview(db: Store, slot: number, pool: Pool) {
-  let mask = 0n;
-  for (const prize of db.page('prize', pool.capacity, '', { field: 'pool', value: pool.id }).items) {
-    if (prize.available) mask |= 1n << BigInt(prize.serial - 1);
-  }
-  for (const draw of db.pendingDraws(pool.id)) {
-    if (!draw.output) break;
-    const serial = selectSerial(Buffer.from(draw.output, 'hex'), mask);
-    mask &= ~(1n << BigInt(serial - 1));
-    if (!draw.asset)
-      db.put(slot, 'draw', { ...draw, asset: assetAddress(serial).toBase58(), updatedSlot: slot });
-  }
+function settleFixed(db: Store, slot: number, signature: string, draw: Draw, asset: string) {
+  const prize = db.require('prize', asset);
+  const pool = db.require('pool', draw.pool);
+  const tier = db.require('tier', prize.tier);
+  db.put(slot, 'draw', { ...draw, asset, status: 'settled', updatedSlot: slot, signature });
+  db.put(slot, 'prize', { ...prize, owner: draw.buyer, available: false });
+  db.put(slot, 'tier', { ...tier, remaining: tier.remaining - 1 });
+  db.put(slot, 'pool', { ...pool, remaining: pool.remaining - 1, settled: pool.settled + 1 });
 }
+
 export function project(db: Store, slot: number, signature: string, f: Fact, position: string) {
   switch (f.kind) {
     case 'market':
@@ -116,7 +111,7 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
         verifyEcvrfDelivery(draw.ecvrf.admission, settlement, draw.ecvrf.candidates);
         if (draw.ecvrf.admission.kind === 'inventory') {
           if (draw.status !== 'pending') throw Error('Fixed ECVRF ticket is no longer pending');
-          project(db, slot, signature, { kind: 'settle', id, asset: e.asset }, position);
+          settleFixed(db, slot, signature, draw, e.asset);
         } else if (draw.status !== 'settled' || draw.signature !== signature || draw.asset !== e.asset) {
           throw Error('Weighted ECVRF delivery differs from settlement');
         }
@@ -127,74 +122,46 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
         });
         return;
       }
-      if (e.kind === 'MagicDelivery') {
-        if (e.accepted)
-          project(
-            db,
-            slot,
-            signature,
-            { kind: 'fulfill', randomness: e.randomness, output: e.output },
-            position,
-          );
-        return;
-      }
-      if (e.kind === 'MagicBound') {
+      if (e.kind === 'PaymentClaimed') {
         const draw = db.require('draw', e.receipt);
         db.put(slot, 'draw', {
           ...draw,
-          provider: 'magicblock',
-          replayRule: 'magicblock-1',
-          queue: e.queue,
-          root: e.root,
-          availableBefore: e.available,
-          weights: e.weights,
+          claim: {
+            recipient: e.recipient,
+            refunded: e.refunded,
+            payment: { mint: e.payment_mint, amount: e.amount },
+            signature,
+            slot,
+          },
         });
-        return;
-      }
-      if (e.kind === 'MagicFixedSettled') {
-        project(db, slot, signature, { kind: 'settle', id: e.receipt, asset: e.asset }, position);
-        db.put(slot, 'draw', { ...db.require('draw', e.receipt), selectionInventory: e.before });
-        return;
-      }
-      if (e.kind === 'PaymentClaimed') {
-        const draw = db.require('draw', e.receipt);
-        const claim = {
-          recipient: e.recipient,
-          refunded: e.refunded,
-          payment: { mint: e.payment_mint, amount: e.amount },
-        };
-        db.put(
-          slot,
-          'draw',
-          draw.provider === 'magicblock' || draw.provider === 'ecvrf'
-            ? { ...draw, claim: { ...claim, signature, slot } }
-            : { ...draw, signature, updatedSlot: slot, claim },
-        );
         return;
       }
       if (e.kind !== 'PoolCreated' && db.get('pool', e.pool)?.kind === 'inventory') {
         const pool = db.require('pool', e.pool);
         if (e.kind === 'DrawRequested') {
-          project(
-            db,
-            slot,
+          const draw: Draw = {
+            id: e.receipt,
+            buyer: e.buyer,
+            pool: e.pool,
+            sequence: pool.requested,
+            requestId: e.request_id,
+            randomness: e.randomness,
+            output: null,
+            payment: { mint: e.payment_mint, amount: e.amount },
+            status: 'pending',
+            asset: null,
+            requestSlot: slot,
+            updatedSlot: slot,
             signature,
-            {
-              kind: 'request',
-              pool: e.pool,
-              id: e.receipt,
-              buyer: e.buyer,
-              requestId: e.request_id,
-              randomness: e.randomness,
-              asset: null,
-              payment: { mint: e.payment_mint, amount: e.amount },
-            },
-            position,
-          );
-          db.put(slot, 'draw', {
-            ...db.require('draw', e.receipt),
             deadlineSlot: e.deadline_slot,
             seed: e.seed,
+          };
+          db.put(slot, 'user', { id: e.buyer });
+          db.put(slot, 'draw', draw);
+          db.put(slot, 'pool', {
+            ...pool,
+            requested: pool.requested + 1,
+            open: pool.requested + 1 - (pool.refunded ?? 0) < pool.capacity,
           });
         } else if (e.kind === 'DrawRefunded') {
           const draw = db.require('draw', e.receipt),
@@ -208,9 +175,7 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
             slot,
             payment: draw.payment,
           });
-          const updated = { ...pool, refunded, open: pool.requested - refunded < pool.capacity };
-          db.put(slot, 'pool', updated);
-          preview(db, slot, updated);
+          db.put(slot, 'pool', { ...pool, refunded, open: pool.requested - refunded < pool.capacity });
         }
         return;
       }
@@ -250,61 +215,6 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
         remaining: pool.remaining + 1,
         open: f.serial === pool.capacity,
       });
-      break;
-    }
-    case 'request': {
-      const pool = db.require('pool', f.pool);
-      const draw: Draw = {
-        id: f.id,
-        buyer: f.buyer,
-        pool: f.pool,
-        sequence: pool.requested,
-        requestId: f.requestId,
-        provider: 'orao',
-        replayRule: 'orao-1',
-        randomness: f.randomness,
-        output: null,
-        payment: f.payment,
-        status: 'pending',
-        asset: f.asset,
-        requestSlot: slot,
-        updatedSlot: slot,
-        signature,
-      };
-      db.put(slot, 'user', { id: f.buyer });
-      db.put(slot, 'draw', draw);
-      db.put(slot, 'pool', {
-        ...pool,
-        requested: pool.requested + 1,
-        open: pool.requested + 1 - (pool.refunded ?? 0) < pool.capacity,
-      });
-      break;
-    }
-    case 'fulfill': {
-      const draw = db.lookup('draw', 'randomness', f.randomness);
-      if (!draw || draw.status !== 'pending') return;
-      db.put(slot, 'draw', { ...draw, status: 'fulfilled', output: f.output, signature, updatedSlot: slot });
-      const pool = db.require('pool', draw.pool);
-      if (pool.kind === 'inventory') preview(db, slot, pool);
-      else if (pool.kind === 'weighted')
-        db.put(slot, 'draw', {
-          ...db.require('draw', draw.id),
-          asset: weightedWinner(db, pool.id, f.output),
-        });
-      break;
-    }
-    case 'settle': {
-      const draw = db.require('draw', f.id),
-        prize = db.require('prize', f.asset);
-      const pool = db.require('pool', draw.pool),
-        tier = db.require('tier', prize.tier);
-      if (draw.asset && draw.asset !== f.asset) throw Error('VRF prediction and settlement differ');
-      db.put(slot, 'draw', { ...draw, asset: f.asset, status: 'settled', updatedSlot: slot, signature });
-      db.put(slot, 'prize', { ...prize, owner: draw.buyer, available: false });
-      db.put(slot, 'tier', { ...tier, remaining: tier.remaining - 1 });
-      const updated = { ...pool, remaining: pool.remaining - 1, settled: pool.settled + 1 };
-      db.put(slot, 'pool', updated);
-      preview(db, slot, updated);
       break;
     }
     case 'owner': {

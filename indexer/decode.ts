@@ -1,12 +1,11 @@
 import { createHash } from 'node:crypto';
 import bs58 from 'bs58';
-import { Ed25519Program, PublicKey } from '@solana/web3.js';
+import { Ed25519Program } from '@solana/web3.js';
 import { z } from 'zod';
 import gacha from '../client/idl/gacha.json';
 import { coreProgram } from '../client/payments.mjs';
-import { ecvrfQuoteSignature, oraoProgram } from '../client/gacha.mjs';
+import { ecvrfQuoteSignature } from '../client/gacha.mjs';
 import { decodeEvent, type MachineEvent } from './events';
-import type { Payment } from './model';
 
 import { decodeMarketEvent, expectedMarketEvents, marketProgram, type MarketEvent } from './market-events';
 
@@ -25,30 +24,19 @@ const txSchema = z.object({
     loadedAddresses: z.object({ writable: keys, readonly: keys }).optional(),
   }),
 });
-export const oracle = oraoProgram.toBase58();
 const core = coreProgram.toBase58();
-const poolInstructions = gacha.instructions.filter((i) =>
-  ['initialize', 'seed', 'request', 'settle', 'close_fixed_oracle_requests'].includes(i.name),
-);
+const poolInstructions = gacha.instructions.filter((i) => i.name === 'initialize' || i.name === 'seed');
 const machineInstructions = new Map(
   Object.entries({
     configure_ecvrf: 'EcvrfConfigured',
     request_ecvrf: 'EcvrfBound',
     settle_ecvrf: 'EcvrfDelivered',
     refund_ecvrf: 'DrawRefunded',
-    request_magic: 'MagicBound',
-    record_magic: 'MagicDelivery',
-    settle_magic: 'MagicFixedSettled',
-    fulfill_magic_ticket: 'DrawFulfilled',
-    refund_magic: 'DrawRefunded',
     buyback: 'BuybackExecuted',
     claim_payment: 'PaymentClaimed',
     create_machine: 'PoolCreated',
-    fulfill_ticket: 'DrawFulfilled',
-    refund_ticket: 'DrawRefunded',
     register_prize: 'PrizeRegistered',
     remove_prize: 'PrizeRemoved',
-    request_ticket: 'DrawRequested',
     set_ticket_price: 'PriceChanged',
     update_machine: 'PoolUpdated',
     withdraw_treasury: 'TreasuryWithdrawn',
@@ -60,9 +48,7 @@ const machineInstructions = new Map(
     event,
   ]),
 );
-const watched = new Set([marketProgram, gacha.address, oracle, core]);
-const fulfillTag = createHash('sha256').update('event:Fulfill').digest().subarray(0, 8);
-const native: Payment = { mint: '11111111111111111111111111111111', amount: '0' };
+const watched = new Set([marketProgram, gacha.address, core]);
 export type Fact =
   | { kind: 'market'; event: MarketEvent }
   | { kind: 'machine'; event: Exclude<MachineEvent, { kind: 'EcvrfBound' }> }
@@ -74,18 +60,6 @@ export type Fact =
     }
   | { kind: 'initialize'; id: string }
   | { kind: 'seed'; pool: string; asset: string; serial: number; name: string }
-  | {
-      kind: 'request';
-      id: string;
-      pool: string;
-      buyer: string;
-      requestId: string;
-      randomness: string | null;
-      asset: string | null;
-      payment: Payment;
-    }
-  | { kind: 'fulfill'; randomness: string; output: string }
-  | { kind: 'settle'; id: string; asset: string }
   | { kind: 'owner'; asset: string; owner: string | null };
 
 function instruction(program: string, accounts: string[], bytes: Buffer): Fact[] {
@@ -116,34 +90,12 @@ function instruction(program: string, accounts: string[], bytes: Buffer): Fact[]
           name: bytes.toString('utf8', 13, 13 + bytes.readUInt32LE(9)),
         },
       ];
-    case 'request': {
-      const paid = bytes.readUInt8(24) === 1;
-      const quote = bytes.subarray(29);
-      return [
-        {
-          kind: 'request',
-          id: account('receipt'),
-          pool: account('pool'),
-          buyer: account('buyer'),
-          requestId: bytes.subarray(8, 24).toString('hex'),
-          randomness: account('randomness'),
-          asset: null,
-          payment: paid
-            ? { mint: bs58.encode(quote.subarray(72, 104)), amount: quote.readBigUInt64LE(104).toString() }
-            : native,
-        },
-      ];
-    }
-    case 'settle':
-      return [{ kind: 'settle', id: account('receipt'), asset: account('asset') }];
-    case 'close_fixed_oracle_requests':
-      return [];
     default:
       throw Error('Unhandled instruction ' + def.name);
   }
 }
 
-export type Interest = { prize: (id: string) => boolean; randomness: (id: string) => boolean };
+export type Interest = { prize: (id: string) => boolean };
 export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
   const tx = txSchema.parse(input);
   if (tx.meta.err !== null) return [];
@@ -164,7 +116,6 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
     !instructions.some((i) => {
       const program = addresses[i.programIdIndex];
       if (program === core) return known.prize(addresses[i.accounts[0]]);
-      if (program === oracle) return i.accounts.length >= 4 && known.randomness(addresses[i.accounts[3]]);
       return program === marketProgram || program === gacha.address;
     })
   )
@@ -274,19 +225,6 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
         const event = decodeMarketEvent(Buffer.from(line.slice(14), 'base64'));
         frame.emitted.push(event.kind);
         return [{ kind: 'market', event }];
-      });
-    } else if (frame.program === oracle && line.startsWith('Program data: ')) {
-      frame.actions.push(() => {
-        const bytes = Buffer.from(line.slice(14), 'base64');
-        if (!bytes.subarray(0, 8).equals(fulfillTag)) return [];
-        if (bytes.length !== 104) throw Error('Invalid ORAO fulfillment size');
-        const [address] = PublicKey.findProgramAddressSync(
-          [Buffer.from('orao-vrf-randomness-request'), bytes.subarray(8, 40)],
-          oraoProgram,
-        );
-        return [
-          { kind: 'fulfill', randomness: address.toBase58(), output: bytes.subarray(40).toString('hex') },
-        ];
       });
     }
   }

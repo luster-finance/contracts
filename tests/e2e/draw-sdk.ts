@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BorshInstructionCoder, Program } from '@anchor-lang/core';
+import { Program } from '@anchor-lang/core';
 import { Connection, Ed25519Program, Keypair, PublicKey } from '@solana/web3.js';
 import {
   claimTicketInstruction,
-  closeFixedOracleRequestsInstruction,
   encodeBuybackOffer,
   encodeEcvrfQuote,
   requestEcvrfInstructions,
@@ -16,24 +15,13 @@ import {
   type EcvrfAdmission,
   type EcvrfCandidate,
   type EcvrfDelivery,
-  encodeInventoryQuote,
-  encodeMachineQuote,
-  encodeMagicQuote,
-  fulfillMagicInstruction,
   initializeInventory,
-  nextSettlement,
-  refundMagicInstruction,
-  requestInstructions,
-  requestMagicInstructions,
   seedInstruction,
 } from '../../client/gacha.mjs';
 import idl from '../../client/idl/gacha.json';
-import previousIdl from '../../client/idl/inventory_draw.json';
-import { inventoryProgram, nextSettlement as previousSettlement } from '../../client/inventory-draw.mjs';
 import { initializePaidInstruction, updatePaidConfigInstruction } from '../../client/payments.mjs';
 import type { Gacha } from '../../client/types/gacha';
 import { proveEcvrfAdmission } from '../../scripts/ecvrf-prover';
-import type { InventoryDraw } from '../../client/types/inventory_draw';
 
 // Rust supplies the scenario, signs the transaction and checks the finalized result.
 const [, , action, payload] = process.argv;
@@ -72,14 +60,6 @@ function signed(quote: Buffer) {
   };
 }
 
-async function magicRequest() {
-  const fields = quoteFields();
-  const pool = publicKey('pool');
-  const queue = publicKey('queue');
-  const quote = await encodeMagicQuote(connection, pool, queue, fields);
-  return requestMagicInstructions(connection, pool, fields.buyer, fields.requestId, queue, signed(quote));
-}
-
 const builders = {
   'ecvrf purchase': async () => {
     const fields = quoteFields();
@@ -99,9 +79,6 @@ const builders = {
   },
   'ecvrf refund': async () => [
     await refundEcvrfInstruction(connection, publicKey('pool'), publicKey('receipt')),
-  ],
-  'close fixed oracle requests': async () => [
-    await closeFixedOracleRequestsInstruction(connection, publicKey('admin')),
   ],
   'ecvrf replay': async () => {
     const { admission, candidates, settlement } = args.ecvrf as {
@@ -156,36 +133,7 @@ const builders = {
     }
     return [];
   },
-  'magic purchase': magicRequest,
-  'magic rejects pending ORAO': async () => {
-    await assert.rejects(magicRequest(), /pending ORAO/);
-    return [];
-  },
-  'weighted magic delivery': async () => [
-    await fulfillMagicInstruction(connection, publicKey('payer'), publicKey('receipt'), null),
-  ],
-  'magic refund': async () => [
-    await refundMagicInstruction(connection, publicKey('pool'), publicKey('receipt')),
-  ],
   'claim ticket': async () => [await claimTicketInstruction(connection, publicKey('receipt'))],
-  'fixed settlement': async () => {
-    const settlement = await nextSettlement(connection, publicKey('payer'));
-    if (!settlement) return [];
-    assert.equal(settlement.receipt.toBase58(), args.receipt);
-    assert.equal(settlement.serial, args.serial);
-    assert.equal(settlement.asset.toBase58(), args.asset);
-    if (args.oraoRandomness) {
-      const previous = new Program<InventoryDraw>(previousIdl, { connection });
-      assert.ok(previous.programId.equals(inventoryProgram));
-      const receipt = await previous.account.receipt.fetch(settlement.receipt);
-      assert.equal(receipt.randomness.toBase58(), args.oraoRandomness);
-      assert.equal(receipt.serial, 0);
-      const instruction = new BorshInstructionCoder(previous.idl).decode(settlement.instruction.data);
-      assert.equal(instruction?.name, 'settle');
-      assert.deepEqual(await previousSettlement(connection, publicKey('payer')), settlement);
-    }
-    return [settlement.instruction];
-  },
   'initialize inventory and payments': async () => [
     await initializeInventory(connection, publicKey('admin')),
     await initializePaidInstruction(
@@ -213,25 +161,6 @@ const builders = {
         String(args.name),
         Uint8Array.from(args.metadataHash),
       ),
-    ];
-  },
-  'orao purchase': async () => {
-    const fields = quoteFields();
-    const paid = args.paid
-      ? signed(encodeInventoryQuote({ ...fields, treasury: publicKey('treasury') }))
-      : null;
-    return requestInstructions(connection, fields.buyer, fields.requestId, paid);
-  },
-  'orao machine quote': async () => {
-    const pool = publicKey('pool');
-    const quote = encodeMachineQuote(pool, await program.account.machine.fetch(pool), quoteFields());
-    const { quoteSigner, signature } = signed(quote);
-    return [
-      Ed25519Program.createInstructionWithPublicKey({
-        publicKey: quoteSigner.toBytes(),
-        message: quote,
-        signature,
-      }),
     ];
   },
   'buyback quote': async () => {

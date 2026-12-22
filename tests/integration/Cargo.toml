@@ -22,7 +22,6 @@ gacha = { path = "../../programs/gacha", features = ["no-entrypoint"] }
 litesvm = "=0.18.4"
 marketplace = { path = "../../programs/marketplace", features = ["no-entrypoint"] }
 mpl-core = "=0.12.1"
-orao-solana-vrf = { version = "=0.8.1", default-features = false, features = ["cpi", "solana-v3"] }
 payments = { path = "../../programs/payments", features = ["no-entrypoint"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
 serde_json = "1"

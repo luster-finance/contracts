@@ -10,24 +10,10 @@ import { Store } from './store';
 import { api } from './api';
 import idl from '../client/idl/gacha.json';
 import fixtures from './fixtures/machine-events.json';
-import oraoRequest from './fixtures/request.json';
-import oraoFulfill from './fixtures/fulfill.json';
+import { decodeEvent } from './events';
 
-const calls: Record<string, string> = {
-  PoolCreated: 'create_machine',
-  PoolUpdated: 'update_machine',
-  PriceChanged: 'set_ticket_price',
-  PrizeRegistered: 'register_prize',
-  PrizeRemoved: 'remove_prize',
-  BuybackExecuted: 'buyback',
-  DrawRequested: 'request_ticket',
-  DrawFulfilled: 'fulfill_ticket',
-  DrawRefunded: 'refund_ticket',
-  PaymentClaimed: 'claim_payment',
-  TreasuryWithdrawn: 'withdraw_treasury',
-};
-function fixture(n: number) {
-  const f = fixtures[n];
+function fixture() {
+  const f = fixtures[0];
   return {
     transaction: {
       signatures: ['recording'],
@@ -37,12 +23,7 @@ function fixture(n: number) {
           {
             programIdIndex: 0,
             accounts: [],
-            data: bs58.encode(
-              createHash('sha256')
-                .update('global:' + calls[f.name])
-                .digest()
-                .subarray(0, 8),
-            ),
+            data: bs58.encode(createHash('sha256').update('global:create_machine').digest().subarray(0, 8)),
           },
         ],
       },
@@ -58,45 +39,17 @@ function fixture(n: number) {
     },
   };
 }
-test.each(['orao', 'magicblock'])('%s draw, claim and buyback history', async (provider) => {
+test('weighted draw, claim and buyback history', async () => {
   const db = new Store(':memory:', 'unit', 1);
   const read = api(db, () => true);
   let pool = '';
-  for (let i = 0; i < fixtures.length; i++) {
-    const facts = decodeTransaction(fixture(i));
-    const f = facts[0];
-    if (f.kind !== 'machine') throw Error('Expected machine event');
-    expect(fixtures[i].name).toBe(f.event.kind);
-    if (typeof f.event.pool !== 'string') throw Error('Unexpected provider');
-    pool = f.event.pool;
-    if (f.event.kind === 'DrawRequested' && provider === 'magicblock') {
-      facts.push({
-        kind: 'machine',
-        event: {
-          kind: 'MagicBound',
-          pool,
-          receipt: f.event.receipt,
-          queue: 'queue',
-          root: 'root',
-          available: [],
-          weights: [],
-        },
-      });
-    }
-    if (f.event.kind === 'DrawFulfilled') {
-      const receipt = f.event.receipt;
-      const oracleFact: Fact = { kind: 'fulfill', randomness: f.event.randomness, output: '01'.repeat(64) };
-      // Source delivers the ORAO result before the separate settlement transaction.
-      const slot = i + 1;
-      db.apply({
-        slot,
-        hash: 'oracle',
-        parent: { slot: i, hash: String(i) },
-        transactions: [{ signature: 'oracle', facts: [oracleFact] }],
-      });
-      expect(db.require('draw', receipt)).toMatchObject({ status: 'fulfilled', asset: f.event.asset });
-      db.rollback(i);
-    }
+  for (const [i, fixture] of fixtures.entries()) {
+    const event = decodeEvent(Buffer.from(fixture.base64, 'base64'));
+    if (event.kind === 'EcvrfBound' || event.kind === 'EcvrfDelivered')
+      throw Error('Expected weighted lifecycle event');
+    expect(fixture.name).toBe(event.kind);
+    pool = event.pool;
+    const facts: Fact[] = [{ kind: 'machine', event }];
     const block = {
       slot: i + 1,
       hash: String(i + 1),
@@ -136,12 +89,14 @@ test.each(['orao', 'magicblock'])('%s draw, claim and buyback history', async (p
     ticket: { amount: '200' },
   });
   const bought = db.page('buyback', 1, '').items[0];
-  expect(bought).toMatchObject(provider === 'magicblock' ? { signature: '8', slot: 9 } : { slot: 9 });
+  expect(bought).toMatchObject({ signature: '8', slot: 9 });
   expect(db.require('draw', bought.draw)).toMatchObject({
-    ...(provider === 'magicblock' ? { signature: '6', updatedSlot: 7 } : { signature: '8', updatedSlot: 9 }),
+    signature: '6',
+    updatedSlot: 7,
     status: 'boughtBack',
     claim: {
-      ...(provider === 'magicblock' ? { signature: '7', slot: 8 } : {}),
+      signature: '7',
+      slot: 8,
       refunded: false,
       payment: { amount: '500' },
     },
@@ -150,7 +105,7 @@ test.each(['orao', 'magicblock'])('%s draw, claim and buyback history', async (p
   db.db.close();
 });
 
-test('fixed ECVRF admission tracks ORAO replay and rollback without changing the existing open field', async () => {
+test('fixed ECVRF admission tracks pending tickets, rollback and stock', async () => {
   const db = new Store(':memory:', 'unit', 1);
   const read = api(db, () => true);
   const pool = poolAddress.toBase58();
@@ -186,39 +141,28 @@ test('fixed ECVRF admission tracks ORAO replay and rollback without changing the
   await check(false, 99, 'unsealed', false);
   append(seeds.slice(-1));
   await check(true, 100, null);
-  append(decodeTransaction(oraoRequest));
+  append([request(pool, 'ticket', 'buyer', { mint: 'SOL', amount: '10' })]);
   await check(false, 100, 'pending');
   const blockedOdds = await read(odds).json();
   expect(blockedOdds.data).toEqual([
     expect.objectContaining({ numerator: 1, denominator: 1, remaining: 100 }),
   ]);
-  append(decodeTransaction(oraoFulfill));
-  await check(false, 100, 'pending');
-  slot -= 2;
-  db.rollback(slot);
+  db.rollback(--slot);
   await check(true, 100, null);
 
-  append(
-    seeds.flatMap(({ serial, asset }): Fact[] => [
-      {
-        kind: 'request',
-        pool,
-        id: `ticket-${serial}`,
-        buyer: 'buyer',
-        requestId: String(serial),
-        randomness: `result-${serial}`,
-        asset: null,
-        payment: { mint: 'SOL', amount: '0' },
-      },
-      { kind: 'settle', id: `ticket-${serial}`, asset },
-    ]),
-  );
+  db.put(slot, 'pool', {
+    ...db.require('pool', pool),
+    settled: 100,
+    requested: 100,
+    remaining: 0,
+    open: false,
+  });
   await check(false, 0, 'soldOut', false);
   db.db.close();
 });
 
 test('only committed invocations count and missing events stop the cursor', () => {
-  const tx = fixture(0);
+  const tx = fixture();
   const other = '11111111111111111111111111111111';
   const nested = {
     ...tx,
@@ -275,7 +219,7 @@ test('restart, atomic block failure, fork replacement and finality floor', () =>
     expect(() =>
       append(2, 'c', 'a', [
         { kind: 'seed', pool: 'pool', asset: 'new', serial: 1, name: 'new' },
-        { kind: 'settle', id: 'absent', asset: 'new' },
+        request('absent', 'draw', 'buyer', { mint: 'SOL', amount: '10' }),
       ]),
     ).toThrow();
     expect(db.get('prize', 'new')).toBeNull();
@@ -289,6 +233,31 @@ test('restart, atomic block failure, fork replacement and finality floor', () =>
   }
 });
 
+function request(
+  pool: string,
+  receipt: string,
+  buyer: string,
+  payment: { mint: string; amount: string },
+): Fact {
+  return {
+    kind: 'machine',
+    event: {
+      kind: 'DrawRequested',
+      pool,
+      receipt,
+      buyer,
+      request_id: 'id',
+      seed: 'seed',
+      randomness: 'result',
+      payment_mint: payment.mint,
+      amount: payment.amount,
+      version: '0',
+      deadline_slot: '3',
+      ticket_price: payment.amount,
+    },
+  };
+}
+
 test('a fixed draw keeps the refund transaction after payment is claimed', () => {
   const db = new Store(':memory:', 'unit', 1);
   const pool = 'pool',
@@ -297,30 +266,7 @@ test('a fixed draw keeps the refund transaction after payment is claimed', () =>
   const payment = { mint: 'currency', amount: '100' };
   const events: Fact[][] = [
     [{ kind: 'initialize', id: pool }],
-    [
-      {
-        kind: 'request',
-        pool,
-        id: receipt,
-        buyer,
-        requestId: 'id',
-        randomness: 'result',
-        asset: null,
-        payment,
-      },
-      {
-        kind: 'machine',
-        event: {
-          kind: 'MagicBound',
-          pool,
-          receipt,
-          queue: 'queue',
-          root: 'root',
-          available: ['1'],
-          weights: [],
-        },
-      },
-    ],
+    [request(pool, receipt, buyer, payment)],
     [
       {
         kind: 'machine',

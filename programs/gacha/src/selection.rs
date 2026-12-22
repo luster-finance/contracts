@@ -68,7 +68,7 @@ fn sample(output: &[u8], domain: &[u8], n: u64) -> Result<u64> {
         {
             return Ok(value % n);
         }
-        // ORAO receipts retain their finite-sampler refund rule.
+        // Callers derive a 32-byte selection seed, so an all-rejected digest is rehashed.
         require!(output.len() == 32, InventoryError::SamplingExhausted);
         digest = hashv(&[b"luster-machine/magic-retry", &digest]).to_bytes();
     }

@@ -81,9 +81,6 @@ impl Machine {
             .ok_or(MachineError::Overflow)?;
         self.advance()
     }
-    pub fn select(&self, output: &[u8; 64]) -> Result<(u8, u8)> {
-        crate::selection::weighted_position(output, &self.policy.weights, &self.available)
-    }
 }
 
 #[account]
@@ -137,6 +134,10 @@ pub use crate::InventoryError as MachineError;
 mod tests {
     use super::*;
 
+    fn select(pool: &Machine, byte: u8) -> Result<(u8, u8)> {
+        crate::selection::weighted_position(&[byte; 32], &pool.policy.weights, &pool.available)
+    }
+
     fn machine() -> Machine {
         let data = vec![0u8; 8 + Machine::INIT_SPACE];
         let mut p = Machine::try_deserialize_unchecked(&mut data.as_slice()).unwrap();
@@ -151,15 +152,15 @@ mod tests {
     #[test]
     fn weighted_selection_matches_independent_vectors_and_renormalizes() {
         let mut p = machine();
-        assert!(p.select(&[0; 64]).is_err());
+        assert!(select(&p, 0).is_err());
         for tier in 0..4 {
             for position in [0, 32, 127] {
                 p.insert(tier, position, 10).unwrap();
             }
         }
-        assert_eq!(p.select(&[0; 64]).unwrap(), (0, 32));
-        assert_eq!(p.select(&[4; 64]).unwrap(), (1, 0));
-        assert_eq!(p.select(&[6; 64]).unwrap(), (0, 127));
+        assert_eq!(select(&p, 0).unwrap(), (0, 127));
+        assert_eq!(select(&p, 4).unwrap(), (0, 0));
+        assert_eq!(select(&p, 6).unwrap(), (0, 127));
         for tier in 0..3 {
             for position in [0, 32, 127] {
                 p.remove(&Prize {
@@ -173,7 +174,7 @@ mod tests {
                 .unwrap();
             }
         }
-        assert_eq!(p.select(&[0; 64]).unwrap(), (3, 32));
+        assert_eq!(select(&p, 0).unwrap(), (3, 127));
         assert_eq!(p.total_value, [0, 0, 0, 30]);
         assert_eq!(p.remaining, [0, 0, 0, 3]);
     }
@@ -191,7 +192,7 @@ mod tests {
         };
         pool.insert(prize.tier, prize.position, prize.declared_value)
             .unwrap();
-        assert_eq!(pool.select(&[0; 64]).unwrap(), (2, 127));
+        assert_eq!(select(&pool, 0).unwrap(), (2, 127));
         let version = pool.version;
         pool.remove(&prize).unwrap();
         assert_eq!(
@@ -199,7 +200,7 @@ mod tests {
             (0, 0, 0)
         );
         assert_eq!(pool.version, version + 1);
-        assert!(pool.select(&[0; 64]).is_err());
+        assert!(select(&pool, 0).is_err());
     }
 
     #[test]
@@ -211,7 +212,7 @@ mod tests {
                 p.insert(tier, pos, u64::MAX).unwrap();
             }
         }
-        assert!(p.select(&[255; 64]).is_ok());
+        assert!(select(&p, 255).is_ok());
         assert_eq!(p.available, [u128::MAX; 4]);
         assert_eq!(p.remaining, [128; 4]);
         assert_eq!(p.total_value, [128 * u128::from(u64::MAX); 4]);

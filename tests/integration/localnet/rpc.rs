@@ -1,6 +1,6 @@
 use anchor_lang::{prelude::Pubkey, AccountDeserialize, Event, InstructionData, ToAccountMetas};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use reqwest::blocking::{Client, Response};
+use reqwest::blocking::Client;
 use serde_json::{json, Value};
 use solana_compute_budget_interface::ComputeBudgetInstruction;
 use solana_instruction::{AccountMeta, Instruction};
@@ -11,7 +11,6 @@ use solana_transaction::Transaction;
 use std::{
     cell::Cell,
     env,
-    io::{BufRead, BufReader},
     path::Path,
     process::Command,
     str::FromStr,
@@ -390,42 +389,6 @@ impl Localnet {
                 && ready(&snapshot["data"]))
             .then_some(snapshot)
         })
-    }
-
-    pub fn draw_stream(&self, cursor: u64) -> Response {
-        let response = self
-            .http
-            .get(format!("{}/stream?cursor={cursor}", self.indexer))
-            .timeout(Duration::from_secs(95))
-            .send()
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        assert!(response.headers()["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with("text/event-stream"));
-        response
-    }
-
-    pub fn observe_draw(response: Response, receipt: Pubkey, slot: u64) {
-        let id = receipt.to_string();
-        for line in BufReader::new(response).lines() {
-            let line = line.unwrap_or_else(|error| {
-                panic!("SSE read failed for draw {receipt} at slot {slot}: {error}")
-            });
-            if let Some(data) = line.strip_prefix("data: ") {
-                let change: Value = serde_json::from_str(data).unwrap();
-                if change["slot"] == slot
-                    && change["keys"]["draw"]
-                        .as_array()
-                        .is_some_and(|keys| keys.iter().any(|key| key == &id))
-                {
-                    return;
-                }
-            }
-        }
-        panic!("SSE ended before reporting draw {receipt} at slot {slot}");
     }
 
     pub fn root() -> &'static Path {

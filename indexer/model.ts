@@ -45,14 +45,9 @@ export type Prize = {
   declaredValue?: string;
 };
 export type Draw = {
-  provider?: 'magicblock' | 'orao' | 'ecvrf';
-  replayRule?: 'magicblock-1' | 'orao-1' | 'ecvrf-1';
+  provider?: 'ecvrf';
+  replayRule?: 'ecvrf-1';
   ecvrf?: { admission: EcvrfAdmission; candidates: EcvrfCandidate[]; settlement: EcvrfDelivery | null };
-  queue?: string;
-  root?: string;
-  availableBefore?: string[];
-  weights?: number[];
-  selectionInventory?: string;
   seed?: string;
   id: string;
   pool: string;
@@ -60,7 +55,7 @@ export type Draw = {
   sequence: number;
   requestId: string;
   randomness: string | null;
-  status: 'pending' | 'fulfilled' | 'settled' | 'refunded' | 'boughtBack';
+  status: 'pending' | 'settled' | 'refunded' | 'boughtBack';
   output: string | null;
   asset: string | null;
   oddsVersion?: string;
