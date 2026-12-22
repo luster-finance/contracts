@@ -42,9 +42,9 @@ A failed read throws `EcvrfReadError` with one of these `code` values. It never 
 
 | `code` | Meaning |
 | --- | --- |
-| `ticketNotFound` | The ticket is not finalized yet. |
-| `transactionNotFound` | The RPC has no finalized copy of a required transaction, or the finalized accounts do not reflect a signature you passed yet. |
-| `transactionMismatch` | A signature you passed failed on chain or belongs to another ticket or instruction. |
+| `ticketNotFound` | No finalized ticket account exists at this address. The purchase may not be finalized yet, or may never have landed. |
+| `transactionNotFound` | The RPC returned no finalized transaction that this client can match to a required step, or the finalized accounts do not reflect a signature you passed yet. The history search skips transactions that the client cannot parse. |
+| `transactionMismatch` | A transaction you passed failed on chain, belongs to another ticket or instruction, or has a format or missing metadata that this client cannot parse. |
 | `rateLimited`, `rpcError` | The RPC returned 429, or failed in another way. |
 | `unsupportedTicket` | The ticket belongs to a weighted pool or has no ECVRF record. |
 | `invalidAccount` | An account is missing, or its owner or data is wrong. |
