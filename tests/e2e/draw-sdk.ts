@@ -4,6 +4,7 @@ import { BorshInstructionCoder, Program } from '@anchor-lang/core';
 import { Connection, Ed25519Program, Keypair, PublicKey } from '@solana/web3.js';
 import {
   claimTicketInstruction,
+  closeFixedOracleRequestsInstruction,
   encodeBuybackOffer,
   encodeEcvrfQuote,
   requestEcvrfInstructions,
@@ -98,6 +99,9 @@ const builders = {
   },
   'ecvrf refund': async () => [
     await refundEcvrfInstruction(connection, publicKey('pool'), publicKey('receipt')),
+  ],
+  'close fixed oracle requests': async () => [
+    await closeFixedOracleRequestsInstruction(connection, publicKey('admin')),
   ],
   'ecvrf replay': async () => {
     const { admission, candidates, settlement } = args.ecvrf as {

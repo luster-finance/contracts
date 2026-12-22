@@ -85,7 +85,7 @@ impl Oracle {
         output.randomness
     }
 
-    fn prepare_fixed(
+    pub fn prepare_fixed(
         &self,
         net: &Localnet,
         id: [u8; 16],

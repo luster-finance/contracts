@@ -3,7 +3,7 @@
 | Run from the repository root | What the command proves |
 | --- | --- |
 | `just test-unit` | Host Rust tests exercise fee rounding, weighted selection, tier exhaustion and quote-version transitions. Offline Bun tests in `tests/unit/` check the public SDK's signed quote bytes and replay boundaries. |
-| `just test-integration` | Builds the SBF programs and runs [five Rust tests](../tests/integration/contracts.rs) in LiteSVM 0.18.4 with signature verification. Covers authority, custody, and exact MagicBlock callback and refund boundaries. |
+| `just test-integration` | Builds the SBF programs and runs the [Rust tests](../tests/integration/contracts.rs) in LiteSVM 0.18.4 with signature verification. Covers authority, custody, and exact MagicBlock callback and refund boundaries. |
 | `just test-e2e` | Builds the current and prior SBF and starts two independent Agave validators with Core, ORAO, and the official MagicBlock program. Runs both [Rust draw tests](../tests/integration/localnet/main.rs) and all seven [TypeScript marketplace outcomes](../tests/e2e/outcomes.ts) against the SQLite-backed indexer. |
 | `just verify` | CI entry point. Runs naming, formatting, lint, types, generated client checks, host tests, Anchor builds, LiteSVM and the full validator suite. |
 
@@ -78,6 +78,7 @@ The ORAO, MagicBlock, and marketplace cases are linked in the migration table. R
 | --- | --- | --- | --- |
 | `initialize` | Upgrade authority | LiteSVM inventory initialization + Gacha: buyer rejected with no pool or Core collection; authority creates both. | Authority transfer. |
 | `seed` | Pool admin | LiteSVM inventory + Gacha: non-admin leaves first asset absent and pool unchanged; admin seeds serials 1–100 and unlocks the full mask. | Out-of-order serial. |
+| `close_fixed_oracle_requests` | Fixed pool admin | LiteSVM rejects a non-admin and leaves the pool unchanged. After closure with an unresolved head, fixed ORAO with and without a quote and fixed MagicBlock return `Paused`, and an earlier MagicBlock ticket still settles or refunds. The MagicBlock validator suite repeats the three rejections with valid purchases on a drained queue, resolves pending MagicBlock and paid ORAO tickets, and admits weighted MagicBlock and fixed ECVRF purchases. | Closure in the same slot as an earlier request. |
 | `request` | Buyer; quote signer for paid draws | Fixed and token reservations: concurrent reservations, signed SOL, SPL and extension-free Token-2022, expiry, duplicate, exhausted inventory. Submitted Token-2022 fee shortfall preserves balances, receipt, oracle and pool. | Token mints with other extensions. |
 | `settle` | Any payer; recorded winner | Fixed inventory: reverse oracle arrival, FIFO settlement, Core ownership, replay and retry. E2E checks the confirmed signature, asset and buyer. | Alternate settlement payer. |
 | `create_machine` | Upgrade authority and payer | Machine / poolCreated: regular wallet rejected, two independent machines created paused. | Distinct funding payer. |

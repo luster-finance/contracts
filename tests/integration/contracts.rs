@@ -169,10 +169,15 @@ fn fixed_cutover_preserves_inventory_and_funded_ticket_refunds() {
     use orao_solana_vrf::{CONFIG_ACCOUNT_SEED, ID as ORAO, RANDOMNESS_ACCOUNT_SEED};
     use solana_sha256_hasher::hashv;
 
+    let vrf = "Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz"
+        .parse()
+        .unwrap();
     let mut svm = LiteSVM::new().with_sigverify(true);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    svm.add_program_from_file(gacha::ID, root.join("target/deploy/gacha.so"))
-        .unwrap();
+    for (id, name) in [(gacha::ID, "gacha"), (vrf, "test_vrf_callback")] {
+        svm.add_program_from_file(id, root.join(format!("target/deploy/{name}.so")))
+            .unwrap();
+    }
     let admin = Keypair::new();
     let buyer = Keypair::new();
     for wallet in [&admin, &buyer] {
@@ -249,7 +254,21 @@ fn fixed_cutover_preserves_inventory_and_funded_ticket_refunds() {
     }
     .try_serialize(&mut state.data.as_mut_slice())
     .unwrap();
-    svm.set_account(randomness, state).unwrap();
+    svm.set_account(randomness, state.clone()).unwrap();
+    let queue = Pubkey::new_unique();
+    state.owner = vrf;
+    svm.set_account(queue, state.clone()).unwrap();
+    let config = pda(payments::ID, &[b"paid-config"]);
+    state.owner = payments::ID;
+    state.data = Vec::new();
+    payments::PaidConfig {
+        admin: admin.pubkey(),
+        quote_signer: admin.pubkey(),
+        treasury: admin.pubkey(),
+    }
+    .try_serialize(&mut state.data)
+    .unwrap();
+    svm.set_account(config, state).unwrap();
 
     let close = |signer| {
         ix(
@@ -262,6 +281,12 @@ fn fixed_cutover_preserves_inventory_and_funded_ticket_refunds() {
             instruction::CloseFixedOracleRequests {},
         )
     };
+    let open = svm.get_account(&pool).unwrap();
+    rejected(
+        submit(&mut svm, &buyer, close(buyer.pubkey())),
+        anchor_lang::error::ErrorCode::ConstraintHasOne.into(),
+    );
+    assert_eq!(svm.get_account(&pool).unwrap(), open);
     submit(&mut svm, &admin, close(admin.pubkey())).unwrap();
     let closed = svm.get_account(&pool).unwrap();
     assert_eq!(&closed.data[..original_pool_data.len()], original_pool_data);
@@ -276,37 +301,83 @@ fn fixed_cutover_preserves_inventory_and_funded_ticket_refunds() {
     );
     let seed = hashv(&[b"luster-inventory/request", &root, new_receipt.as_ref()]).to_bytes();
     let new_randomness = pda(ORAO, &[RANDOMNESS_ACCOUNT_SEED, &seed]);
-    let request = ix(
+    let orao = |quote: Option<Vec<u8>>| {
+        ix(
+            gacha::ID,
+            accounts::Request {
+                buyer: buyer.pubkey(),
+                pool,
+                receipt: new_receipt,
+                randomness: new_randomness,
+                network: pda(ORAO, &[CONFIG_ACCOUNT_SEED]),
+                oracle_treasury: admin.pubkey(),
+                vrf_program: ORAO,
+                instructions: solana_sdk_ids::sysvar::instructions::ID,
+                system_program: system_program::ID,
+                config: quote.as_ref().map(|_| config),
+                payment_treasury: quote.as_ref().map(|_| admin.pubkey()),
+                payment_mint: None,
+                buyer_token: None,
+                treasury_token: None,
+                token_program: None,
+            },
+            instruction::Request {
+                request_id: new_nonce,
+                quote,
+            },
+        )
+    };
+    let magic_receipt = pda(
         gacha::ID,
-        accounts::Request {
+        &[
+            b"ticket",
+            pool.as_ref(),
+            buyer.pubkey().as_ref(),
+            &new_nonce,
+        ],
+    );
+    let magic_randomness = pda(gacha::ID, &[b"magic-result", magic_receipt.as_ref()]);
+    let magic = ix(
+        gacha::ID,
+        accounts::RequestMagic {
             buyer: buyer.pubkey(),
-            pool,
-            receipt: new_receipt,
-            randomness: new_randomness,
-            network: pda(ORAO, &[CONFIG_ACCOUNT_SEED]),
-            oracle_treasury: admin.pubkey(),
-            vrf_program: ORAO,
+            receipt: magic_receipt,
+            randomness: magic_randomness,
+            oracle_queue: queue,
             instructions: solana_sdk_ids::sysvar::instructions::ID,
-            system_program: system_program::ID,
-            config: None,
-            payment_treasury: None,
+            inventory: Some(pool),
+            config: Some(config),
+            machine: None,
             payment_mint: None,
             buyer_token: None,
-            treasury_token: None,
+            escrow_token: None,
             token_program: None,
+            previous_result: Some(randomness),
+            program_identity: pda(gacha::ID, &[b"identity"]),
+            vrf_program: vrf,
+            slot_hashes: solana_sdk_ids::sysvar::slot_hashes::ID,
+            system_program: system_program::ID,
         },
-        instruction::Request {
+        instruction::RequestMagic {
+            pool_key: pool,
             request_id: new_nonce,
-            quote: None,
+            quote: vec![],
         },
     );
-    rejected(
-        submit(&mut svm, &buyer, request),
-        InventoryError::Paused.into(),
-    );
-    assert!(svm.get_account(&new_receipt).is_none());
-    assert!(svm.get_account(&new_randomness).is_none());
-    assert_eq!(svm.get_account(&pool).unwrap(), closed);
+    // The empty quotes would fail payment validation, so Paused shows admission stops before it.
+    // The queue still holds an unresolved head throughout.
+    let treasury = svm.get_account(&admin.pubkey()).unwrap();
+    for request in [orao(None), orao(Some(vec![])), magic] {
+        rejected(
+            submit(&mut svm, &buyer, request),
+            InventoryError::Paused.into(),
+        );
+        for created in [new_receipt, new_randomness, magic_receipt, magic_randomness] {
+            assert!(svm.get_account(&created).is_none());
+        }
+        assert_eq!(svm.get_account(&pool).unwrap(), closed);
+        assert_eq!(svm.get_account(&admin.pubkey()).unwrap(), treasury);
+    }
 
     svm.warp_to_slot(deadline);
     let refund = ix(
@@ -548,7 +619,13 @@ fn magic_deadline_controls_refund_and_preserves_an_accepted_win() {
         .unwrap();
     let deadline = 100;
     let principal = 120_000;
-    for slot in [deadline - 1, deadline, deadline + 1] {
+    for (slot, closed) in [
+        (deadline - 1, false),
+        (deadline - 1, true),
+        (deadline, false),
+        (deadline, true),
+        (deadline + 1, false),
+    ] {
         let (mut svm, payer, buyer) = fixture();
         let (pool, collection) = initialize_inventory(&mut svm, &payer);
         svm.add_program_from_file(
@@ -651,6 +728,18 @@ fn magic_deadline_controls_refund_and_preserves_an_accepted_win() {
             account.lamports = svm.minimum_balance_for_rent_exemption(data.len()) + extra;
             account.data = data;
             svm.set_account(key, account).unwrap();
+        }
+        if closed {
+            let close = ix(
+                gacha::ID,
+                accounts::CloseFixedOracleRequests {
+                    admin: payer.pubkey(),
+                    pool,
+                    system_program: system_program::ID,
+                },
+                instruction::CloseFixedOracleRequests {},
+            );
+            submit(&mut svm, &payer, close).unwrap();
         }
         let refund = ix(
             gacha::ID,
@@ -765,6 +854,6 @@ fn magic_deadline_controls_refund_and_preserves_an_accepted_win() {
         // The oracle still gets an acknowledgement at a late slot, without changing the drawn ticket.
         submit(&mut svm, &payer, callback).unwrap();
         assert_eq!(snapshot(&svm), terminal);
-        println!("LiteSVM deadline={deadline} callback_slot={slot} accepted={accepted} principal={principal}");
+        println!("LiteSVM deadline={deadline} callback_slot={slot} closed={closed} accepted={accepted} principal={principal}");
     }
 }

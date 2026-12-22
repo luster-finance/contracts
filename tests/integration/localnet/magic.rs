@@ -1,5 +1,5 @@
 use super::{
-    orao,
+    ecvrf, orao,
     rpc::{eventually, integer, ix, pda, string, Localnet, Tx},
     settlement::{buyback, claim, payment},
     setup::*,
@@ -791,12 +791,26 @@ pub fn run(net: &Localnet) {
         InventoryError::WaitForHead.into(),
         &new.watched(net),
     );
+    let paid_orao = orao_oracle.reserve_fixed(net, request_id(), Currency::Sol, Some(PRICE));
+    close_fixed_oracle_requests(
+        net,
+        &[
+            head.receipt,
+            head.result,
+            new.receipt,
+            new.result,
+            paid_orao,
+        ],
+    );
     let head_refund = head.refund(net);
     head.verify_refund(net, &head_refund);
     claim(net, head.receipt, head.currency, &head_refund, true);
     let after: Pool = net.read(pool(), "finalized");
     assert_eq!(after.available, available.available);
-    assert_eq!(after.queue, [available.queue, vec![new.receipt]].concat());
+    assert_eq!(
+        after.queue,
+        [available.queue, vec![new.receipt, paid_orao]].concat()
+    );
     let after_machine: Machine = net.read(machine, "finalized");
     assert_eq!(after_machine.available, weighted_before.available);
     assert_eq!(after_machine.pending, None);
@@ -818,6 +832,8 @@ pub fn run(net: &Localnet) {
     }
     let delivered = new.settle(net, &result);
     claim(net, new.receipt, new.currency, &delivered, false);
+    orao_oracle.fulfill_fixed(net, paid_orao);
+    orao_oracle.settle_fixed(net, paid_orao);
     let delivered: Ticket = net.read(weighted.receipt, "finalized");
     buyback(
         net,
@@ -829,7 +845,76 @@ pub fn run(net: &Localnet) {
     );
     check_drain(&[], &[], true);
     oracle.stop(net);
-    println!("E2E PASS magicblock_purchases_outage_recovery_and_buyback: 6 purchases, 6 official callbacks, 3 deliveries, 3 refunds, 1 buyback");
+    reject_closed_fixed_requests(net, &orao_oracle, queue);
+    let weighted = Order::prepare(net, machine, queue, token, &net.admin);
+    let request = weighted.submit(net);
+    weighted.verify_purchase(net, &request);
+    net.send(&net.admin, &[], &[ecvrf::fixed_configuration(net.admin())]);
+    ecvrf::purchase_fixed(net);
+    println!("E2E PASS magicblock_purchases_outage_recovery_and_buyback: 7 purchases, 6 official callbacks, 3 deliveries, 3 refunds, 1 buyback, fixed oracle closure with pending MagicBlock and paid ORAO tickets");
+}
+
+fn close_fixed_oracle_requests(net: &Localnet, pending: &[Pubkey]) {
+    let close = ix(
+        DRAW,
+        accounts::CloseFixedOracleRequests {
+            admin: net.admin(),
+            pool: pool(),
+            system_program: SYSTEM,
+        },
+        instruction::CloseFixedOracleRequests {},
+    );
+    let built = net.sdk(
+        "close fixed oracle requests",
+        json!({"admin":net.admin().to_string()}),
+        &[close],
+    );
+    let tickets = net.accounts(pending, "finalized");
+    let before = net.account(pool(), "finalized").data;
+    let tx = net.send(&net.admin, &[], &built);
+    let tx = net.success(&tx.signature, "finalized");
+    let after = net.account(pool(), "finalized").data;
+    assert_eq!(
+        (&after[..before.len()], &after[before.len()..]),
+        (&before[..], &[1][..])
+    );
+    assert_eq!(
+        tx.sol_delta(pool()),
+        (net.rent(after.len()) - net.rent(before.len())) as i64
+    );
+    assert_eq!(net.accounts(pending, "finalized"), tickets);
+    tx.report(
+        "fixed ORAO and MagicBlock admission closed",
+        json!({"pool":pool().to_string()}),
+    );
+}
+
+/// Valid purchases on a drained queue, so the closure is the only reason to reject them.
+fn reject_closed_fixed_requests(net: &Localnet, oracle: &orao::Oracle, queue: Pubkey) {
+    let paused = InventoryError::Paused.into();
+    for paid in [false, true] {
+        let id = request_id();
+        let fields = paid.then(|| quote(net, Currency::Sol, PRICE, net.treasury, id));
+        let (receipt, randomness, request) = oracle.prepare_fixed(net, id, Currency::Sol, fields);
+        net.reject(
+            &net.admin,
+            &[&net.buyer],
+            &request,
+            request.len() as u8,
+            paused,
+            &[pool(), receipt, randomness, net.buyer(), net.treasury],
+        );
+    }
+    let order = Order::prepare(net, pool(), queue, Currency::Sol, &net.admin);
+    let request = net.sdk("magic purchase", order.sdk_fields(net), &order.request);
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &request,
+        2,
+        paused,
+        &order.watched(net),
+    );
 }
 
 fn check_drain(fixed: &[Pubkey], tickets: &[Pubkey], drained: bool) {
