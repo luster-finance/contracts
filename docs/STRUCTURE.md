@@ -34,6 +34,27 @@ The fixed inventory's `settle` handler in [lib.rs](../programs/gacha/src/lib.rs)
 
 `client/payments.mts` and `client/gacha.mts` are the SDK sources. The checked-in `.mjs` files serve JavaScript consumers. Web uses TypeScript copies with local imports and vendors the IDLs. `scripts/test-validator.sh` owns local validator startup and cleanup.
 
+### Read fixed-pool ECVRF state without the indexer
+
+`readEcvrfDraw(connection, { ticket, purchaseSignature, settlementSignature, refundSignature, claimSignature })` rebuilds one fixed-pool draw from finalized accounts and transactions. Only `ticket` is required. `data` has the shape of an indexed ECVRF `Draw` without `sequence`, and `finalized.slot` is the slot of the account read.
+
+Pass every signature you have saved. The function checks each one against the ticket. It calls `getSignaturesForAddress` only when the accounts show a purchase, settlement, refund or claim whose signature you did not pass.
+
+A failed read throws `EcvrfReadError` with one of these `code` values. It never returns `pending` in place of an error.
+
+| `code` | Meaning |
+| --- | --- |
+| `ticketNotFound` | The ticket is not finalized yet. |
+| `transactionNotFound` | The RPC has no finalized copy of a required transaction, or the finalized accounts do not reflect a signature you passed yet. |
+| `transactionMismatch` | A signature you passed failed on chain or belongs to another ticket or instruction. |
+| `rateLimited`, `rpcError` | The RPC returned 429, or failed in another way. |
+| `unsupportedTicket` | The ticket belongs to a weighted pool or was not purchased through ECVRF. |
+| `invalidAccount` | An account is missing, or its owner or data is wrong. |
+
+`readFixedEcvrfAdmission(connection)` returns `{ open, reason }` from one finalized read of the pool and its `ecvrf-config`. The indexer uses the same rule, `fixedEcvrfAdmission`.
+
+`classifyEcvrfPurchaseError(error)` returns `pending`, `soldOut`, `unsealed`, `staleQuote`, `expiredQuote` or `other`. Pass a `SendTransactionError`, a simulation `value`, or the transaction that `getTransaction` returned. It reads the program and error code from the logs, so an error without logs is `other`.
+
 ### Gacha client migration
 
 Use `client/gacha.mts` or `client/gacha.mjs`, `client/idl/gacha.json`, `client/types/gacha.ts` and the `gachaProgram` SDK export. The previous SDK entry points `client/inventory-draw.mts` and `client/inventory-draw.mjs` re-export Gacha and retain `inventoryProgram`. The IDL at `client/idl/inventory_draw.json` and the `InventoryDraw` type at `client/types/inventory_draw.ts` retain the previous metadata names. `just build` also links the previous local Web artifact `target/deploy/inventory_draw.so` to `gacha.so`.
