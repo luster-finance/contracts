@@ -13,7 +13,7 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 
 The opt-in [MagicBlock route](MAGICBLOCK.md) lives in [magic.rs](../programs/gacha/src/magic.rs). It records verified output separately from prize transfer and uses ticket escrow for fixed and weighted purchases.
 
-The [ECVRF purchase route](LUS-97-design.md) lives in [ecvrf.rs](../programs/gacha/src/ecvrf.rs). The [reference prover](../scripts/ecvrf-prover.ts) consumes finalized admissions. The indexer projects the versioned purchase and delivery proof.
+The [ECVRF purchase route](LUS-97-design.md) lives in [ecvrf.rs](../programs/gacha/src/ecvrf.rs). The [reference prover](../scripts/ecvrf-prover.ts) consumes finalized admissions. The [first-party relayer](../scripts/ecvrf-relayer.ts) builds and sends the settlement for one registered pool, and [ecvrf-settlement.ts](../scripts/ecvrf-settlement.ts) decides when a ticket can be sent, retried or left alone. The indexer projects the versioned purchase and delivery proof.
 
 ## Inventory settlement
 
