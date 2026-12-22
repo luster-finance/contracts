@@ -6,6 +6,8 @@ use payments::PaidConfig;
 use solana_sha256_hasher::hashv;
 
 mod custody;
+pub mod ecvrf;
+use ecvrf::*;
 pub mod magic;
 use magic::*;
 pub mod events;
@@ -27,6 +29,37 @@ const FULL: u128 = (1u128 << SIZE) - 1;
 #[program]
 pub mod gacha {
     use super::*;
+
+    pub fn configure_ecvrf(
+        ctx: Context<ConfigureEcvrf>,
+        deployment: [u8; 32],
+        public_key: [u8; 32],
+    ) -> Result<()> {
+        ecvrf::configure(ctx, deployment, public_key)
+    }
+
+    /// Close ORAO and MagicBlock admissions for the fixed pool, keeping its existing reservations.
+    pub fn close_fixed_oracle_requests(ctx: Context<CloseFixedOracleRequests>) -> Result<()> {
+        ctx.accounts.pool.to_account_info().try_borrow_mut_data()?[Pool::ORACLE_CUTOFF_OFFSET] = 1;
+        Ok(())
+    }
+
+    pub fn request_ecvrf(
+        ctx: Context<RequestEcvrf>,
+        pool_key: Pubkey,
+        request_id: [u8; 16],
+        quote: Vec<u8>,
+    ) -> Result<()> {
+        ecvrf::request(ctx, pool_key, request_id, quote)
+    }
+
+    pub fn settle_ecvrf(ctx: Context<SettleEcvrf>, proof: [u8; 80]) -> Result<()> {
+        ecvrf::settle(ctx, proof)
+    }
+
+    pub fn refund_ecvrf(ctx: Context<RefundEcvrf>) -> Result<()> {
+        ecvrf::refund(ctx)
+    }
 
     pub fn request_magic(
         ctx: Context<RequestMagic>,
@@ -269,6 +302,15 @@ pub struct Pool {
     pub queue: Vec<Pubkey>,
 }
 
+impl Pool {
+    // Store the cutoff after the full original allocation so old receipts and readers share the layout.
+    const ORACLE_CUTOFF_OFFSET: usize = 8 + Self::INIT_SPACE;
+
+    fn oracle_requests_closed(info: &AccountInfo<'_>) -> Result<bool> {
+        Ok(info.try_borrow_data()?.get(Self::ORACLE_CUTOFF_OFFSET) == Some(&1))
+    }
+}
+
 #[account]
 #[derive(InitSpace)]
 pub struct Receipt {
@@ -323,11 +365,28 @@ pub struct Seed<'info> {
 }
 
 #[derive(Accounts)]
+pub struct CloseFixedOracleRequests<'info> {
+    #[account(mut)]
+    pub admin: Signer<'info>,
+    #[account(
+        mut, seeds = [b"pool"], bump, has_one = admin,
+        realloc = pool.to_account_info().data_len().max(Pool::ORACLE_CUTOFF_OFFSET + 1),
+        realloc::payer = admin,
+        realloc::zero = true,
+    )]
+    pub pool: Box<Account<'info, Pool>>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
 #[instruction(request_id:[u8;16])]
 pub struct Request<'info> {
     #[account(mut)]
     pub buyer: Signer<'info>,
-    #[account(mut, seeds=[b"pool"], bump)]
+    #[account(
+        mut, seeds = [b"pool"], bump,
+        constraint = !Pool::oracle_requests_closed(&pool.to_account_info())? @ InventoryError::Paused,
+    )]
     pub pool: Box<Account<'info, Pool>>,
     #[account(init,payer=buyer,seeds=[b"request",buyer.key().as_ref(),&request_id],bump,space=8+Receipt::INIT_SPACE)]
     pub receipt: Box<Account<'info, Receipt>>,

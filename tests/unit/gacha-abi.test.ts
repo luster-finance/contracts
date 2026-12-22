@@ -1,12 +1,13 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { PublicKey } from '@solana/web3.js';
+import { Connection, PublicKey, SystemProgram } from '@solana/web3.js';
 import idl from '../../client/idl/gacha.json';
 import previousPathIdl from '../../client/idl/inventory_draw.json';
 import { inventoryProgram } from '../../client/inventory-draw.mjs';
 import {
   appendInventoryHash,
   assetAddress,
+  closeFixedOracleRequestsInstruction,
   collectionAddress,
   encodeInventoryQuote,
   gachaProgram,
@@ -26,9 +27,36 @@ test('the Gacha IDL matches the pre-rename ABI', () => {
       encoding: 'utf8',
     }),
   );
-  expect(idl).toEqual({ ...before, metadata: { ...before.metadata, name: 'gacha' } });
-  expect(previousPathIdl).toEqual(before);
+  const existing = <T extends { name: string }>(entries: readonly T[]) =>
+    entries.filter(
+      (entry) =>
+        !entry.name.startsWith('Ecvrf') &&
+        !entry.name.endsWith('_ecvrf') &&
+        entry.name !== 'close_fixed_oracle_requests',
+    );
+  expect({
+    ...idl,
+    metadata: { ...idl.metadata, name: 'inventory_draw' },
+    instructions: existing(idl.instructions),
+    accounts: existing(idl.accounts),
+    events: existing(idl.events),
+    types: existing(idl.types),
+    errors: existing(idl.errors),
+  }).toEqual(before);
+  expect(previousPathIdl).toEqual({ ...idl, metadata: { ...idl.metadata, name: 'inventory_draw' } });
   expect(inventoryProgram.toBase58()).toBe(before.address);
+});
+
+test('fixed ORAO and MagicBlock closure is signed by the admin for the canonical fixed pool', async () => {
+  const connection = new Connection('http://127.0.0.1:8899');
+  const admin = new PublicKey(Buffer.alloc(32, 3));
+  const close = await closeFixedOracleRequestsInstruction(connection, admin);
+  expect(close.programId).toEqual(gachaProgram);
+  expect(close.keys).toEqual([
+    { pubkey: admin, isSigner: true, isWritable: true },
+    { pubkey: poolAddress, isSigner: false, isWritable: true },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+  ]);
 });
 
 test('existing Gacha addresses, ORAO seeds and signed quote bytes remain valid', () => {

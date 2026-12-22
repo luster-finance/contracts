@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 base=e5b0fff735932bdb8ac01334d2bc3cddf745b303
+gacha_base=e34ccc3e285f4d73846e8ebdb91c1693af1a4321
 upstream=cacbdd8213727fbf1747a52bb394a32f5f881e4d
 fixtures="$PWD/.demo/vrf"
 mkdir -p "$fixtures/pr18"
 git archive "$base" | tar -x -C "$fixtures/pr18"
 cargo build-sbf --arch v3 --tools-version v1.57 --manifest-path "$fixtures/pr18/programs/inventory-draw/Cargo.toml" --sbf-out-dir "$fixtures/pr18" -- --locked
+mkdir -p "$fixtures/pr20"
+git archive "$gacha_base" | tar -x -C "$fixtures/pr20"
+cargo build-sbf --arch v3 --tools-version v1.57 --manifest-path "$fixtures/pr20/programs/gacha/Cargo.toml" --sbf-out-dir "$fixtures/pr20" -- --locked
 source_dir="$fixtures/$upstream"
 # The pre-push hook exports the contracts worktree's Git directory and index.
 # All Git operations below belong to the independent upstream checkout.

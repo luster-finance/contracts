@@ -1,6 +1,6 @@
 import { floor, history, marketPage, type Filters } from './market';
 import type { Store } from './store';
-import type { Kind, Snapshot } from './model';
+import type { FixedEcvrfAdmission, Kind, Pool, PoolView, Snapshot } from './model';
 
 const lists = {
   pools: 'pool',
@@ -18,6 +18,16 @@ function integer(value: string | null, fallback: number) {
   if (value === null) return fallback;
   const n = Number(value);
   return /^\d+$/.test(value) && Number.isSafeInteger(n) ? n : -1;
+}
+function fixedEcvrfAdmission(pool: Pool): FixedEcvrfAdmission {
+  if (!pool.ecvrf) return { open: false, reason: 'unconfigured' };
+  if (pool.seeded !== pool.capacity) return { open: false, reason: 'unsealed' };
+  if (pool.remaining <= 0) return { open: false, reason: 'soldOut' };
+  if (pool.requested - (pool.refunded ?? 0) !== pool.settled) return { open: false, reason: 'pending' };
+  return { open: true, reason: null };
+}
+function poolView(pool: Pool): PoolView {
+  return pool.kind === 'inventory' ? { ...pool, ecvrfAdmission: fixedEcvrfAdmission(pool) } : pool;
 }
 function stream(db: Store, after: number, ready: () => boolean) {
   let cursor = after,
@@ -134,6 +144,14 @@ export function api(db: Store, ready: () => boolean) {
     if (resource === 'recent-draws' && !id) return json(db.recent(limit));
     if (!Object.hasOwn(lists, resource)) return error(404, 'Unknown resource');
     const kind = lists[resource as keyof typeof lists];
+    if (kind === 'pool' && (!id || !sub)) {
+      if (id) {
+        const pool = db.get('pool', id);
+        return pool ? json(poolView(pool)) : error(404, 'Unknown entity');
+      }
+      const page = db.page('pool', limit, after);
+      return json({ ...page, items: page.items.map(poolView) });
+    }
     if (!id) return json(db.page(kind, limit, after));
     const entity = db.get(kind, id);
     if (!entity) return error(404, 'Unknown entity');

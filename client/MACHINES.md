@@ -32,3 +32,5 @@ Decode successful confirmed or finalized transactions with the Anchor `gacha` ev
 | DrawRefunded | Unlock inventory and make the ticket payment claimable by the buyer |
 | PaymentClaimed | Record the recipient and quoted amount released from the ticket |
 | TreasuryWithdrawn | Record admin withdrawal from buyback liquidity |
+
+For ECVRF purchases, the request also emits `EcvrfBound` with the frozen key and snapshot, and delivery emits `EcvrfDelivered` with the verified proof and commitment. Use the SDK ECVRF builders and [proof wire contract](../docs/LUS-97-design.md#proof-wire-format-version-1) for this route. Earlier tickets use their original settlement and timeout instructions.

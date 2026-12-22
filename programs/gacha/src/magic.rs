@@ -92,6 +92,10 @@ pub fn request(
         match (&mut a.inventory, &a.config, &mut a.machine) {
             (Some(p), Some(c), None) => {
                 require_keys_eq!(p.key(), pool_key);
+                require!(
+                    !Pool::oracle_requests_closed(&p.to_account_info())?,
+                    InventoryError::Paused
+                );
                 require!(p.seeded == SIZE, InventoryError::PoolNotSealed);
                 require!(p.queue.len() < usize::from(SIZE), InventoryError::SoldOut);
                 let pending = &p.queue[usize::from(p.settled)..];

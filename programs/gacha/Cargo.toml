@@ -27,6 +27,8 @@ anchor-spl = { version = "=1.2.2", default-features = false, features = ["associ
 payments = { path = "../payments", features = ["cpi"] }
 orao-solana-vrf = { version = "=0.8.1", default-features = false, features = ["cpi", "solana-v3"] }
 mpl-core = "=0.12.1"
+solana-curve25519 = "=4.0.1"
+solana-ecvrf = "=0.0.1"
 solana-instructions-sysvar = "3"
 solana-sdk-ids = "3"
 solana-sha256-hasher = { version = "3", features = ["sha2"] }

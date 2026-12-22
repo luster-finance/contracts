@@ -1,4 +1,14 @@
-import { assetAddress, selectSerial } from '../client/gacha.mjs';
+import { PublicKey } from '@solana/web3.js';
+import {
+  assetAddress,
+  selectSerial,
+  gachaProgram,
+  ecvrfRecordAddress,
+  verifyEcvrfAdmission,
+  verifyEcvrfDelivery,
+  type EcvrfAdmission,
+  type EcvrfDelivery,
+} from '../client/gacha.mjs';
 import { projectMarket } from './market';
 import { projectMachine, weightedWinner } from './machine';
 import type { Store } from './store';
@@ -22,8 +32,101 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
   switch (f.kind) {
     case 'market':
       return projectMarket(db, slot, signature, position, f.event);
+    case 'ecvrfAdmission': {
+      const e = f.event;
+      const draw = db.require('draw', e.receipt);
+      const pool = db.require('pool', draw.pool);
+      if (
+        draw.requestSlot !== slot ||
+        draw.signature !== signature ||
+        e.acceptedSlot !== String(slot) ||
+        !draw.deadlineSlot ||
+        !draw.seed ||
+        pool.ecvrf?.deployment !== e.deployment ||
+        pool.ecvrf.publicKey !== e.publicKey ||
+        (pool.config &&
+          (pool.config.oddsVersion !== draw.oddsVersion ||
+            pool.config.quoteSigner !== e.quoteSigner ||
+            pool.config.treasury !== e.proceeds ||
+            pool.config.timeoutSlots !== e.timeout ||
+            pool.ticket?.mint !== e.poolMint ||
+            pool.ticket.amount !== e.poolPrice))
+      )
+        throw Error('ECVRF admission differs from pool state');
+      const candidates = db
+        .page('prize', pool.capacity, '', { field: 'pool', value: pool.id, available: true })
+        .items.map((prize) => ({
+          tier: pool.kind === 'inventory' ? 0 : Number(prize.tier.slice(pool.id.length + 1)),
+          position: prize.serial,
+          prize: prize.registry ?? prize.id,
+          asset: prize.id,
+        }))
+        .sort((left, right) => left.tier - right.tier || left.position - right.position);
+      const masks = [0n, 0n, 0n, 0n];
+      for (const candidate of candidates) {
+        masks[candidate.tier] |= 1n << BigInt(candidate.position - Number(pool.kind === 'inventory'));
+      }
+      const weights = Array.from({ length: 4 }, (_, tier) =>
+        pool.kind === 'inventory' ? Number(tier === 0) : db.require('tier', pool.id + ':' + tier).weight,
+      );
+      if (masks.map(String).join() !== e.masks.join() || weights.join() !== e.weights.join())
+        throw Error('ECVRF snapshot differs from replayed inventory');
+      const { kind: _, receipt: ticket, ...fields } = e;
+      const admission: EcvrfAdmission = {
+        ...fields,
+        ticket,
+        kind: pool.kind,
+        program: gachaProgram.toBase58(),
+        pool: draw.pool,
+        buyer: draw.buyer,
+        nonce: draw.requestId,
+        oddsVersion: draw.oddsVersion ?? '0',
+        deadlineSlot: draw.deadlineSlot,
+        input: draw.seed,
+        currency: draw.payment.mint,
+        amount: draw.payment.amount,
+        signature,
+        quote: f.quote,
+        quoteSignature: f.quoteSignature,
+      };
+      if (draw.randomness !== ecvrfRecordAddress(new PublicKey(ticket)).toBase58())
+        throw Error('Invalid ECVRF admission record address');
+      verifyEcvrfAdmission(admission);
+      db.put(slot, 'draw', {
+        ...draw,
+        provider: 'ecvrf',
+        replayRule: 'ecvrf-1',
+        ecvrf: { admission, candidates, settlement: null },
+      });
+      return;
+    }
     case 'machine': {
       const e = f.event;
+      if (e.kind === 'EcvrfConfigured') {
+        const pool = db.require('pool', e.pool);
+        db.put(slot, 'pool', { ...pool, ecvrf: { deployment: e.deployment, publicKey: e.publicKey } });
+        return;
+      }
+      if (e.kind === 'EcvrfDelivered') {
+        const draw = db.require('draw', e.receipt);
+        if (draw.provider !== 'ecvrf' || !draw.ecvrf || draw.ecvrf.settlement || !draw.randomness)
+          throw Error('Unexpected ECVRF delivery');
+        const { kind: _, receipt: id, ...delivered } = e;
+        const settlement: EcvrfDelivery = { ...delivered, record: draw.randomness, signature, slot };
+        verifyEcvrfDelivery(draw.ecvrf.admission, settlement, draw.ecvrf.candidates);
+        if (draw.ecvrf.admission.kind === 'inventory') {
+          if (draw.status !== 'pending') throw Error('Fixed ECVRF ticket is no longer pending');
+          project(db, slot, signature, { kind: 'settle', id, asset: e.asset }, position);
+        } else if (draw.status !== 'settled' || draw.signature !== signature || draw.asset !== e.asset) {
+          throw Error('Weighted ECVRF delivery differs from settlement');
+        }
+        db.put(slot, 'draw', {
+          ...db.require('draw', id),
+          output: e.output,
+          ecvrf: { ...draw.ecvrf, settlement },
+        });
+        return;
+      }
       if (e.kind === 'MagicDelivery') {
         if (e.accepted)
           project(
@@ -63,7 +166,7 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
         db.put(
           slot,
           'draw',
-          draw.provider === 'magicblock'
+          draw.provider === 'magicblock' || draw.provider === 'ecvrf'
             ? { ...draw, claim: { ...claim, signature, slot } }
             : { ...draw, signature, updatedSlot: slot, claim },
         );

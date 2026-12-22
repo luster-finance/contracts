@@ -57,6 +57,10 @@ pub fn ticket(pool: Pubkey, buyer: Pubkey, request_id: [u8; 16]) -> Pubkey {
         &[b"ticket", pool.as_ref(), buyer.as_ref(), &request_id],
     )
 }
+pub fn ecvrf_record(receipt: Pubkey) -> Pubkey {
+    pda(DRAW, &[b"ecvrf-record", receipt.as_ref()])
+}
+
 pub fn magic_result(receipt: Pubkey) -> Pubkey {
     pda(DRAW, &[b"magic-result", receipt.as_ref()])
 }

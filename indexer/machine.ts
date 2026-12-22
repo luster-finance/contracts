@@ -7,7 +7,18 @@ export function projectMachine(
   db: Store,
   slot: number,
   signature: string,
-  e: Exclude<MachineEvent, { kind: 'MagicDelivery' | 'MagicBound' | 'MagicFixedSettled' }>,
+  e: Exclude<
+    MachineEvent,
+    {
+      kind:
+        | 'MagicDelivery'
+        | 'MagicBound'
+        | 'MagicFixedSettled'
+        | 'EcvrfBound'
+        | 'EcvrfConfigured'
+        | 'EcvrfDelivered';
+    }
+  >,
 ) {
   const id = e.pool;
   function weights(values: number[]) {
@@ -123,11 +134,11 @@ export function projectMachine(
       }
       if (e.kind === 'BuybackExecuted') {
         const draw = db.require('draw', e.receipt);
-        const magic = draw.provider === 'magicblock';
+        const pinnedDelivery = draw.provider === 'magicblock' || draw.provider === 'ecvrf';
         db.put(slot, 'draw', {
           ...draw,
           status: 'boughtBack',
-          ...(magic ? {} : { updatedSlot: slot, signature }),
+          ...(pinnedDelivery ? {} : { updatedSlot: slot, signature }),
         });
         db.put(slot, 'buyback', {
           id: e.receipt,
@@ -135,7 +146,7 @@ export function projectMachine(
           buyer: e.buyer,
           draw: e.receipt,
           slot,
-          ...(magic ? { signature } : {}),
+          ...(pinnedDelivery ? { signature } : {}),
           payment: { mint: e.currency_mint, amount: e.amount },
         });
       }

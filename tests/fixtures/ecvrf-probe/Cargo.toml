@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "ecvrf-sbf-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+solana-account-info = "3"
+solana-ecvrf = "=0.0.1"
+solana-program-entrypoint = "3"
+solana-program-error = "3"
+solana-pubkey = "3"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(target_os, values("solana"))',
+    'cfg(feature, values("custom-heap", "custom-panic"))',
+] }

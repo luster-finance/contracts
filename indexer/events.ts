@@ -49,6 +49,47 @@ export function decodeEvent(data: Buffer) {
   const r = new Reader(data);
   let event;
   switch (data.subarray(0, 8).toString('hex')) {
+    case '6ad264104270369f':
+      event = {
+        kind: 'EcvrfConfigured' as const,
+        pool: r.pubkey(),
+        deployment: r.bytes(32),
+        publicKey: r.bytes(32),
+      };
+      break;
+    case 'b354d7c87e6208db':
+      event = {
+        kind: 'EcvrfBound' as const,
+        receipt: r.pubkey(),
+        deployment: r.bytes(32),
+        publicKey: r.bytes(32),
+        root: r.bytes(32),
+        snapshot: r.bytes(32),
+        masks: Array.from({ length: 4 }, () => r.u128()),
+        weights: Array.from({ length: 4 }, () => r.u32()),
+        quoteBinding: r.bytes(32),
+        quoteDigest: r.bytes(32),
+        acceptedSlot: r.u64(),
+        timeout: r.u64(),
+        proceeds: r.pubkey(),
+        poolMint: r.pubkey(),
+        poolPrice: r.u64(),
+        quoteSigner: r.pubkey(),
+      };
+      break;
+    case '0fe0d901582d8820':
+      event = {
+        kind: 'EcvrfDelivered' as const,
+        receipt: r.pubkey(),
+        asset: r.pubkey(),
+        prize: r.pubkey(),
+        tier: r.u8(),
+        position: r.u8(),
+        proof: r.bytes(80),
+        output: r.bytes(64),
+        commitment: r.bytes(32),
+      };
+      break;
     case 'ebdc9026d081b827':
       event = {
         kind: 'MagicDelivery' as const,

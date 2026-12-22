@@ -1,3 +1,4 @@
+mod ecvrf;
 mod magic;
 mod orao;
 mod orao_machine;
@@ -17,4 +18,10 @@ fn magicblock_purchases_outage_recovery_and_buyback() {
 #[ignore = "requires its own validator and indexer from scripts/test-validator.sh"]
 fn orao_upgrade_and_fifo_transactions() {
     orao::run(&Localnet::from_env());
+}
+
+#[test]
+#[ignore = "requires its own validator and indexer from scripts/test-validator.sh"]
+fn ecvrf_purchases_proof_delivery_and_refunds() {
+    ecvrf::run(&Localnet::from_env());
 }
