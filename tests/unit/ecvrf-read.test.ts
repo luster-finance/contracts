@@ -1,0 +1,604 @@
+import assert from 'node:assert/strict';
+import { BN, Program, type IdlAccounts } from '@anchor-lang/core';
+import {
+  Connection,
+  Ed25519Program,
+  Keypair,
+  PublicKey,
+  SendTransactionError,
+  SystemProgram,
+  TransactionInstruction,
+  TransactionMessage,
+} from '@solana/web3.js';
+import bs58 from 'bs58';
+import { test } from 'bun:test';
+import {
+  classifyEcvrfPurchaseError,
+  ecvrfConfigAddress,
+  ecvrfRecordAddress,
+  EcvrfReadError,
+  gachaProgram,
+  poolAddress,
+  readEcvrfDraw,
+  readFixedEcvrfAdmission,
+  requestEcvrfInstructions,
+} from '../../client/gacha.mjs';
+import gachaIdl from '../../client/idl/gacha.json';
+import paymentsIdl from '../../client/idl/payments.json';
+import { nativeMint } from '../../client/payments.mjs';
+import type { Gacha } from '../../client/types/gacha';
+import type { Draw } from '../../indexer/model';
+import fixtures from '../fixtures/ecvrf-contract.json';
+
+const fixed = fixtures[0];
+const buyer = new PublicKey(fixed.buyer);
+const ticket = new PublicKey(fixed.ticket);
+const record = ecvrfRecordAddress(ticket);
+const proceeds = new PublicKey(fixed.proceeds);
+const asset = new PublicKey(fixed.asset);
+const payer = PublicKey.unique();
+const signer = Keypair.fromSeed(new Uint8Array(32).fill(2));
+const otherTicket = PublicKey.unique();
+const purchaseSlot = Number(fixed.acceptedSlot);
+const settleSlot = purchaseSlot + 1;
+const deadlineSlot = purchaseSlot + Number(fixed.timeout);
+const claimSlot = deadlineSlot + 2;
+const accountSlot = claimSlot + 1;
+const hex = (value: string) => Buffer.from(value, 'hex');
+const sig = (byte: number) => bs58.encode(Buffer.alloc(64, byte));
+const purchaseSignature = sig(1);
+const settlementSignature = sig(2);
+const refundSignature = sig(3);
+const claimSignature = sig(4);
+const failedSignature = sig(5);
+const unrelatedSignature = sig(6);
+const wrongSignature = sig(7);
+
+type Call = { id: string; method: string; params: unknown[] };
+class RpcFailure {
+  error: { code: number; message: string };
+  constructor(code: number, message: string) {
+    this.error = { code, message };
+  }
+}
+function rpc(reply: (call: Call) => unknown) {
+  const calls: Call[] = [];
+  const fetchRpc: typeof fetch = Object.assign(
+    async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const call: Call = JSON.parse(String(init?.body));
+      calls.push(call);
+      const result = reply(call);
+      if (result instanceof Response) return result;
+      const body = result instanceof RpcFailure ? { error: result.error } : { result };
+      return Response.json({ jsonrpc: '2.0', id: call.id, ...body });
+    },
+    { preconnect: () => {} },
+  );
+  const connection = new Connection('http://127.0.0.1:1', {
+    commitment: 'processed',
+    disableRetryOnRateLimit: true,
+    fetch: fetchRpc,
+  });
+  return { connection, calls };
+}
+
+const program = new Program<Gacha>(gachaIdl, { connection: rpc(() => null).connection });
+const coder = program.coder;
+type AccountName = keyof IdlAccounts<Gacha>;
+async function account<N extends AccountName>(name: N, value: IdlAccounts<Gacha>[N]) {
+  const data = await coder.accounts.encode(name, value);
+  return {
+    data: [data.toString('base64'), 'base64'],
+    owner: gachaProgram.toBase58(),
+    lamports: 1,
+    executable: false,
+    rentEpoch: 0,
+  };
+}
+
+function instruction(data: Buffer, ...accounts: PublicKey[]) {
+  return new TransactionInstruction({
+    programId: gachaProgram,
+    keys: accounts.map((pubkey) => ({ pubkey, isSigner: false, isWritable: false })),
+    data,
+  });
+}
+
+function tx(
+  signature: string,
+  slot: number,
+  instructions: TransactionInstruction[],
+  cpi = false,
+  failed = false,
+) {
+  const message = new TransactionMessage({
+    payerKey: payer,
+    recentBlockhash: PublicKey.default.toBase58(),
+    instructions,
+  }).compileToV0Message();
+  const compiled = message.compiledInstructions.map((ix) => ({
+    programIdIndex: ix.programIdIndex,
+    accounts: ix.accountKeyIndexes,
+    data: bs58.encode(ix.data),
+  }));
+  if (cpi) assert(compiled.length >= 2);
+  return {
+    slot,
+    version: 0,
+    transaction: {
+      signatures: [signature],
+      message: {
+        header: message.header,
+        accountKeys: message.staticAccountKeys.map(String),
+        recentBlockhash: message.recentBlockhash,
+        addressTableLookups: [],
+        instructions: cpi ? compiled.slice(0, -1) : compiled,
+      },
+    },
+    meta: {
+      err: failed ? { InstructionError: [0, { Custom: 7005 }] } : null,
+      fee: 5000,
+      preBalances: [],
+      postBalances: [],
+      innerInstructions: cpi ? [{ index: compiled.length - 2, instructions: compiled.slice(-1) }] : [],
+    },
+  };
+}
+
+const accountRead = 'getMultipleAccounts';
+const transactionRead = 'getTransaction';
+const historyRead = 'getSignaturesForAddress';
+type State = 'pending' | 'won' | 'refunded';
+const ticketStates = { pending: { pending: {} }, won: { won: {} }, refunded: { refunded: {} } };
+async function scenario(
+  state: State,
+  {
+    claimed = false,
+    cpi = false,
+    weighted = false,
+    missing = false,
+    recordless = false,
+    mint = nativeMint,
+  } = {},
+) {
+  const drawPool = weighted ? new PublicKey(fixtures[1].pool) : poolAddress;
+  const purchaseQuote = hex(fixed.quote);
+  const verifier = Ed25519Program.createInstructionWithPrivateKey({
+    privateKey: signer.secretKey,
+    message: purchaseQuote,
+  });
+  const offset = verifier.data.readUInt16LE(2);
+  const quoteSignature = verifier.data.subarray(offset, offset + 64);
+  const [, request] = await requestEcvrfInstructions(
+    program.provider.connection,
+    poolAddress,
+    buyer,
+    hex(fixed.nonce),
+    {
+      quote: purchaseQuote,
+      quoteSigner: signer.publicKey,
+      signature: quoteSignature,
+    },
+  );
+  const wrapper = SystemProgram.transfer({ fromPubkey: payer, toPubkey: ticket, lamports: 0 });
+  const settleData = coder.instruction.encode('settleEcvrf', { proof: Array.from(hex(fixed.proof)) });
+  const settle = (receipt: PublicKey) =>
+    instruction(
+      settleData,
+      payer,
+      receipt,
+      record,
+      buyer,
+      poolAddress,
+      gachaProgram,
+      gachaProgram,
+      gachaProgram,
+      asset,
+    );
+  const refund = instruction(coder.instruction.encode('refundEcvrf', {}), ticket, record, poolAddress);
+  const recipient = state === 'refunded' ? buyer : proceeds;
+  const claim = instruction(
+    coder.instruction.encode('claimPayment', {}),
+    poolAddress,
+    ticket,
+    buyer,
+    recipient,
+    mint.equals(nativeMint) ? gachaProgram : mint,
+  );
+  const transactions = new Map([
+    [
+      purchaseSignature,
+      tx(purchaseSignature, purchaseSlot, [wrapper, verifier, ...(cpi ? [wrapper] : []), request], cpi),
+    ],
+    [
+      settlementSignature,
+      tx(settlementSignature, settleSlot, [settle(otherTicket), wrapper, settle(ticket)], cpi),
+    ],
+    [refundSignature, tx(refundSignature, deadlineSlot, [wrapper, refund], cpi)],
+    [claimSignature, tx(claimSignature, claimSlot, [wrapper, claim], cpi)],
+    [failedSignature, tx(failedSignature, settleSlot, [settle(ticket)], false, true)],
+    [unrelatedSignature, tx(unrelatedSignature, settleSlot, [wrapper])],
+    [wrongSignature, tx(wrongSignature, settleSlot, [settle(otherTicket)])],
+  ]);
+  const payment = { mint: mint.toBase58(), amount: fixed.amount };
+  const ticketAccount = await account('ticket', {
+    pool: drawPool,
+    buyer,
+    requestId: Array.from(hex(fixed.nonce)),
+    bump: 0,
+    oddsVersion: new BN(fixed.oddsVersion),
+    seed: Array.from(hex(fixed.input)),
+    randomness: record,
+    deadlineSlot: new BN(deadlineSlot),
+    paymentMint: mint,
+    amount: new BN(fixed.amount),
+    treasury: proceeds,
+    claimed,
+    state: ticketStates[state],
+    asset: state === 'won' ? asset : PublicKey.default,
+    tier: 0,
+    position: state === 'won' ? fixed.position : 0,
+    declaredValue: new BN(0),
+    buybackAmount: new BN(0),
+    buybackUntil: new BN(0),
+    availableBefore: fixed.masks.map((mask) => new BN(mask)),
+    weights: fixed.weights,
+  });
+  const settlement =
+    state === 'won'
+      ? {
+          proof: Array.from(hex(fixed.proof)),
+          output: Array.from(hex(fixed.output)),
+          commitment: Array.from(hex(fixed.commitment)),
+          prize: asset,
+          slot: new BN(settleSlot),
+        }
+      : null;
+  const recordAccount = await account('ecvrfRecord', {
+    receipt: ticket,
+    deployment: Array.from(hex(fixed.deployment)),
+    publicKey: Array.from(hex(fixed.publicKey)),
+    root: Array.from(hex(fixed.root)),
+    snapshot: Array.from(hex(fixed.snapshot)),
+    quoteDigest: Array.from(hex(fixed.quoteDigest)),
+    acceptedSlot: new BN(purchaseSlot),
+    timeout: new BN(fixed.timeout),
+    poolMint: new PublicKey(fixed.poolMint),
+    poolPrice: new BN(fixed.poolPrice),
+    settlement,
+  });
+  const history = [
+    ...(claimed ? [claimSignature] : []),
+    ...(state === 'refunded' ? [refundSignature] : []),
+    ...(state === 'won' ? [failedSignature, wrongSignature, unrelatedSignature, settlementSignature] : []),
+    purchaseSignature,
+  ].map((signature) => {
+    const entry = transactions.get(signature);
+    assert(entry);
+    return { signature, slot: entry.slot, err: entry.meta.err, memo: null };
+  });
+  const replies = new Map<string, unknown>();
+  const mock = rpc(({ method, params }) => {
+    const reply = replies.get(String(params[0]));
+    if (reply !== undefined && method === transactionRead) return reply;
+    switch (method) {
+      case 'getMultipleAccounts':
+        assert.deepEqual(params, [
+          [ticket.toBase58(), record.toBase58()],
+          { commitment: 'finalized', encoding: 'base64' },
+        ]);
+        return {
+          context: { slot: accountSlot },
+          value: [missing ? null : ticketAccount, recordless ? null : recordAccount],
+        };
+      case 'getTransaction':
+        assert.deepEqual(params[1], { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
+        return transactions.get(String(params[0])) ?? null;
+      case 'getSignaturesForAddress': {
+        assert.equal(params[0], ticket.toBase58());
+        assert.match(JSON.stringify(params[1]), /"commitment":"finalized"/);
+        const before = /"before":"(\w+)"/.exec(JSON.stringify(params[1]))?.[1];
+        const from = before ? history.findIndex(({ signature }) => signature === before) + 1 : 0;
+        return history.slice(from, from + 1000);
+      }
+      default:
+        throw new Error(`Unexpected RPC method ${method}`);
+    }
+  });
+  return { ...mock, payment, history, transactions, replies, quoteSignature };
+}
+
+const methods = (calls: Call[]) => calls.map(({ method }) => method);
+const read = { ticket, purchaseSignature };
+const hasCode = (code: string) => (error: unknown) => error instanceof EcvrfReadError && error.code === code;
+
+test('a pending fixed purchase uses one finalized account snapshot and its supplied transaction', async () => {
+  const { calls, connection, quoteSignature } = await scenario('pending');
+  const { finalized, data } = await readEcvrfDraw(connection, read);
+  assert.deepEqual(finalized, { slot: accountSlot });
+  assert.equal(data.status, 'pending');
+  assert.equal(data.updatedSlot, purchaseSlot);
+  assert.equal(data.signature, purchaseSignature);
+  assert.equal(data.ecvrf.admission.quote, fixed.quote);
+  assert.equal(data.ecvrf.admission.quoteSigner, signer.publicKey.toBase58());
+  assert.equal(data.ecvrf.admission.quoteSignature, quoteSignature.toString('hex'));
+  assert.equal(data.ecvrf.admission.quoteBinding, fixed.quoteBinding);
+  assert.equal(data.ecvrf.settlement, null);
+  data satisfies Omit<Draw, 'sequence'>;
+  assert(!Object.hasOwn(data, 'sequence'));
+  assert.deepEqual(
+    data.ecvrf.candidates.map(({ position }) => position),
+    [1, 14, 48, 100],
+  );
+  for (const { asset, prize, tier } of data.ecvrf.candidates) {
+    assert.equal(asset, prize);
+    assert.equal(tier, 0);
+  }
+  assert.deepEqual(methods(calls), [accountRead, transactionRead]);
+});
+
+test('a worker can find a CPI purchase without the admission signature', async () => {
+  const { calls, connection } = await scenario('pending', { cpi: true });
+  const { data } = await readEcvrfDraw(connection, { ticket });
+  assert.equal(data.signature, purchaseSignature);
+  assert.deepEqual(methods(calls), [accountRead, historyRead, transactionRead]);
+});
+
+test('settlement ignores failed, unrelated, and other-ticket transactions in the same slot', async () => {
+  const { calls, connection } = await scenario('won', { cpi: true });
+  const { data } = await readEcvrfDraw(connection, read);
+  assert.equal(data.status, 'settled');
+  assert.equal(data.updatedSlot, settleSlot);
+  assert.equal(data.signature, settlementSignature);
+  assert.deepEqual(data.ecvrf.settlement, {
+    asset: fixed.asset,
+    prize: fixed.prize,
+    tier: 0,
+    position: fixed.position,
+    record: record.toBase58(),
+    signature: settlementSignature,
+    slot: settleSlot,
+    proof: fixed.proof,
+    output: fixed.output,
+    commitment: fixed.commitment,
+  });
+  assert.deepEqual(
+    methods(calls).sort(),
+    [accountRead, historyRead, ...Array(4).fill(transactionRead)].sort(),
+  );
+  assert(!calls.some(({ params }) => params[0] === failedSignature));
+});
+
+test.each([
+  ['won', settlementSignature, settleSlot, { settlementSignature }],
+  ['refunded', refundSignature, deadlineSlot, { refundSignature }],
+] as const)(
+  'claim preserves the %s outcome slot and uses one history search for missing signatures',
+  async (state, signature, slot, saved) => {
+    for (const known of [false, true]) {
+      const { calls, connection, payment } = await scenario(state, { claimed: true, cpi: true });
+      const { data } = await readEcvrfDraw(connection, {
+        ...read,
+        ...(known && { ...saved, claimSignature }),
+      });
+      assert.equal(data.status, state === 'won' ? 'settled' : 'refunded');
+      assert.equal(data.updatedSlot, slot);
+      assert.equal(data.signature, signature);
+      assert.deepEqual(data.claim, {
+        recipient: state === 'won' ? fixed.proceeds : fixed.buyer,
+        payment,
+        refunded: state === 'refunded',
+        signature: claimSignature,
+        slot: claimSlot,
+      });
+      assert.equal(calls.filter(({ method }) => method === historyRead).length, known ? 0 : 1);
+      if (known)
+        assert.deepEqual(methods(calls).sort(), [accountRead, ...Array(3).fill(transactionRead)].sort());
+    }
+  },
+);
+
+test('refund without a claim has its own slot and a null delivery', async () => {
+  const { calls, connection } = await scenario('refunded');
+  const { data } = await readEcvrfDraw(connection, read);
+  assert.equal(data.status, 'refunded');
+  assert.equal(data.signature, refundSignature);
+  assert.equal(data.updatedSlot, deadlineSlot);
+  assert.equal(data.ecvrf.settlement, null);
+  assert.equal(data.claim, undefined);
+  assert.deepEqual(
+    methods(calls).sort(),
+    [accountRead, historyRead, transactionRead, transactionRead].sort(),
+  );
+});
+
+test('bad saved signatures fail without searching history', async () => {
+  const { calls, connection } = await scenario('won', { claimed: true });
+  for (const signatures of [
+    { purchaseSignature: settlementSignature },
+    { settlementSignature: wrongSignature },
+    { settlementSignature: failedSignature },
+    { claimSignature: refundSignature, settlementSignature },
+  ]) {
+    await assert.rejects(
+      readEcvrfDraw(connection, { ...read, ...signatures }),
+      hasCode('transactionMismatch'),
+    );
+  }
+  assert(!methods(calls).includes(historyRead));
+});
+
+test('a transaction that the client cannot parse does not hide the settlement', async () => {
+  const { connection, replies } = await scenario('won');
+  replies.set(
+    unrelatedSignature,
+    new RpcFailure(-32015, 'Transaction version (1) is not supported by the requesting client'),
+  );
+  const unresolved = tx(wrongSignature, settleSlot, []);
+  const lookup = { accountKey: otherTicket.toBase58(), writableIndexes: [0], readonlyIndexes: [] };
+  const message = { ...unresolved.transaction.message, addressTableLookups: [lookup] };
+  replies.set(wrongSignature, { ...unresolved, transaction: { ...unresolved.transaction, message } });
+  const { data } = await readEcvrfDraw(connection, read);
+  assert.equal(data.signature, settlementSignature);
+  await assert.rejects(
+    readEcvrfDraw(connection, { ...read, settlementSignature: unrelatedSignature }),
+    hasCode('transactionMismatch'),
+  );
+});
+
+test('history search continues past a full page of failed transactions', async () => {
+  const { calls, connection, history } = await scenario('won');
+  history.unshift(
+    ...Array.from({ length: 1000 }, (_, i) => {
+      const id = Buffer.alloc(64, 9);
+      id.writeUInt32LE(i);
+      return {
+        signature: bs58.encode(id),
+        slot: claimSlot,
+        err: { InstructionError: [0, { Custom: 1 }] },
+        memo: null,
+      };
+    }),
+  );
+  const { data } = await readEcvrfDraw(connection, read);
+  assert.equal(data.signature, settlementSignature);
+  assert.equal(methods(calls).filter((method) => method === historyRead).length, 2);
+});
+
+test('an SPL claim must name the ticket mint', async () => {
+  const mint = PublicKey.unique();
+  const spl = await scenario('refunded', { claimed: true, mint });
+  const { data } = await readEcvrfDraw(spl.connection, { ...read, refundSignature, claimSignature });
+  assert.deepEqual(data.claim?.payment, spl.payment);
+  const native = await scenario('refunded', { claimed: true });
+  native.transactions.set(claimSignature, spl.transactions.get(claimSignature)!);
+  await assert.rejects(
+    readEcvrfDraw(native.connection, { ...read, refundSignature, claimSignature }),
+    hasCode('transactionMismatch'),
+  );
+});
+
+test('an outcome signature ahead of the finalized accounts is not reported as pending or as a mismatch', async () => {
+  const pending = await scenario('pending');
+  for (const saved of [{ settlementSignature }, { refundSignature }, { claimSignature }])
+    await assert.rejects(
+      readEcvrfDraw(pending.connection, { ...read, ...saved }),
+      hasCode('transactionNotFound'),
+    );
+  const won = await scenario('won');
+  await assert.rejects(
+    readEcvrfDraw(won.connection, { ...read, settlementSignature, claimSignature }),
+    hasCode('transactionNotFound'),
+  );
+  await assert.rejects(
+    readEcvrfDraw(won.connection, { ...read, refundSignature }),
+    hasCode('transactionMismatch'),
+  );
+});
+
+test('a pending ticket is not reported as pending when its purchase cannot be read', async () => {
+  const { connection, replies, transactions } = await scenario('pending');
+  replies.set(purchaseSignature, new Response('Too Many Requests', { status: 429 }));
+  await assert.rejects(readEcvrfDraw(connection, read), hasCode('rateLimited'));
+  replies.set(purchaseSignature, new RpcFailure(429, 'Rate limited'));
+  await assert.rejects(readEcvrfDraw(connection, read), hasCode('rateLimited'));
+  replies.set(purchaseSignature, new RpcFailure(-32005, 'Node is unhealthy'));
+  await assert.rejects(readEcvrfDraw(connection, read), hasCode('rpcError'));
+  replies.clear();
+  transactions.delete(purchaseSignature);
+  await assert.rejects(readEcvrfDraw(connection, read), hasCode('transactionNotFound'));
+  await assert.rejects(readEcvrfDraw(connection, { ticket }), hasCode('transactionNotFound'));
+});
+
+test('missing accounts, unsupported tickets, missing transactions and rate limits are distinguishable', async () => {
+  const missing = await scenario('pending', { missing: true });
+  await assert.rejects(readEcvrfDraw(missing.connection, read), hasCode('ticketNotFound'));
+  const weighted = await scenario('pending', { weighted: true });
+  await assert.rejects(readEcvrfDraw(weighted.connection, read), hasCode('unsupportedTicket'));
+  const recordless = await scenario('pending', { recordless: true });
+  await assert.rejects(readEcvrfDraw(recordless.connection, read), hasCode('unsupportedTicket'));
+  const { connection, transactions } = await scenario('won');
+  transactions.delete(settlementSignature);
+  await assert.rejects(
+    readEcvrfDraw(connection, { ...read, settlementSignature }),
+    hasCode('transactionNotFound'),
+  );
+  await assert.rejects(readEcvrfDraw(connection, read), hasCode('transactionNotFound'));
+  const limited = rpc(() => new Response('Too Many Requests', { status: 429 }));
+  await assert.rejects(readEcvrfDraw(limited.connection, read), hasCode('rateLimited'));
+});
+
+test('fixed admission reads Pool and config together and uses indexer reason priority', async () => {
+  const config = await account('ecvrfConfig', {
+    deployment: Array(32).fill(1),
+    publicKey: Array(32).fill(2),
+  });
+  for (const [configured, seeded, available, pending, reason] of [
+    [false, 0, 0, true, 'unconfigured'],
+    [true, 99, 0, true, 'unsealed'],
+    [true, 100, 0, true, 'soldOut'],
+    [true, 100, 1, true, 'pending'],
+    [true, 100, 1, false, null],
+  ] as const) {
+    const pool = await account('pool', {
+      admin: payer,
+      seeded,
+      settled: 0,
+      root: Array(32).fill(0),
+      queue: pending ? [ticket] : [],
+      available: new BN(available),
+    });
+    const { calls, connection } = rpc(({ method, params }) => {
+      assert.equal(method, accountRead);
+      assert.deepEqual(params, [
+        [poolAddress.toBase58(), ecvrfConfigAddress(poolAddress).toBase58()],
+        { commitment: 'finalized', encoding: 'base64' },
+      ]);
+      return { context: { slot: accountSlot }, value: [pool, configured ? config : null] };
+    });
+    assert.deepEqual(await readFixedEcvrfAdmission(connection), { open: reason === null, reason });
+    assert.deepEqual(methods(calls), [accountRead]);
+  }
+  await assert.rejects(readFixedEcvrfAdmission(rpc(() => new Response(null, { status: 503 })).connection));
+});
+
+test('preflight and landed failures use the same IDL codes and explicit program attribution', () => {
+  for (const [program, code, reason] of [
+    [gachaIdl.address, 7005, 'pending'],
+    [gachaIdl.address, 7003, 'soldOut'],
+    [gachaIdl.address, 7002, 'unsealed'],
+    [paymentsIdl.address, 6009, 'staleQuote'],
+    [paymentsIdl.address, 6012, 'expiredQuote'],
+    [paymentsIdl.address, 7005, 'other'],
+    [gachaIdl.address, 6009, 'staleQuote'],
+    [gachaIdl.address, 6012, 'expiredQuote'],
+    [gachaIdl.address, 7017, 'other'],
+    [PublicKey.default.toBase58(), 7005, 'other'],
+  ] as const) {
+    const errorHex = code.toString(16);
+    const logs = [
+      `Program ${gachaIdl.address} invoke [1]`,
+      ...(program === gachaIdl.address ? [] : [`Program ${program} invoke [2]`]),
+      `Program ${program} failed: custom program error: 0x${errorHex}`,
+      ...(program === gachaIdl.address
+        ? []
+        : [`Program ${gachaIdl.address} failed: custom program error: 0x${errorHex}`]),
+    ];
+    const err = { InstructionError: [1, { Custom: code }] };
+    assert.equal(
+      classifyEcvrfPurchaseError(
+        new SendTransactionError({
+          action: 'simulate',
+          signature: '',
+          transactionMessage: 'Transaction simulation failed',
+          logs,
+        }),
+      ),
+      reason,
+    );
+    assert.equal(classifyEcvrfPurchaseError({ meta: { err, logMessages: logs } }), reason);
+    assert.equal(classifyEcvrfPurchaseError({ err, logs }), reason);
+    assert.equal(classifyEcvrfPurchaseError({ err: null, logs }), 'other');
+    assert.equal(classifyEcvrfPurchaseError(err), 'other');
+  }
+});
