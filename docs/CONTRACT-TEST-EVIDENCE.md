@@ -1,6 +1,8 @@
 # LUS-92 local verification evidence
 
-Executed on 2026-12-11 with Agave 4.4.2, Anchor 1.2.2, the pinned oracle fixtures and the SQLite-backed indexer. Each validator used ephemeral wallets. Signatures below identify transactions on those local ledgers. [Reproduction commands and coverage](CONTRACT-TESTS.md)
+> **Historical record.** These results were measured on 2026-12-11, when the program still had the ORAO and MagicBlock routes. Those routes were removed after commit [`43de8d9`](https://github.com/luster-finance/contracts/tree/43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25). Links to removed files point to that commit. For the current tests, see [Contract test layers](CONTRACT-TESTS.md).
+
+Executed on 2026-12-11 with Agave 4.4.2, Anchor 1.2.2, the pinned oracle fixtures and the SQLite-backed indexer. Each validator used ephemeral wallets. Signatures below identify transactions on those local ledgers. [Reproduction commands and coverage](https://github.com/luster-finance/contracts/blob/43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25/docs/CONTRACT-TESTS.md)
 
 | Suite | Result |
 | --- | --- |

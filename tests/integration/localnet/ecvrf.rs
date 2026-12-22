@@ -1,10 +1,9 @@
 use super::{
-    orao,
     rpc::{integer, ix, pda, Localnet, Tx},
     settlement::{buyback, claim, payment},
     setup::*,
 };
-use anchor_lang::prelude::Pubkey;
+use anchor_lang::{prelude::Pubkey, InstructionData};
 use gacha::{
     accounts,
     ecvrf::EcvrfRecord,
@@ -26,19 +25,15 @@ use solana_instruction::Instruction;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
-const PRICE: u64 = 120_000;
+pub const PRICE: u64 = 120_000;
 const DEPLOYMENT: [u8; 32] = [97; 32];
-const KEY: SecretKey = SecretKey([79; 32]);
+pub const KEY: SecretKey = SecretKey([79; 32]);
 
 mod invalid_points {
     include!("../../fixtures/ecvrf-invalid-points.rs");
 }
 
-pub fn fixed_configuration(admin: Pubkey) -> Instruction {
-    configuration(pool(), admin, KEY.public_key().0)
-}
-
-fn configuration(pool: Pubkey, admin: Pubkey, public_key: [u8; 32]) -> Instruction {
+pub fn configuration(pool: Pubkey, admin: Pubkey, public_key: [u8; 32]) -> Instruction {
     let fixed = pool == self::pool();
     ix(
         DRAW,
@@ -57,18 +52,18 @@ fn configuration(pool: Pubkey, admin: Pubkey, public_key: [u8; 32]) -> Instructi
     )
 }
 
-struct Order {
+pub struct Order {
     pool: Pubkey,
-    receipt: Pubkey,
-    record: Pubkey,
+    pub receipt: Pubkey,
+    pub record: Pubkey,
     currency: Currency,
     nonce: [u8; 16],
-    expires_at: i64,
-    request: Vec<Instruction>,
+    quote: Quote,
+    pub request: Vec<Instruction>,
 }
 
 impl Order {
-    fn new(
+    pub fn new(
         net: &Localnet,
         pool_key: Pubkey,
         currency: Currency,
@@ -169,12 +164,25 @@ impl Order {
             record,
             currency,
             nonce,
-            expires_at: quote.expires_at,
+            quote,
             request,
         }
     }
 
-    fn watched(&self, net: &Localnet) -> Vec<Pubkey> {
+    /// The same purchase carrying `quote`, signed by the configured key.
+    fn requote(&self, net: &Localnet, quote: Quote) -> Vec<Instruction> {
+        let bytes = quote.encode();
+        let mut request = vec![signed(&net.admin, &bytes), self.request[1].clone()];
+        request[1].data = instruction::RequestEcvrf {
+            pool_key: self.pool,
+            request_id: self.nonce,
+            quote: bytes,
+        }
+        .data();
+        request
+    }
+
+    pub fn watched(&self, net: &Localnet) -> Vec<Pubkey> {
         let mut addresses = vec![
             net.buyer(),
             net.treasury,
@@ -190,15 +198,15 @@ impl Order {
         addresses
     }
 
-    fn build(&self, net: &Localnet) -> Vec<Instruction> {
+    pub fn build(&self, net: &Localnet) -> Vec<Instruction> {
         net.sdk("ecvrf purchase", json!({
             "pool":self.pool.to_string(), "buyer":net.buyer().to_string(),
             "mint":self.currency.mint().to_string(), "tokenProgram":self.currency.program().map(|p|p.to_string()),
-            "requestId":self.nonce, "amount":PRICE, "expiresAt":self.expires_at,
+            "requestId":self.nonce, "amount":PRICE, "expiresAt":self.quote.expires_at,
         }), &self.request)
     }
 
-    fn admitted(&self, net: &Localnet, tx: &Tx) -> Ticket {
+    pub fn admitted(&self, net: &Localnet, tx: &Tx) -> Ticket {
         let ticket: Ticket = net.read(self.receipt, "finalized");
         let record: EcvrfRecord = net.read(self.record, "finalized");
         assert!(ticket.state == TicketState::Pending);
@@ -236,7 +244,7 @@ impl Order {
         tx.report("ECVRF purchase", json!({
             "pool":self.pool.to_string(), "receipt":self.receipt.to_string(), "record":self.record.to_string(),
             "mint": self.currency.mint().to_string(), "principal": PRICE, "receipt_rent":ticket_rent,
-            "result_rent":record_rent, "oracle_fee":0,
+            "result_rent":record_rent,
             "escrow": self.currency.ata(self.receipt).map(|p|p.to_string()),
         }));
         ticket
@@ -255,7 +263,7 @@ impl Order {
         }
     }
 
-    fn select(
+    pub fn select(
         &self,
         net: &Localnet,
         ticket: &Ticket,
@@ -277,7 +285,7 @@ impl Order {
         }
     }
 
-    fn deliver_ix(
+    pub fn deliver_ix(
         &self,
         net: &Localnet,
         proof: [u8; 80],
@@ -310,13 +318,13 @@ impl Order {
         )
     }
 
-    fn proof_output(&self, ticket: &Ticket) -> (Proof, [u8; 64]) {
+    pub fn proof_output(&self, ticket: &Ticket) -> (Proof, [u8; 64]) {
         let proof = KEY.prove(&ticket.seed);
         let output = proof.verify(&KEY.public_key(), &ticket.seed).unwrap();
         (proof, output)
     }
 
-    fn delivered(
+    pub fn delivered(
         &self,
         net: &Localnet,
         tx: &Tx,
@@ -357,9 +365,9 @@ impl Order {
         }));
     }
 
-    fn refund(&self, net: &Localnet, current: &Ticket) -> u64 {
+    pub fn refund_ix(&self) -> Instruction {
         let fixed = self.pool == pool();
-        let instruction = ix(
+        ix(
             DRAW,
             accounts::RefundEcvrf {
                 receipt: self.receipt,
@@ -368,11 +376,14 @@ impl Order {
                 machine: (!fixed).then_some(self.pool),
             },
             instruction::RefundEcvrf {},
-        );
+        )
+    }
+
+    fn refund(&self, net: &Localnet, current: &Ticket) -> u64 {
         let refund = net.sdk(
             "ecvrf refund",
             json!({"receipt":self.receipt.to_string(),"pool":self.pool.to_string()}),
-            &[instruction],
+            &[self.refund_ix()],
         );
         if net.slot() + 4 < current.deadline_slot {
             net.reject(
@@ -411,14 +422,7 @@ impl Order {
     }
 }
 
-/// Buy from the fixed pool through ECVRF once the earlier oracle routes are closed.
-pub fn purchase_fixed(net: &Localnet) {
-    let order = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
-    let tx = net.send(&net.buyer, &[], &order.build(net));
-    order.admitted(net, &net.success(&tx.signature, "finalized"));
-}
-
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -447,6 +451,43 @@ fn fixed_admission(net: &Localnet, stage: &str, slot: u64, remaining: u32, block
     println!(
         "Fixed ECVRF admission {stage}: txSlot={slot} finalizedSlot={} remaining={remaining} admission={}",
         snapshot["finalized"]["slot"], indexed["ecvrfAdmission"]
+    );
+}
+
+fn reject_changed_quotes(net: &Localnet, currency: Currency) {
+    use payments::DrawError::*;
+    let order = Order::new(net, pool(), currency, &net.admin, PRICE);
+    let quote = order.quote;
+    #[rustfmt::skip]
+    let changes = [
+        (Quote { program: payments::ID, ..quote }, WrongProgram),
+        (Quote { buyer: net.admin(), ..quote }, WrongBuyer),
+        (Quote { request_id: request_id(), ..quote }, WrongRequest),
+        (Quote { treasury: net.buyer(), ..quote }, WrongTreasury),
+        (Quote { mint: payments::ID, ..quote }, WrongMint),
+        (Quote { amount: 0, ..quote }, InsufficientPayment),
+        (Quote { expires_at: 0, ..quote }, QuoteExpired),
+    ];
+    for (changed, error) in changes {
+        net.reject(
+            &net.admin,
+            &[&net.buyer],
+            &order.requote(net, changed),
+            2,
+            error.into(),
+            &order.watched(net),
+        );
+    }
+    // Escrow must return exactly what it collected, so a transfer-fee mint is refused.
+    let fee_token = mint(net, spl_token_2022_interface::ID, true);
+    let order = Order::new(net, pool(), fee_token, &net.admin, PRICE);
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &order.request,
+        2,
+        InventoryError::InvalidPayment.into(),
+        &order.watched(net),
     );
 }
 
@@ -552,7 +593,7 @@ fn deliver_collection_prize(net: &Localnet, currency: Currency) {
 }
 
 pub fn run(net: &Localnet) {
-    initialize(net, false);
+    initialize(net, true);
     let token = mint(net, spl_token_interface::ID, false);
     let token22 = mint(net, spl_token_2022_interface::ID, false);
     let machine = create_machine(net, 91, token, PRICE, 87);
@@ -595,51 +636,6 @@ pub fn run(net: &Localnet) {
     );
     fixed_admission(net, "before purchase", configured.slot, 100, false);
 
-    // Match the MagicBlock fixed preset after one historical ORAO delivery.
-    let oracle = orao::Oracle::initialize(net);
-    let head = oracle.reserve_fixed(net, request_id(), Currency::Sol, None);
-    let orao_path = format!("/draws/{head}");
-    let reserved = net.snapshot(&orao_path, 0, |draw| draw["status"] == "pending");
-    fixed_admission(
-        net,
-        "ORAO pending",
-        integer(&reserved["requestSlot"]),
-        100,
-        true,
-    );
-    let blocked = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
-    net.reject(
-        &net.admin,
-        &[&net.buyer],
-        &blocked.request,
-        2,
-        InventoryError::WaitForHead.into(),
-        &blocked.watched(net),
-    );
-    let fulfilled = oracle.fulfill_fixed(net, head);
-    fixed_admission(net, "ORAO fulfilled", fulfilled.slot, 100, true);
-    oracle.settle_fixed(net, head);
-    let delivered = net.snapshot(&orao_path, 0, |draw| draw["status"] == "settled");
-    fixed_admission(
-        net,
-        "after ORAO delivery",
-        integer(&delivered["updatedSlot"]),
-        99,
-        false,
-    );
-    let stale = net.reject(
-        &net.admin,
-        &[&net.buyer],
-        &blocked.request,
-        2,
-        payments::DrawError::WrongRequest.into(),
-        &blocked.watched(net),
-    );
-    net.sdk(
-        "ecvrf classify rejection",
-        json!({"meta":stale.meta,"reason":"staleQuote"}),
-        &[],
-    );
     let wrong_signer = Order::new(net, pool(), Currency::Sol, &net.buyer, PRICE);
     net.reject(
         &net.admin,
@@ -658,6 +654,7 @@ pub fn run(net: &Localnet) {
         InventoryError::InvalidPayment.into(),
         &wrong_price.watched(net),
     );
+    reject_changed_quotes(net, token);
 
     let fixed = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
     let duplicate = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
@@ -692,7 +689,7 @@ pub fn run(net: &Localnet) {
         -(integer(&rejected.meta["fee"]) as i64)
     );
     let f = fixed.admitted(net, &fixed_tx);
-    fixed_admission(net, "ECVRF pending", fixed_tx.slot, 99, true);
+    fixed_admission(net, "ECVRF pending", fixed_tx.slot, 100, true);
     let w = weighted.admitted(net, &net.success(&weighted_sig, "finalized"));
 
     let (f_proof, f_output) = fixed.proof_output(&f);
@@ -786,7 +783,21 @@ pub fn run(net: &Localnet) {
         json!({"receipt":fixed.receipt.to_string()}),
     );
     fixed.delivered(net, &fixed_win, f_selection.0, None, (f_proof, f_output));
-    fixed_admission(net, "after ECVRF delivery", fixed_win.slot, 98, false);
+    fixed_admission(net, "after ECVRF delivery", fixed_win.slot, 99, false);
+    // The delivery changed the stock that the losing purchase had quoted.
+    let stale = net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &lost.request,
+        2,
+        payments::DrawError::WrongRequest.into(),
+        &lost.watched(net),
+    );
+    net.sdk(
+        "ecvrf classify rejection",
+        json!({"meta":stale.meta,"reason":"staleQuote"}),
+        &[],
+    );
     weighted.delivered(
         net,
         &weighted_win,
@@ -839,7 +850,7 @@ pub fn run(net: &Localnet) {
         &fixed.watched(net),
     );
     let refunded = fixed.refund(net, &f);
-    fixed_admission(net, "after ECVRF timeout refund", refunded, 98, false);
+    fixed_admission(net, "after ECVRF timeout refund", refunded, 99, false);
     weighted.refund(net, &w);
     assert_eq!(net.owner(selected.0, "finalized"), pool());
     assert_eq!(net.read::<Machine>(machine, "finalized").pending, None);
@@ -856,9 +867,7 @@ pub fn run(net: &Localnet) {
         net,
         "purchase after timeout refund",
         purchase.slot,
-        98,
+        99,
         true,
     );
-
-    println!("E2E PASS ecvrf_purchases_proof_delivery_and_refunds: fixed and weighted standalone and collection awards, purchase and settlement contention, invalid proof and payout, native and SPL principal refunds, buyback and indexer replay");
 }

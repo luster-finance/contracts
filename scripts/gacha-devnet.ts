@@ -1,5 +1,6 @@
 import type { TransactionInstruction } from '@solana/web3.js';
 import assert from 'node:assert/strict';
+import { resolve, sep } from 'node:path';
 import { mkdirSync, readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
 import {
   Connection,
@@ -18,8 +19,6 @@ import clusters from '../client/clusters.json' with { type: 'json' };
 import { devnetPayer } from './devnet-payer.ts';
 import {
   gachaProgram,
-  oracleNetwork,
-  oraoProgram,
   poolAddress,
   collectionAddress,
   assetAddress,
@@ -32,8 +31,13 @@ import {
 } from '../client/gacha.mjs';
 
 const base = 'https://testnet.luster.finance/inventory';
-const command = process.argv[2];
-assert.ok(['metadata', 'seed', 'verify'].includes(command), 'Use metadata, seed or verify');
+const edition = 'Luster Coin Pack';
+const [command, directory] = Bun.argv.slice(2);
+assert.ok(['metadata', 'seed', 'verify'].includes(command), 'Use metadata [directory], seed or verify');
+assert.ok(
+  !directory || command === 'metadata',
+  'A local directory is only supported for metadata validation',
+);
 type AssetRecord = {
   serial: number;
   asset: string;
@@ -47,11 +51,21 @@ type AssetRecord = {
 const rows: Omit<AssetRecord, 'mintSignature'>[] = [];
 const rootAt = [Buffer.alloc(32)];
 const media = new Map<string, Promise<string>>();
+async function readMetadataBytes(uri: string, contentType: string) {
+  if (directory) {
+    const root = resolve(directory);
+    const path = resolve(root, uri.slice(base.length + 1));
+    assert.ok(path.startsWith(root + sep), uri);
+    return Buffer.from(await Bun.file(path).arrayBuffer());
+  }
+  const response = await fetch(uri);
+  assert.ok(response.ok && response.headers.get('content-type')?.includes(contentType), uri);
+  return Buffer.from(await response.arrayBuffer());
+}
+
 async function metadata(file: string) {
   const uri = base + '/' + file + '.json';
-  const response = await fetch(uri);
-  assert.ok(response.ok && response.headers.get('content-type')?.includes('application/json'), uri);
-  const raw = Buffer.from(await response.arrayBuffer()),
+  const raw = await readMetadataBytes(uri, 'application/json'),
     data: {
       name: string;
       schema: string;
@@ -69,9 +83,7 @@ async function metadata(file: string) {
     media.set(
       data.image,
       (async () => {
-        const response = await fetch(data.image);
-        assert.ok(response.ok && response.headers.get('content-type')?.includes('image/webp'), data.image);
-        const image = Buffer.from(await response.arrayBuffer());
+        const image = await readMetadataBytes(data.image, 'image/webp');
         assert.equal(image.toString('ascii', 0, 4), 'RIFF');
         assert.equal(image.toString('ascii', 8, 12), 'WEBP');
         return digest(image).toString('hex');
@@ -86,7 +98,7 @@ async function metadata(file: string) {
 }
 const collectionMeta = await metadata('collection');
 assert.equal(collectionMeta.data.size, inventorySize);
-assert.equal(collectionMeta.data.name, 'Luster Demo Edition');
+assert.equal(collectionMeta.data.name, edition);
 for (let start = 1; start <= inventorySize; start += 10) {
   const batch = await Promise.all(
     Array.from({ length: 10 }, (_, i) => metadata(String(start + i).padStart(2, '0'))),
@@ -95,12 +107,16 @@ for (let start = 1; start <= inventorySize; start += 10) {
     const serial = rows.length + 1,
       { data, uri, metadataSha256, imageSha256 } = item;
     const traits = Object.fromEntries(data.attributes.map((a) => [a.trait_type, a.value]));
-    assert.equal(traits.Serial, serial);
-    assert.equal(traits.Edition, 'Demo');
+    assert.ok(!Object.hasOwn(traits, 'Serial'), uri + ' has a Serial attribute');
+    assert.equal(traits.Edition, edition);
     assert.equal(traits.Status, 'Fictional demo coin');
     for (const key of ['Issuer', 'Culture', 'Period', 'Denomination', 'Metal', 'Motif'])
       assert.ok(traits[key], key);
-    assert.ok(data.name.endsWith('#' + String(serial).padStart(2, '0')));
+    assert.doesNotMatch(data.name.trimEnd(), /\p{Nd}$/u, uri + ' ends with a number');
+    assert.ok(
+      Buffer.byteLength(data.name) > 0 && Buffer.byteLength(data.name) <= 64,
+      uri + ' has an invalid name length',
+    );
     rows.push({
       serial,
       asset: assetAddress(serial).toBase58(),
@@ -246,20 +262,7 @@ if (command === 'seed' && !manifest) {
   const assets: AssetRecord[] = [];
   for (const row of rows)
     assets.push({ ...row, mintSignature: journal[row.serial] ?? (await first(new PublicKey(row.asset))) });
-  const network = await finalized.getAccountInfoAndContext(oracleNetwork);
-  assert.ok(network.value && network.value.owner.equals(oraoProgram));
-  const networkData = network.value.data;
-  const authorities = Array.from({ length: networkData.readUInt32LE(80) }, (_, i) =>
-    new PublicKey(networkData.subarray(84 + i * 32, 116 + i * 32)).toString(),
-  );
   const result = {
-    oracleNetwork: {
-      address: oracleNetwork.toString(),
-      program: oraoProgram.toString(),
-      slot: network.context.slot,
-      requestFeeLamports: networkData.readBigUInt64LE(72).toString(),
-      authorities,
-    },
     cluster: 'devnet',
     genesisHash: clusters.devnet.genesisHash,
     program: gachaProgram.toString(),

@@ -1,6 +1,6 @@
 use crate::{
     machine::{Machine, Prize, Ticket, TicketState},
-    InventoryError, Pool, Receipt,
+    InventoryError, Pool,
 };
 use anchor_lang::prelude::*;
 
@@ -11,13 +11,6 @@ impl Pool {
             InventoryError::WaitForHead
         );
         Ok(())
-    }
-
-    pub(super) fn record_settlement(&mut self, receipt: &mut Receipt, serial: u8) {
-        receipt.before = self.available;
-        receipt.serial = serial;
-        receipt.sequence = self.settled;
-        self.take_serial(serial);
     }
 
     pub(super) fn take_serial(&mut self, serial: u8) {

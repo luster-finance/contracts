@@ -2,11 +2,11 @@
 
 The Web API can read pool state, published odds, remaining prizes, draw results and wallet inventory from one HTTP service. Solana RPC supplies confirmed blocks. Bun projects successful instructions and Anchor events into SQLite on persistent disk. A committed block wakes SSE subscribers. The same process serves reads and streams, so an update is queryable before its notification arrives. [Architecture, costs and rollout](../docs/INDEXING.md)
 
-MagicBlock draw records include the signed queue, acceptance output, replay rule, purchase snapshot and terminal payment. See the [draw protocol](../docs/MAGICBLOCK.md).
+Every draw record carries the ECVRF purchase, its candidates and, after delivery, the proof. See the [draw protocol](../docs/LUS-97-design.md).
 
 ## Run
 
-Install Bun 1.4.4 and run `bun install --frozen-lockfile` at the repository root. Set the expected genesis hash independently of the RPC URL. Set `INDEXER_START_SLOT` to the earliest initialization for the current deployment and use a fresh database. Use a full-history endpoint with transaction logs and inner instructions available back to that slot.
+Install Bun 1.4.4 and run `bun install --frozen-lockfile` at the repository root. Set the expected genesis hash independently of the RPC URL. Build the indexer from the commit whose program is deployed, and [update it before the program](../docs/INDEXING.md#cursor-recovery-and-rollout). Set `INDEXER_START_SLOT` to the earliest initialization for the current deployment and use a fresh database. Use a full-history endpoint with transaction logs and inner instructions available back to that slot.
 
 ```sh
 mkdir -p .demo/indexer
@@ -32,7 +32,7 @@ Import the TypeScript types from [model.ts](model.ts). Each successful query ret
 | `/recent-draws?limit=10`, `/pools/{pool}/draws` | `Draw[]`, `Page<Draw>` | Latest reservations across pools and pool history |
 | `/draws/{receipt}` | `Draw` | Buyer, payment, request slot, randomness, result, settlement and payment claim |
 | `/users/{wallet}/pulls`, `/users/{wallet}/inventory` | `Page<Draw>`, `Page<Prize>` | Purchase history and currently held indexed assets, including subsequent Core transfers and burns |
-| `/buybacks/{receipt}`, `/refunds/{receipt}` | `Redemption` | On-chain payout or refund entitlement. For ECVRF and MagicBlock draws, `draw.signature` and `draw.updatedSlot` identify the draw outcome, and `draw.claim.signature` and `draw.claim.slot` identify the separate payment transaction. The ECVRF and MagicBlock buyback rows carry their own transaction in `signature` and `slot`. ORAO rows retain the last event signature. |
+| `/buybacks/{receipt}`, `/refunds/{receipt}` | `Redemption` | On-chain payout or refund entitlement. `draw.signature` and `draw.updatedSlot` identify the draw outcome, and `draw.claim.signature` and `draw.claim.slot` identify the separate payment transaction. Buyback rows carry their own transaction in `signature` and `slot`. |
 
 Each entity also supports `/{plural}` and `/{plural}/{id}` for pools, tiers, prizes, draws, buybacks, refunds and users. Prize IDs are Core asset addresses. Tier IDs are `{pool}:{0..3}` or `{pool}:uniform`. Pages accept `limit` (1–100, default 50) and `after` (the previous page's `next`). Pages use ascending IDs. Each page is a current snapshot. Restart a multi-page read after a rollback or relevant changes. Unknown IDs return 404 and invalid limits/cursors return 400.
 
@@ -56,11 +56,9 @@ Read `pool.ecvrfAdmission?.open === true` from the pool detail or list to enable
 | `unconfigured` | The fixed pool has no ECVRF configuration. |
 | `unsealed` | Seeding is incomplete. |
 | `soldOut` | No unawarded prize remains. |
-| `pending` | An admitted ticket still occupies the FIFO queue. This includes pending and fulfilled tickets from ECVRF, MagicBlock or ORAO until delivery or a supported timeout refund. |
+| `pending` | An admitted ticket still occupies the FIFO queue. It leaves the queue on delivery or timeout refund. |
 
-The indexer derives the unresolved queue count as `requested - (refunded ?? 0) - settled`. A supported timeout refund frees its queue position without consuming an asset. Refresh after a `pool` update, rollback or reset. The pool state is advisory at the indexed head. A competing request or a stale quote can still cause the chain to reject a purchase.
-
-`close_fixed_oracle_requests` leaves indexed state unchanged. `PoolView.open` stays the same after it, although the chain then rejects new fixed ORAO and MagicBlock requests.
+The indexer derives the unresolved queue count as `requested - (refunded ?? 0) - settled`. A timeout refund frees its queue position without consuming an asset. Refresh after a `pool` update, rollback or reset. The pool state is advisory at the indexed head. A competing request or a stale quote can still cause the chain to reject a purchase.
 
 ### Marketplace reads
 
@@ -107,11 +105,11 @@ A `rollback` invalidates all cached state above its slot. Refetch active snapsho
 
 - ECVRF rows use `provider: "ecvrf"`, `replayRule: "ecvrf-1"` and `ecvrf: { admission, candidates, settlement }`. The indexer reconstructs historical candidates at admission and verifies the proof before accepting delivery. Settlement remains null for pending and refunded tickets. It stays available after payment claim and buyback. Use the response's finalized floor and load matching chain receipts before displaying a verified result. When the full historical map is missing, SDK callers can verify the finalized award and report the full candidate list as unavailable. Backfill from pool creation to reconstruct weighted candidate assets. [Purchase lifecycle](../docs/LUS-97-design.md#web-purchase-lifecycle) · [Field schema and SDK verification](../docs/LUS-97-design.md#proof-wire-format-version-1)
 
-- An inventory reservation starts at `pending`. The ORAO quorum's `Fulfill` event sets `fulfilled` and exposes the 64-byte output as hex. FIFO determines which coins are still available. The indexer predicts the asset once all preceding outputs are known. `settled` records the escrow transfer. Individual oracle responses never reveal a winner.
-- A LUS-42 machine accepts one pending ticket. The locked registry and weights determine the tier and position as soon as ORAO fulfills. The buyback offer follows the on-chain award. Ticket states include `refunded` and `boughtBack`. A timeout refund and the buyer claiming escrow are separate transactions. The indexed event layouts are pinned to the [producer IDL](../client/idl/gacha.json).
+- A purchase starts at `pending`, with `output` and `asset` null. Delivery sets `settled`, the awarded asset and the 64-byte output as hex in one step, because the proof and the transfer share a transaction.
+- A machine accepts one pending ticket. The buyback offer follows the on-chain award. Ticket states also include `refunded` and `boughtBack`. A timeout refund and the buyer claiming escrow are separate transactions. The indexed event layouts are pinned to the [producer IDL](../client/idl/gacha.json).
 
 ## Verification
 
-`bun test indexer` exercises recorded Devnet transactions, IDL-encoded weighted event fixtures, atomic failure, cursor replay, restart, rollback and finalized history. The three Devnet JSON files are RPC `getTransaction` responses for the first recorded inventory reservation, ORAO quorum and settlement in the [recorded draw](../client/inventory-first-draw.json). The weighted fixture consists of synthetic Anchor/Borsh event bytes encoded against the linked IDL.
+`bun test indexer` exercises IDL-encoded weighted event fixtures, recorded ECVRF purchases, atomic failure, cursor replay, restart, rollback and finalized history. It also checks that the decoder recognizes every Gacha and Marketplace instruction and every Gacha event in the checked-in IDLs. The weighted fixture consists of synthetic Anchor/Borsh event bytes encoded against the linked IDL.
 
-`just verify` builds the contracts, boots the ephemeral validator and starts the actual indexer with an empty database. The inventory suite subscribes over HTTP, confirms two ORAO transactions in reverse queue order and checks the indexed output before settlement. It compares 100 purchases, two settled assets, payment amount and remaining inventory to the validator run. Its latency measurement starts when the submitting client observes RPC confirmation and ends when the subscriber receives the update and verifies the draw GET. See CI output for both samples.
+`just verify` builds the contracts, boots the ephemeral validator and starts the actual indexer with an empty database. The draw suite compares every purchase, delivery, refund, claim and buyback, the fixed pool's admission state and its remaining stock to the validator run.

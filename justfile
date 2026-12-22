@@ -19,9 +19,7 @@ test-unit:
     cargo test --workspace --locked
 
 test-integration: build
-    bash scripts/test-fixtures.sh core
-    cargo build-sbf --arch v3 --tools-version v1.57 --manifest-path tests/fixtures/vrf-callback/Cargo.toml --sbf-out-dir "$PWD/target/deploy" -- --locked
-    cd tests/integration && cargo test --locked --test contracts -- --list | grep -Fx 'magic_deadline_controls_refund_and_preserves_an_accepted_win: test'
+    bash scripts/test-fixtures.sh
     cd tests/integration && cargo test --locked --test contracts -- --nocapture
 
 test-e2e: build
@@ -51,6 +49,5 @@ quality:
     bun test indexer scripts/*.test.ts
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cd tests/integration && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
-    cargo fmt --manifest-path tests/fixtures/vrf-callback/Cargo.toml --check
 
 verify: quality check

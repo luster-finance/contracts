@@ -454,6 +454,37 @@ test('bad saved signatures fail without searching history', async () => {
   assert(!methods(calls).includes(historyRead));
 });
 
+test('the same instruction sent to another program is not the refund', async () => {
+  const { connection, history, transactions } = await scenario('refunded');
+  const refund = instruction(coder.instruction.encode('refundEcvrf', {}), ticket, record, poolAddress);
+  refund.programId = PublicKey.unique();
+  transactions.set(unrelatedSignature, tx(unrelatedSignature, claimSlot, [refund]));
+  history.unshift({ signature: unrelatedSignature, slot: claimSlot, err: null, memo: null });
+  const { data } = await readEcvrfDraw(connection, read);
+  assert.equal(data.signature, refundSignature);
+  await assert.rejects(
+    readEcvrfDraw(connection, { ...read, refundSignature: unrelatedSignature }),
+    hasCode('transactionMismatch'),
+  );
+});
+
+test.each([
+  ['purchase', 'pending', purchaseSignature, purchaseSlot + 1, {}],
+  ['settlement', 'won', settlementSignature, settleSlot + 1, { settlementSignature }],
+  ['refund', 'refunded', refundSignature, deadlineSlot - 1, { refundSignature }],
+] as const)(
+  'a saved %s signature from another slot is a mismatch',
+  async (_, state, signature, slot, saved) => {
+    const { connection, transactions } = await scenario(state);
+    const options = { ...read, ...saved };
+    await readEcvrfDraw(connection, options);
+    const original = transactions.get(signature);
+    assert(original);
+    transactions.set(signature, { ...original, slot });
+    await assert.rejects(readEcvrfDraw(connection, options), hasCode('transactionMismatch'));
+  },
+);
+
 test('a transaction that the client cannot parse does not hide the settlement', async () => {
   const { connection, replies } = await scenario('won');
   replies.set(

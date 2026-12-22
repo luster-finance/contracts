@@ -24,7 +24,6 @@ test('the meter uses the runtime cap to split observed priority and signature fe
       case: 'oversized limit',
       signature: 'local-test',
       rentAccounts: [],
-      oracleFee: null,
     }),
   ).toMatchObject({
     computeUnitLimit: 1_400_000,

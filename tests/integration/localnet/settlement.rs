@@ -70,10 +70,6 @@ pub fn claim(
         assert_eq!(tx.sol_delta(recipient), ticket.amount as i64);
         assert_eq!(tx.sol_delta(receipt), -(ticket.amount as i64));
     }
-    let proof_draw = net
-        .accounts(&[magic_result(receipt), ecvrf_record(receipt)], "finalized")
-        .iter()
-        .any(Option::is_some);
     let draw = net.snapshot(&format!("/draws/{receipt}"), tx.slot, |draw| {
         draw["claim"]["recipient"] == recipient.to_string()
     });
@@ -81,21 +77,13 @@ pub fn claim(
         draw["status"],
         if refunded { "refunded" } else { "settled" }
     );
-    let (sig, slot) = if proof_draw {
-        (&outcome.signature, outcome.slot)
-    } else {
-        (&tx.signature, tx.slot)
-    };
-    assert_eq!(draw["signature"], *sig);
-    assert_eq!(draw["updatedSlot"], slot);
+    assert_eq!(draw["signature"], outcome.signature);
+    assert_eq!(draw["updatedSlot"], outcome.slot);
     assert_eq!(draw["claim"]["payment"], payment(currency, ticket.amount));
     assert_eq!(draw["claim"]["refunded"], refunded);
-    if proof_draw {
-        assert_eq!(draw["claim"]["signature"], tx.signature);
-        assert_eq!(draw["claim"]["slot"], tx.slot);
-    } else {
-        tx.draw_event::<PaymentClaimed>();
-    }
+    assert_eq!(draw["claim"]["signature"], tx.signature);
+    assert_eq!(draw["claim"]["slot"], tx.slot);
+    tx.draw_event::<PaymentClaimed>();
     let mut watched = vec![ticket.pool, receipt, net.buyer(), recipient];
     watched.extend(
         [currency.ata(receipt), currency.ata(recipient)]
@@ -229,14 +217,10 @@ pub fn buyback(
     assert_eq!(indexed["slot"], tx.slot);
     assert_eq!(indexed["buyer"], net.buyer().to_string());
     assert_eq!(indexed["payment"], payment(currency, amount));
-    if claim["provider"] == "magicblock" || claim["provider"] == "ecvrf" {
-        assert_eq!(indexed["signature"], tx.signature);
-        assert_eq!(draw["signature"], claim["signature"]);
-    } else {
-        tx.draw_event::<BuybackExecuted>();
-        assert_eq!(draw["signature"], tx.signature);
-        assert_eq!(draw["updatedSlot"], tx.slot);
-    }
+    assert_eq!(indexed["signature"], tx.signature);
+    assert_eq!(draw["signature"], claim["signature"]);
+    assert_eq!(draw["updatedSlot"], claim["updatedSlot"]);
+    tx.draw_event::<BuybackExecuted>();
     tx.report("weighted buyback", json!({"receipt":receipt.to_string(),"asset":ticket.asset.to_string(),
         "buyer":net.buyer().to_string(),"asset_owner":ticket.pool.to_string(),"principal":amount,
         "buyer_before":buyer_before,"buyer_after":buyer_after,"vault_before":vault_before,"vault_after":vault_after,

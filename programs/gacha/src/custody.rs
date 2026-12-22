@@ -1,20 +1,6 @@
-use crate::{machine::Machine, machine_accounts::CoreAsset, Settle};
+use crate::{machine::Machine, machine_accounts::CoreAsset};
 use anchor_lang::prelude::*;
 use mpl_core::instructions::TransferV1CpiBuilder;
-
-impl Settle<'_> {
-    pub(super) fn release_prize(&self, pool_bump: u8) -> Result<()> {
-        TransferV1CpiBuilder::new(&self.core_program)
-            .asset(&self.asset)
-            .collection(Some(&self.collection))
-            .payer(&self.payer)
-            .authority(Some(&self.pool.to_account_info()))
-            .new_owner(&self.buyer)
-            .system_program(Some(&self.system_program))
-            .invoke_signed(&[&[b"pool", &[pool_bump]]])?;
-        Ok(())
-    }
-}
 
 impl<'info> CoreAsset<'info> {
     pub fn transfer(

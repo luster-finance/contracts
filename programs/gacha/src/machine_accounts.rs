@@ -4,7 +4,6 @@ use anchor_spl::{
     token,
     token_interface::{Mint, TokenAccount, TokenInterface},
 };
-use orao_solana_vrf::{self as vrf, state::RandomnessV2};
 
 #[derive(Accounts)]
 #[instruction(pool_id: u64)]
@@ -72,68 +71,6 @@ pub struct RemovePrize<'info> {
     pub rent_payer: UncheckedAccount<'info>,
     pub core: CoreAsset<'info>,
     pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-#[instruction(request_id:[u8;16])]
-pub struct RequestTicket<'info> {
-    #[account(mut)]
-    pub buyer: Signer<'info>,
-    #[account(mut)]
-    pub pool: Box<Account<'info, Machine>>,
-    #[account(init,payer=buyer,space=8+Ticket::INIT_SPACE,seeds=[b"ticket",pool.key().as_ref(),buyer.key().as_ref(),&request_id],bump)]
-    pub receipt: Box<Account<'info, Ticket>>,
-    /// CHECK: ORAO checks and initializes the fresh PDA.
-    #[account(mut)]
-    pub randomness: UncheckedAccount<'info>,
-    /// CHECK: ORAO validates its network configuration.
-    #[account(mut)]
-    pub network: UncheckedAccount<'info>,
-    /// CHECK: ORAO validates its configured request fee recipient.
-    #[account(mut)]
-    pub oracle_treasury: UncheckedAccount<'info>,
-    /// CHECK: Pinned ORAO executable.
-    #[account(address=vrf::ID, executable)]
-    pub vrf_program: UncheckedAccount<'info>,
-    /// CHECK: Ed25519 instruction sysvar.
-    #[account(address=solana_sdk_ids::sysvar::instructions::ID)]
-    pub instructions: UncheckedAccount<'info>,
-    pub system_program: Program<'info, System>,
-    pub payment_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
-    #[account(mut)]
-    pub buyer_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
-    #[account(mut)]
-    pub escrow_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
-    pub token_program: Option<Interface<'info, TokenInterface>>,
-}
-
-#[derive(Accounts)]
-pub struct FulfillTicket<'info> {
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    #[account(mut)]
-    pub pool: Box<Account<'info, Machine>>,
-    #[account(mut, has_one=pool, has_one=buyer, has_one=randomness)]
-    pub receipt: Box<Account<'info, Ticket>>,
-    /// CHECK: Recorded winner.
-    pub buyer: UncheckedAccount<'info>,
-    pub randomness: Box<Account<'info, RandomnessV2>>,
-    #[account(mut,has_one=pool,has_one=rent_payer,close=rent_payer)]
-    pub prize: Account<'info, Prize>,
-    /// CHECK: Original slot rent sponsor.
-    #[account(mut)]
-    pub rent_payer: UncheckedAccount<'info>,
-    pub core: CoreAsset<'info>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-pub struct RefundTicket<'info> {
-    #[account(mut)]
-    pub pool: Box<Account<'info, Machine>>,
-    #[account(mut, has_one=pool, has_one=randomness)]
-    pub receipt: Box<Account<'info, Ticket>>,
-    pub randomness: Box<Account<'info, RandomnessV2>>,
 }
 
 #[derive(Accounts)]

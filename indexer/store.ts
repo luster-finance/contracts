@@ -10,7 +10,6 @@ export type Block = Head & {
   transactions: ({ signature: string } & ({ facts: Fact[] } | { raw: unknown }))[];
 };
 type Row = { id: string; body: string };
-type Filter = 'pool' | 'buyer' | 'owner' | 'randomness' | 'sequence';
 export class Store {
   readonly db: Database;
   readonly notifications = new EventTarget();
@@ -36,17 +35,12 @@ export class Store {
       CREATE TABLE IF NOT EXISTS blocks(slot INTEGER PRIMARY KEY, hash TEXT NOT NULL, finalized INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS entities(kind TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,
         pool TEXT AS (json_extract(body,'$.pool')), buyer TEXT AS (json_extract(body,'$.buyer')),
-        owner TEXT AS (json_extract(body,'$.owner')), randomness TEXT AS (json_extract(body,'$.randomness')),
-        sequence INTEGER AS (json_extract(body,'$.sequence')), recent INTEGER AS (json_extract(body,'$.requestSlot')),
+        owner TEXT AS (json_extract(body,'$.owner')),
+        recent INTEGER AS (json_extract(body,'$.requestSlot')),
         PRIMARY KEY(kind,id));
       CREATE INDEX IF NOT EXISTS by_pool ON entities(kind,pool,id);
-      CREATE INDEX IF NOT EXISTS by_sequence ON entities(kind,pool,sequence);
-      CREATE INDEX IF NOT EXISTS pending_fifo ON entities(pool,sequence)
-        WHERE kind='draw' AND json_extract(body,'$.status') IN ('pending','fulfilled');
       CREATE INDEX IF NOT EXISTS by_buyer ON entities(kind,buyer,id);
       CREATE INDEX IF NOT EXISTS by_owner ON entities(kind,owner,id);
-      CREATE INDEX IF NOT EXISTS by_oracle ON entities(kind,randomness);
-      CREATE INDEX IF NOT EXISTS by_position ON entities(json_extract(body,'$.tier'),json_extract(body,'$.serial')) WHERE kind='prize' AND json_extract(body,'$.available')=1;
       CREATE INDEX IF NOT EXISTS by_recent ON entities(kind,recent DESC,id);
       CREATE INDEX IF NOT EXISTS orders_expiry ON entities(kind,CAST(json_extract(body,'$.expiry') AS INTEGER)) WHERE json_extract(body,'$.status')='open';
       CREATE INDEX IF NOT EXISTS market_asset ON entities(kind,json_extract(body,'$.asset'),id);
@@ -88,16 +82,6 @@ export class Store {
     if (!item) throw Error('Missing ' + kind + ' ' + id + ' in history');
     return item;
   }
-  lookup<K extends Kind>(kind: K, field: Filter, value: string | number, pool?: string): Entities[K] | null {
-    const sql =
-      'SELECT id,body FROM entities WHERE kind=? AND ' +
-      field +
-      '=?' +
-      (pool ? ' AND pool=?' : '') +
-      ' LIMIT 1';
-    const row = this.db.query<Row, (string | number)[]>(sql).get(kind, value, ...(pool ? [pool] : []));
-    return row ? JSON.parse(row.body) : null;
-  }
   page<K extends Kind>(
     kind: K,
     limit: number,
@@ -114,21 +98,6 @@ export class Store {
       .all(kind, after, ...(filter ? [filter.value] : []), limit + 1);
     const items = rows.slice(0, limit).map((r) => JSON.parse(r.body));
     return { items, next: rows.length > limit ? rows[limit - 1].id : null };
-  }
-  pendingDraws(pool: string) {
-    return this.db
-      .query<Row, [string]>(
-        "SELECT id,body FROM entities INDEXED BY pending_fifo WHERE kind='draw' AND json_extract(body,'$.status') IN ('pending','fulfilled') AND pool=? ORDER BY sequence",
-      )
-      .all(pool)
-      .map((row) => JSON.parse(row.body) as Entities['draw']);
-  }
-  available(tier: string) {
-    return this.db
-      .query<{ id: string }, [string]>(
-        "SELECT id FROM entities WHERE kind='prize' AND json_extract(body,'$.available')=1 AND json_extract(body,'$.tier')=? ORDER BY json_extract(body,'$.serial')",
-      )
-      .all(tier);
   }
   recent(limit: number) {
     return this.db
@@ -181,7 +150,6 @@ export class Store {
               ? tx.facts
               : decodeTransaction(tx.raw, {
                   prize: (id) => !!id && !!this.get('prize', id),
-                  randomness: (id) => !!id && !!this.lookup('draw', 'randomness', id),
                 });
           for (const [i, fact] of facts.entries()) {
             const position = [block.slot, txIndex, i].map((n) => String(n).padStart(16, '0')).join('.');

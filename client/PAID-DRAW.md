@@ -10,18 +10,18 @@ The server prices the draw from CoinGecko rates and signs exactly these 168 byte
 |---|---|---|
 | 0 | 8 | ASCII `LUSQUOTE` |
 | 8 | 32 | Gacha program ID |
-| 40 | 32 | Buyer wallet. Must be the reservation signer |
+| 40 | 32 | Buyer wallet. Must sign the purchase |
 | 72 | 32 | Payment mint. `So11111111111111111111111111111111111111112` means native SOL paid in lamports |
 | 104 | 8 | `amount` u64 in lamports or token base units. Must be non-zero |
-| 112 | 32 | Treasury wallet. Must equal the config treasury |
+| 112 | 32 | Payment destination. For a draw this is the ticket PDA, which holds the payment in escrow |
 | 144 | 8 | `expires_at` i64 unix seconds. Rejected when the cluster clock is later |
-| 152 | 16 | Request ID. Must equal the `request_id` argument |
+| 152 | 16 | Request binding. For a draw this is the first 16 bytes of `quoteBinding` |
 
-`encodeQuote` and `decodeQuote` in [`payments.mjs`](payments.mjs) implement this layout.
+`encodeQuote` and `decodeQuote` in [`payments.mjs`](payments.mjs) implement this layout. `encodeEcvrfQuote` in [`gacha.mjs`](gacha.mjs) reads the pool and fills in the destination and the binding. [Quote binding fields](../docs/LUS-97-design.md#proof-wire-format-version-1)
 
 ## Transaction
 
-`requestInstructions` returns an Ed25519 signature check immediately followed by the inventory reservation. The program verifies the message, transfers SOL or SPL tokens, records the receipt and requests randomness atomically. Reusing the request ID fails before another payment can complete. See the [inventory guide](INVENTORY-DRAW.md) and [machine guide](MACHINES.md) for the two reservation types.
+`requestEcvrfInstructions` returns an Ed25519 signature check immediately followed by the purchase. The program verifies the message, moves SOL or SPL tokens into the ticket escrow and records the draw input atomically. Reusing the request ID fails before another payment can complete. The configured treasury receives the payment through `claim_payment` after the prize is delivered. A refund returns it to the buyer. See the [inventory guide](INVENTORY-DRAW.md) and [machine guide](MACHINES.md) for the two pool kinds.
 
 ## Operator
 

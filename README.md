@@ -1,7 +1,7 @@
 # contracts
-Gacha reserves coins from sealed inventory and settles weighted prize tickets. Marketplace trades Metaplex Core assets. Fixed inventory draws support free reservations and signed SOL or token payments.
+Gacha reserves coins from sealed inventory and settles weighted prize tickets. Marketplace trades Metaplex Core assets. Both draw types take signed SOL or token payments and select the prize with a publicly verifiable ECVRF proof.
 
-[Repository map](docs/STRUCTURE.md) · [Program identities and rollout](docs/TECHNOLOGY.md) · [Fixed inventory draws](client/INVENTORY-DRAW.md) · [Weighted machines](client/MACHINES.md) · [Marketplace](docs/MARKETPLACE.md)
+[Repository map](docs/STRUCTURE.md) · [Program identities and rollout](docs/TECHNOLOGY.md) · [ECVRF draw design](docs/LUS-97-design.md) · [Fixed inventory draws](client/INVENTORY-DRAW.md) · [Weighted machines](client/MACHINES.md) · [Marketplace](docs/MARKETPLACE.md)
 
 ## Run locally
 
