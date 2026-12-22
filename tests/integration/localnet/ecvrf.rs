@@ -30,6 +30,14 @@ const PRICE: u64 = 120_000;
 const DEPLOYMENT: [u8; 32] = [97; 32];
 const KEY: SecretKey = SecretKey([79; 32]);
 
+mod invalid_points {
+    include!("../../fixtures/ecvrf-invalid-points.rs");
+}
+
+pub fn fixed_configuration(admin: Pubkey) -> Instruction {
+    configuration(pool(), admin, KEY.public_key().0)
+}
+
 fn configuration(pool: Pubkey, admin: Pubkey, public_key: [u8; 32]) -> Instruction {
     let fixed = pool == self::pool();
     ix(
@@ -392,6 +400,13 @@ impl Order {
     }
 }
 
+/// Buy from the fixed pool through ECVRF once the earlier oracle routes are closed.
+pub fn purchase_fixed(net: &Localnet) {
+    let order = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
+    let tx = net.send(&net.buyer, &[], &order.build(net));
+    order.admitted(net, &net.success(&tx.signature, "finalized"));
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -539,14 +554,21 @@ pub fn run(net: &Localnet) {
         anchor_lang::error::ErrorCode::ConstraintHasOne.into(),
         &[pool()],
     );
-    net.reject(
-        &net.admin,
-        &[],
-        &[configuration(pool(), net.admin(), [0; 32])],
-        1,
-        InventoryError::InvalidPolicy.into(),
-        &[pool()],
-    );
+    // Enrollment below differs from these attempts only in the key.
+    for key in [
+        [0; 32],
+        invalid_points::NONCANONICAL,
+        invalid_points::MIXED_ORDER,
+    ] {
+        net.reject(
+            &net.admin,
+            &[],
+            &[configuration(pool(), net.admin(), key)],
+            1,
+            InventoryError::InvalidPolicy.into(),
+            &[pool(), pda(DRAW, &[b"ecvrf-config", pool().as_ref()])],
+        );
+    }
     let configured = net.send(
         &net.admin,
         &[],
@@ -670,6 +692,27 @@ pub fn run(net: &Localnet) {
         let mut watched = fixed.watched(net);
         watched.extend([f_selection.0, coin(wrong_serial)]);
         net.reject(&net.admin, &[], &[instruction], 1, error.into(), &watched);
+    }
+    // The same ticket is delivered with the original proof below, so only Gamma causes these.
+    for gamma in [invalid_points::NONCANONICAL, invalid_points::MIXED_ORDER] {
+        let mut proof = f_proof.0;
+        proof[..32].copy_from_slice(&gamma);
+        let failed = net.reject(
+            &net.admin,
+            &[],
+            &[fixed.deliver_ix(net, proof, f_selection)],
+            1,
+            InventoryError::WrongProof.into(),
+            &fixed.watched(net),
+        );
+        // Anchor logs a source location for the admission check and none for the verifier's error.
+        assert!(
+            failed.meta["logMessages"]
+                .to_string()
+                .contains("AnchorError thrown in programs/gacha/src/ecvrf.rs"),
+            "{}",
+            failed.meta
+        );
     }
     let other = *assets
         .iter()

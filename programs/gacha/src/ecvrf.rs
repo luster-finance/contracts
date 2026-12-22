@@ -37,6 +37,36 @@ fn valid_point(bytes: [u8; 32]) -> bool {
             == Some(IDENTITY)
 }
 
+#[cfg(test)]
+mod point_tests {
+    use super::*;
+
+    include!("../../../tests/fixtures/ecvrf-invalid-points.rs");
+
+    #[test]
+    fn rejects_noncanonical_and_mixed_order_points() {
+        let canonical = |bytes| {
+            let point = PodEdwardsPoint(bytes);
+            add_edwards(&point, &IDENTITY) == Some(point)
+        };
+        let in_subgroup = |bytes| {
+            let point = PodEdwardsPoint(bytes);
+            multiply_edwards(&ORDER_MINUS_ONE, &point)
+                .and_then(|multiple| add_edwards(&multiple, &point))
+                == Some(IDENTITY)
+        };
+        // Each fixture fails exactly one of the two checks.
+        assert!(!canonical(NONCANONICAL) && in_subgroup(NONCANONICAL));
+        assert!(canonical(MIXED_ORDER) && !in_subgroup(MIXED_ORDER));
+        assert!(!valid_point(NONCANONICAL));
+        assert!(!valid_point(MIXED_ORDER));
+        // The Ed25519 base point, which MIXED_ORDER offsets by an order-8 point.
+        let mut base = [0x66; 32];
+        base[0] = 0x58;
+        assert!(valid_point(base));
+    }
+}
+
 #[account]
 #[derive(InitSpace)]
 pub struct EcvrfConfig {
