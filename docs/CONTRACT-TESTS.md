@@ -53,6 +53,7 @@ The [SDK contract check](../tests/e2e/draw-sdk.ts) reads the live accounts and r
 | `readEcvrfSlotHash` | Two connections to the local validator return the recorded hash. [Offline tests](../tests/unit/ecvrf-slot-hash.test.ts) cover every pair of source results. |
 | `refundEcvrfInstruction`, `claimTicketInstruction` | Timeout refunds and SOL, SPL and Token-2022 claims use SDK-built instructions. |
 | `encodeBuybackOffer`, `selectSerial`, `replayMachineDraw` | Offers match the independently built Ed25519 instruction. The live settlement builder checks the selected asset and [offline replay tests](../tests/unit/draw.test.ts) cover weighted and fixed selection. |
+| `readEcvrfDraw`, `readFixedEcvrfAdmission`, `classifyEcvrfPurchaseError` | `bun test tests/unit/ecvrf-read.test.ts` replays JSON-RPC replies, counts history reads and covers mixed, failed, unreadable and mismatched transactions. The ECVRF validator suite matches each fixed-pool pending, settled, refunded and claimed draw, and each admission state it reaches, with the indexer. It classifies a finalized `WaitForHead` and a confirmed `WrongRequest` rejection. |
 
 The fee meter reads finalized transactions from that validator before teardown.
 
