@@ -38,6 +38,19 @@ const plan: PoolPlan = {
 const transactions = async () =>
   (await connection.getSignaturesForAddress(poolAddress)).length +
   (await connection.getSignaturesForAddress(collectionAddress)).length;
+/** The validator gives the payer 500 million SOL, which a JavaScript number holds only in steps of 64 lamports. */
+async function exactBalance() {
+  const body = { jsonrpc: '2.0', id: 1, method: 'getBalance' };
+  const params = [payer.publicKey.toBase58(), { commitment: 'confirmed' }];
+  const response = await fetch(rpc!, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...body, params }),
+  });
+  const value = /"value":(\d+)/.exec(await response.text())?.[1];
+  assert.ok(value, 'The balance is unreadable');
+  return BigInt(value);
+}
 const both = async (target: Approval, reason: RegExp) => {
   await assert.rejects(createPool(target, payer, plan), reason);
   await assert.rejects(
@@ -70,17 +83,17 @@ const [empty, byte] = await Promise.all(
   [0, 1].map((bytes) => connection.getMinimumBalanceForRentExemption(bytes)),
 );
 const { total } = poolCost(plan, null, (bytes) => empty + bytes * (byte - empty));
-const before = await connection.getBalance(payer.publicKey);
+const before = await exactBalance();
 assert.ok(await createPool(approval, payer, plan));
 const minted: number[] = [];
 await seedCoins(approval, payer, plan, (serials) => minted.push(...serials));
 assert.deepEqual(minted, [1, 2, 3, 4, 5, 6, 7]);
 assert.equal((await readPool(connection))?.seeded, 7);
-const spent = before - (await connection.getBalance(payer.publicKey));
+const spent = Number(before - (await exactBalance()));
 assert.equal(spent, total);
 assert.equal(await createPool(approval, payer, plan), null);
 await seedCoins(approval, payer, plan, () => assert.fail('A coin was minted twice'));
-assert.equal(await connection.getBalance(payer.publicKey), before - spent);
+assert.equal(await exactBalance(), before - BigInt(spent));
 console.log(JSON.stringify({ case: 'pool: created after the checks', spent }));
 
 const finalized = new Connection(rpc, 'finalized');
