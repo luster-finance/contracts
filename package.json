@@ -22,7 +22,7 @@
   "scripts": {
     "generate:clients": "bun scripts/emit-clients.ts",
     "generate:settler-types": "bash scripts/wrangler-local.sh wrangler types settler/worker-configuration.d.ts --config settler/wrangler.jsonc --include-runtime false --strict-vars false",
-    "test:settler": "bash scripts/wrangler-local.sh node --test --test-timeout=60000 settler/worker.harness.ts",
+    "test:settler": "bash scripts/wrangler-local.sh node --test --test-timeout=60000 settler/*.harness.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p settler",
     "lint": "oxlint --deny-warnings client/*.mts scripts/*.ts tests/unit/ tests/e2e/ indexer/*.ts settler/*.ts",
     "format:check": "oxfmt --check client/*.mts scripts/*.ts tests/unit/ tests/e2e/ indexer/*.ts settler/*.ts && cargo fmt --all --check",

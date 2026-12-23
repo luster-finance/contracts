@@ -9,6 +9,7 @@ import {
   Keypair,
   PublicKey,
   SendTransactionError,
+  SYSVAR_INSTRUCTIONS_PUBKEY,
   SYSVAR_SLOT_HASHES_PUBKEY,
   Transaction,
   TransactionMessage,
@@ -31,7 +32,6 @@ import {
   connectRpc,
   landedReason,
   type PriorityFee,
-  type RelayedDraw,
 } from './ecvrf-relayer';
 
 // The fixture was proved with the first RFC 8032 test key.
@@ -65,7 +65,7 @@ const account = (data: Buffer, owner = gachaProgram): AccountInfo<Buffer> => ({
   rentEpoch: 0,
 });
 
-const encodeTicket = (state: 'Pending' | 'Won' | 'Refunded' = 'Pending', claimed = false) =>
+const encodeTicket = (state: 'Pending' | 'Won' | 'Refunded' = 'Pending', claimed = false, changes = {}) =>
   coder.encode('Ticket', {
     pool: poolAddress,
     buyer: new PublicKey(fixed.buyer),
@@ -88,6 +88,7 @@ const encodeTicket = (state: 'Pending' | 'Won' | 'Refunded' = 'Pending', claimed
     buyback_until: new BN(0),
     available_before: fixed.masks.map((mask) => new BN(mask)),
     weights: fixed.weights,
+    ...changes,
   });
 
 async function chainAccounts(state?: 'Pending' | 'Won' | 'Refunded') {
@@ -139,7 +140,14 @@ function purchase() {
       }),
       {
         programId: gachaProgram,
-        keys: [buyer, ticketAddress, recordAddress].map((pubkey) => ({
+        keys: [
+          buyer,
+          ticketAddress,
+          recordAddress,
+          ecvrfConfigAddress(poolAddress),
+          SYSVAR_INSTRUCTIONS_PUBKEY,
+          poolAddress,
+        ].map((pubkey) => ({
           pubkey,
           isSigner: pubkey.equals(buyer),
           isWritable: true,
@@ -175,6 +183,9 @@ async function rpc(
   spyOn(connection, 'getAccountInfo').mockImplementation(async (key) => find(key));
   spyOn(connection, 'getGenesisHash').mockResolvedValue('genesis');
   spyOn(connection, 'getTransaction').mockResolvedValue(purchase() as never);
+  spyOn(connection, 'getSignaturesForAddress').mockResolvedValue([
+    { signature: 'purchase', slot: accepted, err: null, memo: null },
+  ]);
   spyOn(connection, 'getSlot').mockResolvedValue(slot + 1);
   const blockhash = spyOn(connection, 'getLatestBlockhashAndContext').mockResolvedValue({
     context: { slot: blockhashSlot },
@@ -183,27 +194,17 @@ async function rpc(
   return { connection, accounts, blockhash };
 }
 
-const pendingDraw = (changes: Partial<EcvrfAdmission> = {}): RelayedDraw => ({
-  data: {
-    status: 'pending',
-    signature: 'purchase',
-    updatedSlot: accepted,
-    ecvrf: { admission: { ...admission, ...changes }, settlement: null },
-  },
-});
-
 function connect(
   connections: Connection[],
   {
-    readDraw = async () => pendingDraw(),
+    deployment = fixed.deployment,
     priorityFee = free,
   }: Partial<Parameters<typeof connectEcvrfChain>[0]> = {},
 ) {
   return connectEcvrfChain({
     sources: connections.map((connection, i) => ({ name: `rpc-${i}`, connection })),
     genesisHash: 'genesis',
-    deployment: fixed.deployment,
-    readDraw,
+    deployment,
     proverSeed,
     feePayer: {
       publicKey: feePayer.publicKey,
@@ -352,20 +353,31 @@ test('landed failures are named by the runtime or the program', () => {
   expect(landedReason(secretUrl)).toBe('TransactionFailed');
 });
 
-test('weighted, SPL, foreign and altered purchases are unsupported', async () => {
+test('a finalized purchase is read from its accounts and its transaction', async () => {
   const { connection } = await rpc('http://127.0.0.1:1');
-  const reasons = async (changes: Partial<EcvrfAdmission>) =>
-    connect([connection], { readDraw: async () => pendingDraw(changes) }).readAdmission(fixed.ticket);
-  expect(await reasons({})).toEqual({ admission });
-  expect(await reasons({ kind: 'weighted' })).toEqual({ unsupported: 'not-fixed-ecvrf' });
-  expect(await reasons({ pool: fixed.buyer })).toEqual({ unsupported: 'not-fixed-ecvrf' });
-  expect(await reasons({ currency: fixed.buyer })).toEqual({ unsupported: 'not-sol-payment' });
-  expect(await reasons({ deployment: '11'.repeat(32) })).toEqual({ unsupported: 'other-deployment' });
-  expect(await reasons({ amount: '1' })).toEqual({ unsupported: 'invalid-admission' });
-  const readDraw = async () => {
-    throw Object.assign(new Error('weighted'), { code: 'unsupportedTicket' });
+  const found = await connect([connection]).readAdmission(fixed.ticket);
+  if (!('admission' in found)) throw new Error(found.unsupported);
+  const fields = Object.keys(found.admission) as (keyof EcvrfAdmission)[];
+  expect(fields).toContain('seed');
+  expect(found.admission).toEqual(
+    Object.fromEntries(fields.map((name) => [name, admission[name]])) as EcvrfAdmission,
+  );
+});
+
+test('weighted, SPL, foreign and altered purchases are unsupported', async () => {
+  const other = new PublicKey(fixed.buyer);
+  const reason = async (ticket: object, options: Parameters<typeof connect>[1] = {}) => {
+    const { connection, accounts } = await rpc('http://127.0.0.1:1');
+    accounts.set(fixed.ticket, account(await encodeTicket('Pending', false, ticket)));
+    return connect([connection], options).readAdmission(fixed.ticket);
   };
-  expect(await connect([connection], { readDraw }).readAdmission(fixed.ticket)).toEqual({
+  expect(await reason({ pool: other })).toEqual({ unsupported: 'not-fixed-ecvrf' });
+  expect(await reason({ payment_mint: other })).toEqual({ unsupported: 'not-sol-payment' });
+  expect(await reason({}, { deployment: '11'.repeat(32) })).toEqual({ unsupported: 'other-deployment' });
+  expect(await reason({ amount: new BN(1) })).toEqual({ unsupported: 'invalid-admission' });
+  const { connection, accounts } = await rpc('http://127.0.0.1:1');
+  accounts.delete(recordAddress.toBase58());
+  expect(await connect([connection]).readAdmission(fixed.ticket)).toEqual({
     unsupported: 'not-fixed-ecvrf',
   });
 });
@@ -449,7 +461,7 @@ test('failed reads never carry the RPC URL', async () => {
     'getMultipleAccountsInfoAndContext',
   ] as const)
     spyOn(connection, method).mockImplementation(fail);
-  const chain = connect([connection], { readDraw: fail });
+  const chain = connect([connection]);
   for (const read of [
     chain.confirmedSlot(),
     chain.finalizedBlockHeight(),
@@ -471,7 +483,9 @@ test('failed reads never carry the RPC URL', async () => {
 test('an RPC that does not answer fails within the configured time', async () => {
   const server = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
   try {
-    await expect(connectRpc(server.url.href, 20).connection.getSlot()).rejects.toThrow();
+    await expect(
+      connectRpc({ url: server.url.href }, { timeoutMs: 20 }).connection.getSlot(),
+    ).rejects.toThrow();
   } finally {
     await server.stop(true);
   }
@@ -519,7 +533,7 @@ test('replies of a JSON-RPC server are told apart through web3.js', async () => 
     },
   });
   try {
-    const chain = connect([connectRpc(server.url.href, 200).connection]);
+    const chain = connect([connectRpc({ url: server.url.href }, { timeoutMs: 200 }).connection]);
     for (const [next, expected] of cases) {
       reply = next;
       expect(await chain.send(attempt, { skipPreflight: false })).toEqual(expected);
@@ -542,7 +556,7 @@ test('after a 429 the connection sends at most one request a second', async () =
     },
   });
   try {
-    const { connection, limited } = connectRpc(server.url.href, 1_000);
+    const { connection, limited } = connectRpc({ url: server.url.href }, { timeoutMs: 1_000 });
     expect(limited()).toBe(false);
     await expect(connection.getSlot()).rejects.toThrow('429');
     expect(limited()).toBe(true);
@@ -630,4 +644,35 @@ test('the program history names upgrades, extensions and authority changes', asy
   ]);
   list.mockResolvedValue(Array(1_000).fill({ ...signatures[5], slot: accepted + 1 }));
   expect(await chain.readProgramHistory(accepted)).toBeNull();
+});
+
+test('headers reach only the configured URL, a redirect fails, and every request is counted', async () => {
+  const seen: (string | null)[] = [];
+  let count = 0;
+  const other = Bun.serve({
+    port: 0,
+    fetch(request) {
+      seen.push(`followed ${request.headers.get('x-token')}`);
+      return new Response();
+    },
+  });
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      seen.push(request.headers.get('x-token'));
+      return count === 1 ? new Response('', { status: 403 }) : Response.redirect(other.url.href, 307);
+    },
+  });
+  try {
+    const { connection } = connectRpc(
+      { url: server.url.href, headers: { 'x-token': 'key' } },
+      { timeoutMs: 1_000, onRequest: () => void count++ },
+    );
+    await expect(connection.getSlot()).rejects.toThrow('403');
+    await expect(connection.getSlot()).rejects.toThrow();
+    expect(seen).toEqual(['key', 'key']);
+    expect(count).toBe(2);
+  } finally {
+    await Promise.all([server.stop(true), other.stop(true)]);
+  }
 });

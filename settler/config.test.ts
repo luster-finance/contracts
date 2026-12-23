@@ -6,6 +6,7 @@ import clusters from '../client/clusters.json';
 import { ecvrfInput } from '../client/gacha.mjs';
 import { recordPublisher, stateKey, stateWriter, type PublicBucket } from './checks';
 import { ConfigError, readConfig, readProverCheck, type Settings } from './config';
+import { parseRpcEndpoint } from './rpc-endpoint';
 import { createProverCheck, proverCheckMessage, verifyProverCheck } from './prover-check';
 
 const feePayer = Keypair.fromSeed(Buffer.alloc(32, 9));
@@ -23,6 +24,7 @@ const env: Settings = {
   ECVRF_DEPLOYMENT_ID: 'a1'.repeat(32),
   SOLANA_GENESIS_HASH: devnet,
   RPC_NAMES: 'solana-public',
+  RPC_DAILY_REQUESTS: '5000',
   PRIORITY_FEE_MAX_LAMPORTS: '0',
   PRIORITY_FEE_DAILY_LAMPORTS: '0',
 };
@@ -40,7 +42,9 @@ function failing(changes: Settings) {
 
 test('one pasted public URL is enough, and later URLs need a name each', () => {
   const config = readConfig(env);
-  expect(config.sources).toEqual([{ url: 'https://api.devnet.solana.com', name: 'solana-public' }]);
+  expect(config.sources).toEqual([
+    { url: 'https://api.devnet.solana.com/', headers: {}, name: 'solana-public' },
+  ]);
   expect(config.priorityFee).toEqual({ unitPrice: 0, unitLimit: 200_000, maxLamports: 0, dailyLamports: 0 });
   expect(config).toMatchObject({ manualStop: false, drill: null, resumeStop: '' });
   const two = readConfig({
@@ -50,6 +54,59 @@ test('one pasted public URL is enough, and later URLs need a name each', () => {
     RPC_NAMES: 'helius onfinality',
   });
   expect(two.sources.map(({ name }) => name)).toEqual(['helius', 'onfinality']);
+});
+
+test('a priority fee that the balance condition does not cover stops the worker from starting', () => {
+  const fee = (price: string, max: string) =>
+    failing({
+      PRIORITY_FEE_UNIT_PRICE: price,
+      PRIORITY_FEE_UNIT_LIMIT: '100000',
+      PRIORITY_FEE_MAX_LAMPORTS: max,
+      PRIORITY_FEE_DAILY_LAMPORTS: '9000',
+    });
+  expect(fee('0', '0')).toBeNull();
+  // Without a price nothing is added, so the limit alone does not matter.
+  expect(fee('0', '5000')).toBeNull();
+  expect(fee('10', '0')).toBe('PRIORITY_FEE_UNIT_PRICE');
+  expect(fee('10', '1')).toBe('PRIORITY_FEE_MAX_LAMPORTS');
+});
+
+test('a QuickNode key moves to a header, and other URLs stay as they are', () => {
+  const key = 'f4k3aaaa0000bbbb1111cccc';
+  for (const path of [key, `${key}/`])
+    expect(parseRpcEndpoint(`https://name.solana-devnet.quiknode.pro/${path}`)).toEqual({
+      url: 'https://name.solana-devnet.quiknode.pro/',
+      headers: { 'x-token': key },
+    });
+  for (const url of [
+    'https://name.solana-devnet.quiknode.pro/',
+    `https://devnet.helius-rpc.com/?api-key=${key}`,
+    'https://solana-devnet.api.onfinality.io/public',
+    'https://rpc.example/solana_devnet/rpc',
+    // The provider is the end of the host name, not a part of it.
+    'https://quiknode.pro.example/',
+  ])
+    expect(parseRpcEndpoint(url)).toEqual({ url, headers: {} });
+});
+
+test('a key in any other path, and any unclear URL, is refused without being shown', () => {
+  const key = 'f4k3aaaa0000bbbb1111cccc';
+  for (const url of [
+    `https://solana-devnet.g.alchemy.com/rpc/${key}`,
+    `https://rpc.example/${key}`,
+    'https://rpc.example/ab12cd34',
+    `https://quiknode.pro.example/${key}`,
+    `https://name.quiknode.pro/extra/${key}`,
+    `https://name.quiknode.pro/${key}?x=1`,
+    'https://name.quiknode.pro/%ZZ',
+    'https://name.quiknode.pro/%0Aabc',
+    `http://name.quiknode.pro/${key}`,
+    `https://user:${key}@rpc.example/`,
+    `https://rpc.example/#${key}`,
+  ]) {
+    expect(() => parseRpcEndpoint(url)).toThrow('Unsupported RPC URL');
+    expect(failing({ SOLANA_RPC_URLS: url })).toBe('SOLANA_RPC_URLS');
+  }
 });
 
 test('the fee payer key is read as base58 or as a keypair file', () => {
@@ -137,7 +194,12 @@ test('a record is created once and the state file is replaced', async () => {
   const key = stateKey('genesis', 'program', 'pool');
   expect(key.startsWith('ecvrf-checks/')).toBe(false);
   const write = stateWriter(bucket, key);
-  const state = { format: 'settler-state-1', pool: 'pool', manualStopSince: null, stops: [] } as const;
+  const state = {
+    format: 'settler-state-1',
+    pool: 'pool',
+    manualStopSince: null,
+    requestLimitSince: null,
+  } as const;
   await write({ ...state, stops: [], state: 'open', writtenAt: 1 });
   await write({ ...state, stops: [], state: 'open', writtenAt: 2 });
   expect(JSON.parse(files.get(key)!).writtenAt).toBe(2);

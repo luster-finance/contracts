@@ -4,7 +4,7 @@ import type { DrawOutcome } from '../scripts/ecvrf-check';
 import { newJob, type SettlementJob } from '../scripts/ecvrf-settlement';
 import { RpcFailure, type SettlementProgress } from '../scripts/ecvrf-settler';
 import fixtures from '../tests/fixtures/ecvrf-contract.json';
-import { createPoolService, drillOf, type ServiceEvent, type StateFile } from './service';
+import { createPoolService, drillOf, utcDay, type ServiceEvent, type StateFile } from './service';
 import { openSqliteHost } from './sqlite-host';
 import { createPoolStore } from './store';
 
@@ -24,7 +24,7 @@ const admissionOf = (ticket: string, buyer = fixed.buyer): EcvrfAdmission => ({
   signature: 'purchase',
 });
 type Config = Parameters<typeof createPoolService>[0]['config'];
-const normal: Config = { resumeStop: '', manualStop: false, drill: null };
+const normal: Config = { resumeStop: '', manualStop: false, drill: null, dailyRequests: 5_000 };
 const id = (n: number) => n.toString(16).padStart(32, '0');
 
 function fixture() {
@@ -95,6 +95,7 @@ function fixture() {
           return s.balance;
         },
       },
+      sources: ['settle', 'check'],
       limited: () => s.limited,
       async writeState(state) {
         if (s.fileFails) throw new Error('https://r2.example/?token=hidden');
@@ -424,6 +425,87 @@ test('a failed state file is written again and its error is not repeated', async
   await service.wake();
   await flush();
   expect(s.files).toHaveLength(1);
+});
+
+const today = utcDay(start * 1_000);
+const midnight = (today + 1) * 86_400;
+
+test('the last purchase that fits into the requests of the day is reserved, and the next is not', async () => {
+  for (const [used, state] of [
+    [4_799, 'reserved'],
+    [4_800, 'reserved'],
+    [4_801, 'stopped'],
+    [5_000, 'stopped'],
+    [9_000, 'stopped'],
+  ] as const) {
+    const { s, store, boot, request, flush } = fixture();
+    for (let i = 0; i < used; i++) store.countRequest('settle', today);
+    const service = boot();
+    const reads = { ...s.reads };
+    expect((await service.reserve(request(1))).state).toBe(state);
+    if (state === 'reserved') continue;
+    // The refusal itself sends nothing.
+    expect(s.reads).toEqual(reads);
+    expect(await service.status(pool)).toEqual({ state: 'stopped', since: start, reason: 'limit' });
+    await service.kick();
+    await flush();
+    expect(s.files.at(-1)).toMatchObject({ state: 'stopped', requestLimitSince: start, stops: [] });
+    expect(s.events).toEqual([{ code: 'request-limit', requests: { settle: used, check: 0 }, limit: 5_000 }]);
+  }
+});
+
+test('open reservations and purchases keep their share of the requests', async () => {
+  const { store, boot, save, request } = fixture();
+  for (let i = 0; i < 4_401; i++) store.countRequest('settle', today);
+  await save('accepted');
+  const service = boot();
+  expect((await service.reserve(request(1))).state).toBe('reserved');
+  // A repeated call is the same purchase, and another one no longer fits.
+  expect((await service.reserve(request(1))).state).toBe('reserved');
+  expect((await service.reserve(request(2))).state).toBe('stopped');
+});
+
+test('accepted purchases continue past the limit, and midnight UTC opens the pool', async () => {
+  const { s, store, boot, save, request, flush } = fixture();
+  s.now = (midnight - 10) * 1_000;
+  for (let i = 0; i < 6_000; i++) store.countRequest('settle', today);
+  await save('accepted');
+  s.progress.set('accepted', { status: 'sent', purpose: 'refund', signature: 'refund-1' });
+  const service = boot();
+  await service.wake();
+  expect(s.alarm).toBe(s.now + 3_000);
+  store.countRequest('settle', today);
+  // The count is saved, so a restart does not reset it.
+  expect(await boot().reserve(request(1))).toMatchObject({ state: 'stopped', reason: 'limit' });
+  expect(store.requests('settle', today)).toBe(6_001);
+  s.now = midnight * 1_000 - 1;
+  expect((await boot().status(pool)).state).toBe('stopped');
+  s.now = midnight * 1_000;
+  expect((await boot().reserve(request(1))).state).toBe('reserved');
+  await service.wake();
+  await flush();
+  expect(s.files.at(-1)).toMatchObject({ state: 'open', requestLimitSince: null });
+  store.countRequest('settle', today + 1);
+  expect([store.requests('settle', today), store.requests('settle', today + 1)]).toEqual([0, 1]);
+});
+
+test('a numbered stop stays when the requests of a new day are available', async () => {
+  const { s, store, boot, settle } = fixture();
+  for (let i = 0; i < 5_000; i++) store.countRequest('settle', today);
+  await settle('late', 80);
+  await boot().wake();
+  s.now = midnight * 1_000;
+  expect(await boot().status(pool)).toEqual({ state: 'stopped', since: start, reason: 'late' });
+});
+
+test('each RPC has its own count, and a checking RPC stops only at the limit itself', async () => {
+  const { store, boot, request } = fixture();
+  for (let i = 0; i < 4_999; i++) store.countRequest('check', today);
+  const service = boot();
+  expect((await service.reserve(request(1))).state).toBe('reserved');
+  store.countRequest('check', today);
+  expect((await service.reserve(request(2))).state).toBe('stopped');
+  expect(store.requests('settle', today)).toBe(0);
 });
 
 test('the daily budget drops the priority fee and starts again the next day', () => {

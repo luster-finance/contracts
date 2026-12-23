@@ -14,11 +14,11 @@ import {
   claimTicketInstruction,
   gachaProgram,
   poolAddress,
+  readEcvrfDraw,
   refundEcvrfInstruction,
   settleEcvrfInstruction,
   verifyEcvrfAdmission,
   type EcvrfAdmission,
-  type EcvrfDelivery,
 } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json';
 import paymentsIdl from '../client/idl/payments.json';
@@ -28,17 +28,6 @@ import type { CheckChain, ProgramChange } from './ecvrf-check';
 import { proveEcvrfAdmission } from './ecvrf-prover';
 import type { Purpose } from './ecvrf-settlement';
 import { BuildFailure, RpcFailure, type SendResult, type SettlementChain } from './ecvrf-settler';
-
-/** The fields of the SDK's finalized draw snapshot that settlement and its record use. */
-export type RelayedDraw = {
-  data: {
-    status: 'pending' | 'settled' | 'refunded';
-    /** The purchase while pending, and the settlement or refund afterwards. */
-    signature: string;
-    updatedSlot: number;
-    ecvrf: { admission: EcvrfAdmission; settlement: Pick<EcvrfDelivery, 'slotHash'> | null };
-  };
-};
 
 export type PriorityFee = {
   /** Micro-lamports per compute unit. Zero by default. */
@@ -56,8 +45,6 @@ type Options = {
   sources: readonly { name: string; connection: Connection }[];
   genesisHash: string;
   deployment: string;
-  /** Reads the finalized purchase and its outcome. The SDK's `readEcvrfDraw` fits. */
-  readDraw(ticket: PublicKey): Promise<RelayedDraw>;
   proverSeed: Uint8Array;
   feePayer: {
     publicKey: PublicKey;
@@ -71,10 +58,15 @@ const LIMITED_GAP_MS = 1_000;
 
 /**
  * An RPC connection that fails within `timeoutMs`, so one silent request cannot use up the deadline.
+ * `onRequest` runs before every request, also before one that fails.
+ * It adds `headers` to every request and fails on a redirect, which would carry them to another host.
  * For three seconds after a 429 it sends at most one request a second. `limited` tells callers that would
  * rather fail than wait.
  */
-export function connectRpc(url: string, timeoutMs: number) {
+export function connectRpc(
+  { url, headers = {} }: { url: string; headers?: Record<string, string> },
+  { timeoutMs, onRequest }: { timeoutMs: number; onRequest?: () => void },
+) {
   let limitedUntil = 0;
   let nextAt = 0;
   async function timed(input: Parameters<typeof fetch>[0], init?: RequestInit) {
@@ -83,7 +75,15 @@ export function connectRpc(url: string, timeoutMs: number) {
       nextAt = at + LIMITED_GAP_MS;
       await sleep(at - Date.now());
     }
-    const response = await fetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    onRequest?.();
+    const sent = new Headers(init?.headers);
+    for (const [name, value] of Object.entries(headers)) sent.set(name, value);
+    const response = await fetch(input, {
+      ...init,
+      headers: sent,
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
     if (response.status === 429) {
       limitedUntil = Date.now() + LIMITED_MS;
       nextAt = Math.max(nextAt, Date.now() + LIMITED_GAP_MS);
@@ -270,7 +270,7 @@ export function connectEcvrfChain(options: Options): RelayerChain {
     async readAdmission(ticket) {
       let admission: EcvrfAdmission;
       try {
-        ({ admission } = (await options.readDraw(new PublicKey(ticket))).data.ecvrf);
+        ({ admission } = (await readEcvrfDraw(connection, { ticket: new PublicKey(ticket) })).data.ecvrf);
       } catch (error) {
         if ((error as { code?: unknown } | null)?.code === 'unsupportedTicket')
           return { unsupported: 'not-fixed-ecvrf' };
@@ -410,7 +410,7 @@ export function connectEcvrfChain(options: Options): RelayerChain {
     })),
 
     async readOutcome(ticket) {
-      const { data } = await rpc(options.readDraw(new PublicKey(ticket)));
+      const { data } = await rpc(readEcvrfDraw(connection, { ticket: new PublicKey(ticket) }));
       const { status, signature, updatedSlot: slot } = data;
       if (status === 'refunded') return { status, signature, slot };
       if (status !== 'settled' || !data.ecvrf.settlement) throw new RpcFailure('format');

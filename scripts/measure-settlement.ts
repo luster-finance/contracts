@@ -24,6 +24,7 @@ import {
   inventorySize,
   machineTicket,
   poolAddress,
+  readEcvrfDraw,
   readPool,
   requestEcvrfInstructions,
   seedInstruction,
@@ -31,7 +32,6 @@ import {
 import { initializePaidInstruction, nativeMint } from '../client/payments.mjs';
 import { openSqliteHost } from '../settler/sqlite-host';
 import { createPoolStore } from '../settler/store';
-import { drawReader } from './ecvrf-draw';
 import { connectEcvrfChain, connectRpc, type RelayerChain } from './ecvrf-relayer';
 import { createEcvrfSettler } from './ecvrf-settler';
 import { createEcvrfWatch } from './ecvrf-watch';
@@ -214,12 +214,11 @@ async function measure(name: ConditionName, upstream: string, output: string) {
   );
 
   const proxy = startFaultRpc(upstream, fault);
-  const { connection } = connectRpc(proxy.url, 2_000);
+  const { connection } = connectRpc({ url: proxy.url }, { timeoutMs: 2_000 });
   const chain = connectEcvrfChain({
     sources: [{ name: 'localnet', connection }],
     genesisHash,
     deployment: DEPLOYMENT,
-    readDraw: drawReader(connection),
     proverSeed,
     feePayer: {
       publicKey: feePayer.publicKey,
@@ -316,7 +315,9 @@ async function measure(name: ConditionName, upstream: string, output: string) {
         if ((slots.now() ?? 0) >= accepted + 96) proxy.unblock();
         job = await host.store.settlement.load(ticket);
       }
-      const landed = job?.outcome ? (await drawReader(direct)(new PublicKey(ticket))).data.updatedSlot : null;
+      const landed = job?.outcome
+        ? (await readEcvrfDraw(direct, { ticket: new PublicKey(ticket) })).data.updatedSlot
+        : null;
       rows.push({
         ticket,
         accepted,

@@ -3,7 +3,8 @@
   "name": "luster-settler",
   "main": "worker.ts",
   "compatibility_date": "2026-12-07",
-  "compatibility_flags": ["nodejs_compat"],
+  // Without fetch_redirect_error this date refuses `redirect: "error"` before it sends anything.
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
   // Reached only through web's Service Binding. There is no route.
   "workers_dev": false,
   "preview_urls": false,
@@ -13,7 +14,7 @@
   "r2_buckets": [{ "binding": "ECVRF_CHECKS", "bucket_name": "luster-ecvrf-checks" }],
   "observability": {
     "enabled": true,
-    // RPC providers put their key into the query of the URL.
+    // Covers providers with their key in the query. rpc-endpoint.ts moves a QuickNode key to a header.
     "redact_query_string": true,
     "traces": { "enabled": true },
   },
@@ -27,10 +28,11 @@
     "SETTLER_FEE_PAYER_ADDRESS": "",
     "CHECK_RPC_URLS": "",
     "RPC_NAMES": "solana-public",
+    "RPC_DAILY_REQUESTS": "5000",
     "PRIORITY_FEE_UNIT_PRICE": "0",
     "PRIORITY_FEE_UNIT_LIMIT": "200000",
-    "PRIORITY_FEE_MAX_LAMPORTS": "",
-    "PRIORITY_FEE_DAILY_LAMPORTS": "",
+    "PRIORITY_FEE_MAX_LAMPORTS": "0",
+    "PRIORITY_FEE_DAILY_LAMPORTS": "0",
     "RESUME_STOP": "",
     "MANUAL_STOP": "",
     "REFUND_DRILL": "",

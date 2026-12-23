@@ -1,18 +1,16 @@
 import { DurableObject } from 'cloudflare:workers';
 import { gachaProgram, poolAddress } from '../client/gacha.mjs';
 import { createEcvrfChecker } from '../scripts/ecvrf-check';
-import { drawReader } from '../scripts/ecvrf-draw';
 import { connectEcvrfChain, connectRpc } from '../scripts/ecvrf-relayer';
 import { createEcvrfSettler, failureReason } from '../scripts/ecvrf-settler';
 import type { ReserveInput, SettlerApi } from './api';
 import { recordPublisher, stateKey, stateWriter } from './checks';
 import { ConfigError, readConfig, readProverCheck, readProverSeed, type Settings } from './config';
 import { createProverCheck } from './prover-check';
-import { createPoolService, drillOf } from './service';
+import { createPoolService, drillOf, utcDay } from './service';
 import { createPoolStore } from './store';
 
 const RPC_TIMEOUT_MS = 2_500;
-const DAY_MS = 86_400_000;
 /** A pass repeats this often while a setting is wrong, because a purchase may be waiting for the fix. */
 const RETRY_MS = 60_000;
 
@@ -41,13 +39,18 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
     const store = this.#store;
     const config = readConfig(this.env as unknown as Settings);
     const clock = { now: () => Date.now() };
-    const sources = config.sources.map(({ name, url }) => ({ name, ...connectRpc(url, RPC_TIMEOUT_MS) }));
+    const sources = config.sources.map(({ name, ...endpoint }) => ({
+      name,
+      ...connectRpc(endpoint, {
+        timeoutMs: RPC_TIMEOUT_MS,
+        onRequest: () => store.countRequest(name, utcDay(clock.now())),
+      }),
+    }));
     const { genesisHash, deployment, proverSeed, feePayer, priorityFee, drill } = config;
     const chain = connectEcvrfChain({
       sources,
       genesisHash,
       deployment,
-      readDraw: (ticket) => drawReader(sources[0].connection)(ticket),
       proverSeed,
       feePayer: {
         publicKey: feePayer.publicKey,
@@ -58,8 +61,7 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
       },
       priorityFee: {
         ...priorityFee,
-        spend: (lamports) =>
-          store.spendPriorityFee(Math.floor(clock.now() / DAY_MS), lamports, priorityFee.dailyLamports),
+        spend: (lamports) => store.spendPriorityFee(utcDay(clock.now()), lamports, priorityFee.dailyLamports),
       },
     });
     const settler = createEcvrfSettler({
@@ -91,6 +93,7 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
       settler,
       checkAll: checker.checkAll,
       chain,
+      sources: sources.map(({ name }) => name),
       limited: sources[0].limited,
       writeState: stateWriter(this.env.ECVRF_CHECKS, stateKey(genesisHash, gachaProgram.toBase58(), pool)),
       config,

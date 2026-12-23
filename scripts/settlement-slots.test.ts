@@ -57,6 +57,11 @@ test('the report lists every purchase and fails an incomplete or empty run', () 
   expect(complete.markdown.match(/\| ticket \| 45 \| 32 \| 15 \|/g)).toHaveLength(30);
   expect(report([{ condition: 'idle', slotMs: 200, rows: rows.slice(1) }]).passed).toBe(false);
   expect(report([]).passed).toBe(false);
+  const refunds = Array.from({ length: 10 }, () => row({ outcome: 'refunded', claimed: true, landed: 200 }));
+  const unlimited = report([{ condition: 'lost-3', slotMs: 200, rows: refunds }]);
+  expect(unlimited.passed).toBe(true);
+  expect(unlimited.markdown).toContain('| lost-3 | 10/10 | 200.0 | - | 32 | - | none | 10 | 0 |');
+  expect(unlimited.markdown).toContain('has no slot standard');
 });
 
 test('the fault proxy spoils only the armed requests and forwards the rest', async () => {

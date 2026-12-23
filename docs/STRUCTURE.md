@@ -33,7 +33,6 @@ These modules carry a fixed purchase paid in SOL to its delivery, or to its refu
 | [ecvrf-relayer.ts](../scripts/ecvrf-relayer.ts) | web3.js, SDK, prover and fee payer behind those interfaces. Replaces RPC errors with fixed words, because they can contain the RPC URL. |
 | [ecvrf-check.ts](../scripts/ecvrf-check.ts) | One public record per draw with the slot hash from each RPC. A failed or different second RPC never delays a settlement. |
 | [ecvrf-watch.ts](../scripts/ecvrf-watch.ts) | When to run a pass, and when a pool can stop being watched. |
-| [ecvrf-draw.ts](../scripts/ecvrf-draw.ts) | Reads a finalized purchase through the SDK. |
 | [settler/api.ts](../settler/api.ts) | Types of the Service Binding. Web copies this file. |
 | [settler/service.ts](../settler/service.ts), [guard.ts](../settler/guard.ts) | Reservations, automatic stops and resuming, without a Cloudflare API. |
 | [settler/store.ts](../settler/store.ts), [checks.ts](../settler/checks.ts) | SQLite state of the Durable Object, and the public files in R2. |

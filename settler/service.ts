@@ -3,7 +3,7 @@ import type { DrawOutcome } from '../scripts/ecvrf-check';
 import { failureReason, type Clock, type SettlementProgress } from '../scripts/ecvrf-settler';
 import { createEcvrfWatch, type Alarm } from '../scripts/ecvrf-watch';
 import type { SettlerApi, Stop } from './api';
-import { judgeOutcome, LATE_SLOTS, requiredBalance, validReservation } from './guard';
+import { fitsRequests, judgeOutcome, LATE_SLOTS, requiredBalance, validReservation } from './guard';
 import type { PoolStore, StopIncident } from './store';
 
 const INTERVAL_MS = 3_000;
@@ -11,13 +11,19 @@ const INTERVAL_MS = 3_000;
 const SLOW_INTERVAL_MS = 60_000;
 /** Seconds between two scans for refunds that no saved state knows about. */
 const SCAN_INTERVAL = 50 * 60;
-const BALANCE_AGE_MS = 60_000;
+/** A status is public, so its reads must not depend on how often web asks. */
+const BALANCE_AGE_MS = 5 * 60_000;
+
+/** Budgets start again at midnight UTC. */
+export const utcDay = (now: number) => Math.floor(now / 86_400_000);
 
 /** Structured log lines. Every field is a fixed word, an address, a signature or a number. */
 export type ServiceEvent =
   | ({ code: 'stopped' } & StopIncident)
   | { code: 'resumed'; number: number }
   | { code: 'manual-stop' | 'manual-stop-ended' }
+  | { code: 'request-limit'; requests: Record<string, number>; limit: number }
+  | { code: 'request-limit-ended' }
   | { code: 'slow-settlement'; ticket: string; slots: number }
   | { code: 'low-balance'; balance: number; required: number }
   | { code: 'wrong-cluster' }
@@ -32,6 +38,8 @@ export type StateFile = {
   state: 'open' | 'stopped';
   /** Unix seconds since the operator stopped the pool by configuration, or null. */
   manualStopSince: number | null;
+  /** Unix seconds since the day's RPC requests ran out, or null. It ends at midnight UTC. */
+  requestLimitSince: number | null;
   stops: StopIncident[];
   writtenAt: number;
 };
@@ -55,6 +63,8 @@ type Ports = {
     readOutcome(ticket: string): Promise<DrawOutcome>;
     feePayerBalance(): Promise<number>;
   };
+  /** Names of the RPC sources. The first one settles. */
+  sources: readonly string[];
   /** Whether the settling RPC answered with 429 a moment ago. A reservation then fails instead of waiting. */
   limited(): boolean;
   /** Overwrite the public state file of the pool. */
@@ -63,6 +73,7 @@ type Ports = {
     /** The incident number that this deployment resumes, or an empty string. */
     resumeStop: string;
     manualStop: boolean;
+    dailyRequests: number;
     drill: { number: number; buyer: string } | null;
   };
   report(event: ServiceEvent): void;
@@ -161,13 +172,15 @@ export function createPoolService(ports: Ports) {
     writing = true;
     const stops = store.activeStops();
     const manualStopSince = store.number('manualSince') || null;
+    const requestLimitSince = store.number('requestLimitSince') || null;
     ports.background(
       ports
         .writeState({
           format: 'settler-state-1',
           pool,
-          state: stops.length || manualStopSince ? 'stopped' : 'open',
+          state: stops.length || manualStopSince || requestLimitSince ? 'stopped' : 'open',
           manualStopSince,
+          requestLimitSince,
           stops,
           writtenAt: seconds(),
         })
@@ -190,11 +203,43 @@ export function createPoolService(ports: Ports) {
   async function applyConfig() {
     if (store.setManualStop(config.manualStop, seconds()))
       report({ code: config.manualStop ? 'manual-stop' : 'manual-stop-ended' });
+    applyRequestLimit();
     await resumeIfConfigured();
     if (announced) return;
     announced = true;
     // A log line can be lost with the process that found the incident.
     for (const incident of store.activeStops()) report({ code: 'stopped', ...incident });
+  }
+
+  const openPurchases = (except?: string) =>
+    store.countReservations(seconds(), except) + store.countUnfinished();
+
+  /** Whether the day's requests can carry one more purchase. Accepted ones continue either way. */
+  function requestsFit(except?: string) {
+    const day = utcDay(clock.now());
+    const [settling, ...checking] = ports.sources.map((name) => store.requests(name, day));
+    const limit = config.dailyRequests;
+    return (
+      fitsRequests(settling, limit, openPurchases(except)) && checking.every((requests) => requests < limit)
+    );
+  }
+
+  function applyRequestLimit() {
+    const reached = !requestsFit();
+    if (!store.setRequestLimit(reached, seconds())) return;
+    const day = utcDay(clock.now());
+    const requests = Object.fromEntries(ports.sources.map((name) => [name, store.requests(name, day)]));
+    report(
+      reached
+        ? { code: 'request-limit', requests, limit: config.dailyRequests }
+        : { code: 'request-limit-ended' },
+    );
+  }
+
+  /** A repeated reservation is already counted, so it can fit where a new one does not. */
+  function requestStop(except?: string): Stop | null {
+    if (requestsFit(except)) return null;
+    return { state: 'stopped', since: store.number('requestLimitSince') || seconds(), reason: 'limit' };
   }
 
   function stopped(): Stop | null {
@@ -206,7 +251,7 @@ export function createPoolService(ports: Ports) {
 
   /** A pool without enough balance opens again by itself, so it is not an incident. */
   function lowFunds(value: number, except?: string): Stop | null {
-    const required = requiredBalance(store.countReservations(seconds(), except) + store.countUnfinished());
+    const required = requiredBalance(openPurchases(except));
     if (value >= required) {
       store.setNumber('fundsSince', 0);
       return null;
@@ -222,10 +267,10 @@ export function createPoolService(ports: Ports) {
    * Read what an answer depends on, or refuse at once. A reservation reads the balance and the slot itself.
    * A status can use a balance of the last minute.
    */
-  async function readFunds(balanceAge: number): Promise<number | Stop | typeof unavailable> {
+  async function readFunds(balanceAge: number, except?: string): Promise<number | Stop | typeof unavailable> {
     // A stop is an answer even while the RPC is down.
     await applyConfig();
-    const early = stopped();
+    const early = stopped() ?? requestStop(except);
     if (early) return early;
     if (ports.limited()) return unavailable;
     if (!rightCluster) {
@@ -255,7 +300,7 @@ export function createPoolService(ports: Ports) {
       try {
         const funds = await readFunds(BALANCE_AGE_MS);
         if (typeof funds !== 'number') return funds;
-        return stopped() ?? lowFunds(funds) ?? { state: 'open' };
+        return stopped() ?? requestStop() ?? lowFunds(funds) ?? { state: 'open' };
       } catch (error) {
         report({ code: 'admission-unavailable', reason: failureReason(error) });
         return unavailable;
@@ -265,10 +310,10 @@ export function createPoolService(ports: Ports) {
     async reserve(input) {
       if (!validReservation(input, pool, seconds())) return unavailable;
       try {
-        const funds = await readFunds(0);
+        const funds = await readFunds(0, input.requestId);
         if (typeof funds !== 'number') return funds;
         // No `await` until the reservation is saved, or two calls could count the same balance.
-        const refused = stopped() ?? lowFunds(funds, input.requestId);
+        const refused = stopped() ?? requestStop(input.requestId) ?? lowFunds(funds, input.requestId);
         if (refused) return refused;
         // The reads can outlast a quote that was about to expire.
         if (input.expiresAt <= seconds()) return unavailable;

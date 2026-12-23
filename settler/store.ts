@@ -48,6 +48,7 @@ type Named =
   | 'scannedAt'
   | 'fundsSince'
   | 'manualSince'
+  | 'requestLimitSince'
   | 'stateVersion'
   | 'stateWritten'
   | `proverCheck:${string}`;
@@ -234,6 +235,24 @@ export function createPoolStore(storage: SqlStorageHost) {
         'SELECT expires_at FROM reservations WHERE request_id = ?',
         requestId,
       )[0].expires_at;
+    },
+
+    /** Count one request before it is sent. The write is on disk before the request leaves the object. */
+    countRequest(source: string, day: number) {
+      const name = `requests:${source}:${day}`;
+      all('INSERT INTO numbers VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET value = value + 1', name);
+      all('DELETE FROM numbers WHERE name GLOB ? AND name <> ?', `requests:${source}:*`, name);
+    },
+    requests: (source: string, day: number) => read(`requests:${source}:${day}`),
+
+    /** Save when the request limit was reached or passed. Returns whether it changed. */
+    setRequestLimit(active: boolean, now: number) {
+      return storage.transactionSync(() => {
+        if (active === read('requestLimitSince') > 0) return false;
+        write('requestLimitSince', active ? now : 0);
+        touchState();
+        return true;
+      });
     },
 
     /** Take a priority fee from the day's budget, or refuse it when it does not fit. */
