@@ -48,7 +48,7 @@ Expect 15 to 40 minutes (estimate). Start only when every condition holds:
 
 - The ID change is merged with green CI, and the working tree is that commit.
 - `just --no-dotenv test-deploy` passed for the scripts in that commit, and someone other than their author reviewed them.
-- The slots from purchase to settlement were measured on local validators. Eight conditions were valid and passed, including no load and one or two lost transactions. Under load the limit is not shown, because none of the three attempts was valid. If a valid condition fails, do not start stage 1 before the cause is known. A change of the 96-slot deadline needs an upgrade, whose temporary buffer of about 1.431 SOL does not fit into the total limit.
+- The slots from purchase to settlement were measured on local validators. Eight conditions were valid and passed, including no load and one or two lost transactions. Under load, the first three attempts were not valid. [The fourth](https://github.com/luster-finance/contracts/actions/runs/51247895995) was valid and passed: all 30 purchases settled, and the largest value was 21 slots with the finality wait taken out, with a limit of 48. Its result came at 13:45 JST on 2026-12-23. The owner had approved the start of stage 1 before it. If a valid condition fails, do not start stage 1 before the cause is known. A change of the 96-slot deadline needs an upgrade, whose temporary buffer of about 1.431 SOL does not fit into the total limit.
 - The owner approved stage 1.
 
 ### 1. Build for the new program ID
@@ -188,6 +188,20 @@ Anyone can then compare:
 
 `solana program dump <program ID> gacha.so` downloads the bytes. The build uses `Cargo.lock`, Agave 4.4.2, platform tools v1.57, `--arch v3` and Anchor 1.2.2. Whether another machine produces the same bytes has not been checked. While an upgrade authority exists, a match describes only the moment of the read.
 
+### Result of 2026-12-23
+
+Stage 1 ran from 13:25:29 to 13:29:30 JST without a stop or a rerun. Every cost equals its estimate:
+
+| Step | Time (JST) | Lamports |
+| --- | --- | --- |
+| Checks and buffer key | 13:25:29 to 13:25:47 | 0 |
+| Deployment and handover | 13:25:52 to 13:26:55 | 1,437,980,868, of which 6,504,893 are fees |
+| Pool and collection | 13:27:20 to 13:27:45 | 9,457,825 |
+| 100 coins in 20 transactions | 13:27:57 to 13:28:51 | 219,542,600 |
+| Total | | 1,666,981,293 |
+
+The finalized slot just before the deployment was 536103571. An indexer for this deployment starts there. At slot 536104456 the names, URIs and collection of all 100 coins matched the live metadata, the pool held all of them, and its root was the approved inventory hash. Purchases were closed with the reason `unconfigured`. The published values are [below](#after-stage-1).
+
 ## If stage 1 fails
 
 "Rerun" means the deploy command of step 3 with the same two paths. It reads the chain and continues. After an interruption it waits for a safe point. When it stops, it prints the current upgrade authority, the buffer address and the lamports in the buffer.
@@ -295,19 +309,19 @@ console.log({
 
 | Value | Result |
 | --- | --- |
-| Program ID | |
-| Program data address | |
-| Deployment transaction and slot | |
-| Handover transaction | |
-| Pool creation transaction | |
-| Pool address | |
-| Collection address | |
-| Payments configuration address | |
-| ECVRF configuration address | |
-| Inventory root (`inventoryRoot`) | |
-| Source commit | |
-| SHA-256 of `gacha.so` | |
-| Comparison with the source: commands, time and result | |
+| Program ID | `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6` |
+| Program data address | `CpxFYBoZi33sQSA8G9sqPat1URELQLZScmDK3itNxzr4` |
+| Deployment transaction and slot | `t4mpjoF4nhqjPVW3ijRBPZB5HqKzikRAYNkogSdMS9CdD3bqvnPL3WSguNb25uLuTNhnRZ4D386cpvp1KnN24oX`, 536103704 |
+| Handover transaction | `6nVfUCJFA4iyxyMydhK1EvyRQVCVozwFeSe6uBBFUQAzrrJJ3wowXtDDegG4PJUgNpMdyhqR7CxdkfjUxGAUpgr`, slot 536103744, to `2KTk6hE1Gvp8WEF8bqY74D74Xxdk4N9yAMz2xwLYxjWo` |
+| Pool creation transaction | `huCu3W2DBxptmTzHMkpbxGUmKei3xToPUa9hCKWNj57SynQXM4aFzJbUz3jkeqD9VupaxEzBRMHQukqybcRtHzD`, slot 536104020 |
+| Pool address | `FsgT28siLi3KPdoowNciQfgfVtBXXs9QV3n6xmxVXUMw` |
+| Collection address | `ZB2MdWm4LwGpuJqZLBBFyoN6tz1CLzD7bZEE8gin3pb` |
+| Payments configuration address | `AwHDVNPHkf2mTVbNaMD2yic3iVwxiRcKks16a6WQFBTr` |
+| ECVRF configuration address | `CtCivb3rFqBu9gat9rPsa8uRAwkaUd6EH6jZyQTk3coP`, created in stage 2 |
+| Inventory root (`inventoryRoot`) | `102751c72402de97d7a52c481f964ce196964ffa1b8f96864860d80337530251` |
+| Source commit | `5f2c8e35a773c09220bad0a7f049ccc28956f321` |
+| SHA-256 of `gacha.so` | `d499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407`, 555,576 bytes |
+| Comparison with the source: commands, time and result | The build of the source commit at 12:47 JST has this SHA-256. `deploy-gacha.ts verify` matched it with the finalized bytes at 13:26:59 JST. At 13:29:29 JST the file from `solana program dump` was identical to the build under `cmp`. The build machine was macOS on arm64. |
 
 To compare with the source, build the recorded commit as in step 1 of stage 1 and run `shasum -a 256 target/deploy/gacha.so`. Then run the `verify` command above with that hash. It reads the deployed bytes from the chain. State which machine type built it, because a second machine has not been checked.
 
