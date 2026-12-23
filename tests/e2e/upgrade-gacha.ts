@@ -70,7 +70,19 @@ assert(deployedBefore && deployedBefore.authority?.equals(admin.publicKey));
 assert.equal(sha256(deployedBefore.binary), target.previousSha256);
 const started = performance.now();
 const rent = (size: number) => connection.getMinimumBalanceForRentExemption(size, 'finalized');
-const before = await payerBalance();
+// The rehearsal can still have confirmed payments that are not finalized. They are not a cost of this stage.
+async function settledBalance() {
+  for (let i = 0; i < 90; i++) {
+    const [finalized, confirmed] = await Promise.all([
+      payerBalance(),
+      connection.getBalance(admin.publicKey, 'confirmed'),
+    ]);
+    if (finalized === confirmed) return finalized;
+    await Bun.sleep(500);
+  }
+  throw new Error('The earlier payments were not finalized');
+}
+const before = await settledBalance();
 const report = (fields: Record<string, unknown>) =>
   console.log(
     JSON.stringify({
