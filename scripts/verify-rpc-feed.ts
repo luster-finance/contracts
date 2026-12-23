@@ -28,10 +28,11 @@ const notifications = ['slotNotification', 'accountNotification', 'logsNotificat
 export async function verifyRpcFeed(
   { url, headers }: RpcEndpoint,
   print: (line: string) => void,
-  { connectMs = 10_000, watchMs = 25_000 } = {},
+  { connectMs = 10_000, watchMs = 25_000, silenceMs = SILENCE_MS } = {},
 ) {
   const accepted = new Set<number>();
   const counts = new Map<string, number>();
+  let slot = 0;
   let heardAt = 0;
   let longestPause = 0;
   // Bun's WebSocket takes headers, which the types of the browser do not know:
@@ -48,15 +49,19 @@ export async function verifyRpcFeed(
     };
   });
   if (opened) {
+    // The wait for the first slot counts too.
+    heardAt = performance.now();
     socket.onmessage = ({ data }) => {
       try {
-        const { id, result, method } = JSON.parse(String(data));
+        const { id, result, method, params } = JSON.parse(String(data));
         if (typeof id === 'number' && typeof result === 'number') accepted.add(id);
         if (typeof method !== 'string') return;
         counts.set(method, (counts.get(method) ?? 0) + 1);
-        if (method !== 'slotNotification') return;
+        // Like the worker, ignore a slot that repeats. A node that has stopped can still send it.
+        if (method !== 'slotNotification' || !(params.result.slot > slot)) return;
+        slot = params.result.slot;
         const now = performance.now();
-        if (heardAt) longestPause = Math.max(longestPause, now - heardAt);
+        longestPause = Math.max(longestPause, now - heardAt);
         heardAt = now;
       } catch {
         // An unreadable message is missing in the counts.
@@ -69,7 +74,7 @@ export async function verifyRpcFeed(
     clearTimeout(watching);
   }
   const stayed = opened && socket.readyState === WebSocket.OPEN;
-  if (heardAt) longestPause = Math.max(longestPause, performance.now() - heardAt);
+  longestPause = Math.max(longestPause, performance.now() - heardAt);
   socket.close();
 
   const results: [name: string, yes: boolean, count?: number][] = [
@@ -79,7 +84,7 @@ export async function verifyRpcFeed(
       const count = counts.get(name) ?? 0;
       return [name, count > 0, count];
     }),
-    [`a slot at least every ${SILENCE_MS / 1_000} seconds`, heardAt > 0 && longestPause <= SILENCE_MS],
+    [`a slot at least every ${SILENCE_MS / 1_000} seconds`, slot > 0 && longestPause <= silenceMs],
     ['connected until the end', stayed],
   ];
   for (const [name, yes, count] of results)

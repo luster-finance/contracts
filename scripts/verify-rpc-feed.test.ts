@@ -17,9 +17,14 @@ type Rpc = {
   refuses?: string;
   leavesOut?: string;
   closesEarly?: boolean;
+  /** When the node sends a slot, in milliseconds after the subscription, and which one. */
+  slots?: readonly (readonly [at: number, slot: number])[];
 };
 /** A node that answers every subscription and then sends one message of each kind. */
-async function run({ status, refuses, leavesOut, closesEarly }: Rpc = {}) {
+async function run(
+  { status, refuses, leavesOut, closesEarly, slots = [[0, 1]] }: Rpc = {},
+  times: { watchMs: number; silenceMs?: number } = { watchMs: 200 },
+) {
   const tokens: (string | null)[] = [];
   const sent: { id: number; method: string; params: unknown[] }[] = [];
   const server = Bun.serve({
@@ -37,7 +42,14 @@ async function run({ status, refuses, leavesOut, closesEarly }: Rpc = {}) {
         if (method === refuses) return void socket.send(JSON.stringify({ id, error: { message: key } }));
         socket.send(JSON.stringify({ id, result: id }));
         const notification = method.replace('Subscribe', 'Notification');
-        if (notification !== leavesOut) socket.send(JSON.stringify({ method: notification, params: {} }));
+        if (notification === leavesOut) return;
+        if (notification === 'slotNotification')
+          for (const [at, slot] of slots)
+            setTimeout(
+              () => socket.send(JSON.stringify({ method: notification, params: { result: { slot } } })),
+              at,
+            );
+        else socket.send(JSON.stringify({ method: notification, params: {} }));
         if (closesEarly) socket.close();
       },
     },
@@ -47,7 +59,7 @@ async function run({ status, refuses, leavesOut, closesEarly }: Rpc = {}) {
   const passed = await verifyRpcFeed(
     { url: `http://127.0.0.1:${server.port}/`, headers: { 'x-token': key } },
     (line) => lines.push(line),
-    { connectMs: 1_000, watchMs: 200 },
+    { connectMs: 1_000, ...times },
   );
   expect(lines.join()).not.toContain(key);
   expect(lines.join()).not.toContain('127.0.0.1');
@@ -88,6 +100,18 @@ test('a refused connection or subscription, a missing message and an early end a
     expect(lines).toContain(line);
     expect(lines).toHaveLength(9);
   }
+});
+
+test('the first slot can be late too, and a repeated slot is silence', async () => {
+  const times = { watchMs: 900, silenceMs: 500 };
+  const at = [0, 200, 400, 600, 800];
+  const line = 'a slot at least every 3 seconds: ';
+  for (const [slots, answer] of [
+    [at.map((ms, i) => [ms, i + 1] as const), 'yes'],
+    [[[700, 1]], 'no'],
+    [at.map((ms) => [ms, 1] as const), 'no'],
+  ] as const)
+    expect((await run({ slots }, times)).lines).toContain(line + answer);
 });
 
 test('the command names a bad setting without its value', async () => {
