@@ -30,12 +30,14 @@ export async function startHarness() {
   const chain = await createFakeChain(genesisHash);
   const calls: { host: string; method: string }[] = [];
   let intercept: Intercept = () => {};
+  let upgrade: (request: Request) => Response = () => new Response('', { status: 404 });
   const realFetch = globalThis.fetch;
   // The worker's outbound requests arrive at the global `fetch` of this process.
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const request = new Request(input, init);
     const { hostname } = new URL(request.url);
     if (hostname === '127.0.0.1' || hostname === 'localhost') return realFetch(input, init);
+    if (request.headers.get('upgrade') === 'websocket') return upgrade(request);
     const call = (await request.clone().json()) as Call;
     calls.push({ host: hostname, method: call.method });
     const replaced = await intercept(request, call);
@@ -72,6 +74,8 @@ export async function startHarness() {
     chain,
     calls,
     intercept: (next: Intercept) => void (intercept = next),
+    /** Answer the WebSocket connections of the worker. Without it they are refused. */
+    onUpgrade: (next: typeof upgrade) => void (upgrade = next),
     listen: () => server.listen(),
     /** Deploy with other settings. */
     deploy: (changes: Record<string, string> = {}, stored: Partial<typeof secrets> = {}) =>
