@@ -21,7 +21,7 @@ Values marked "estimate" were not measured on Devnet for this build. Stop and as
 | Stage 1 | 1,666,981,293 lamports | 2,348,640,400 lamports |
 | Stage 2 | 51,359,600 lamports | 51,359,600 lamports |
 | Both stages | 1,718,340,893 lamports | 2,400,000,000 lamports |
-| Purchase to settlement | Not measured on Devnet | 48 slots, or 72 after two lost transactions |
+| Purchase to settlement | Not measured on Devnet | See the [trial](#stage-2-settlement-worker-and-trial-purchases) |
 
 The size limit assumes 0.370 SOL for the pool and coins, the highest estimate. With that value both stages cost 1,859,340,468 lamports.
 
@@ -48,7 +48,7 @@ Expect 15 to 40 minutes (estimate). Start only when every condition holds:
 
 - The ID change is merged with green CI, and the working tree is that commit.
 - `just --no-dotenv test-deploy` passed for the scripts in that commit, and someone other than their author reviewed them.
-- The slots from purchase to settlement are within the limit. If they are not, do not start stage 1 before the cause is known. A change of the 96-slot deadline needs an upgrade, whose temporary buffer of about 1.431 SOL does not fit into the total limit.
+- The slots from purchase to settlement were measured on local validators. Eight conditions were valid and passed, including no load and one or two lost transactions. Under load the limit is not shown, because none of the three attempts was valid. If a valid condition fails, do not start stage 1 before the cause is known. A change of the 96-slot deadline needs an upgrade, whose temporary buffer of about 1.431 SOL does not fit into the total limit.
 - The owner approved stage 1.
 
 ### 1. Build for the new program ID
@@ -224,20 +224,27 @@ The guide of the settlement worker (`docs/SETTLER.md`, added with the worker) de
 1. Deploy the worker without secrets. It refuses every reservation.
 2. Generate and store its keys with the worker's own script. It passes them through standard input and prints only names and public keys. Record those.
 3. Store the RPC URL as a secret.
-4. Fund the fee payer from the official faucet with at most 829,600 lamports. If the faucet is unavailable, ask before using the admin's balance.
-5. Run the prover check and verify its proof against the recorded public key.
-6. Create the deployment ID, which is public: `openssl rand -hex 32`. Record it, and write it and the public key into `ECVRF_DEPLOYMENT_ID` and `ECVRF_PUBLIC_KEY` in `settler/wrangler.jsonc`.
-7. Register both. This cannot be undone or repeated:
+4. Run the prover check and verify its proof against the recorded public key.
+5. Create the deployment ID, which is public: `openssl rand -hex 32`. Record it, and write it and the public key into `ECVRF_DEPLOYMENT_ID` and `ECVRF_PUBLIC_KEY` in `settler/wrangler.jsonc`.
+6. Register both. This cannot be undone or repeated:
 
    ```sh
    bun scripts/enroll-ecvrf.ts <deployment ID> <public key> <prover check number> <proof>
    ```
 
-   [The script](../scripts/enroll-ecvrf.ts) verifies the proof of step 5 and compares the values with the settings of the worker before it uses the network. Then it checks the genesis hash, the payer, its balance and the pool admin, reads the signed transaction back, sends it, and compares the finalized account. If the same values are already registered, it sends nothing and succeeds. If others are, it stops.
-8. Repeat the read in step 5 of stage 1. `open` must now be `true`.
-9. Fill in the remaining settings and deploy the worker again from the same file.
+   [The script](../scripts/enroll-ecvrf.ts) verifies the proof of step 4 and compares the values with the settings of the worker before it uses the network. Then it checks the genesis hash, the payer, its balance and the pool admin, reads the signed transaction back, sends it, and compares the finalized account. If the same values are already registered, it sends nothing and succeeds. If others are, it stops.
+7. Repeat the read in step 5 of stage 1. `open` must now be `true`.
+8. Follow step 11 of the worker's guide: fill in the remaining settings, fund the fee payer and deploy the worker again from the same file. Take at most 829,600 lamports from the official faucet. If the faucet is unavailable, ask before using the admin's balance.
 
-Start the trial only after the Web quote service is live and issues quotes to nobody but the trial wallet and the owner's wallet. Buy five coins and confirm that each settles within the slot limit. For the sixth, set `REFUND_DRILL`, confirm the refund after the deadline and the claim, and then resume the worker as its guide describes. On 2026-12-23 one Devnet slot took about 0.24 seconds, so 96 slots are about 23 seconds.
+Start the trial only after the Web quote service is live and issues quotes to nobody but the trial wallet and the owner's wallet. Then follow step 12 of the worker's guide. Buy five coins, one at a time, and subtract the slot of each purchase from the slot of its settlement. Subtract nothing for the finality wait:
+
+| Result | Action |
+| --- | --- |
+| All five are at most 48 slots | Continue. |
+| One is 49 to 72 slots | Do not open reservations to buyers. Decide with the owner first. |
+| One is 73 slots or more, or is refunded after the deadline | The worker stops by itself. Find the cause before it is resumed. |
+
+For the sixth purchase, set `REFUND_DRILL`, confirm the refund after the deadline and the claim, and then resume the worker as its guide describes. On 2026-12-23 one Devnet slot took about 0.24 seconds, so 96 slots are about 23 seconds.
 
 After the last claim, return the rest of the trial wallet to the payer. Record the signature and the returned lamports, and report the total cost before and after the return.
 
