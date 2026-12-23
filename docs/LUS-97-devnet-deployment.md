@@ -60,7 +60,7 @@ bun run generate:clients
 just test-e2e | tee localnet.log
 ```
 
-The recorded localnet draws name the program, so take them again from the `observed` field of these lines in `localnet.log`: `ECVRF weighted finalized witness` goes to `tests/fixtures/ecvrf-localnet-proof.json`, and `ECVRF inventory finalized witness` is the observed draw of the fixed pool. Update the values in [the evidence](LUS-97-evidence.md) from both, then run `just verify`.
+The recorded localnet draws name the program, so take them again from the `observed` field of these lines in `localnet.log`: `ECVRF weighted finalized witness` goes to `tests/fixtures/ecvrf-localnet-proof.json`, and `ECVRF inventory finalized witness` goes to `tests/fixtures/ecvrf-localnet-fixed-proof.json`. Until both are replaced, the tests that replay them fail. Then run `just verify`. The hashes in [the evidence](LUS-97-evidence.md) belong to the build with the previous ID.
 
 Deploy from the operator's clone, because only that clone has `.env`. Do not change or copy `.env`. Bring the clone to the approved commit without discarding anything:
 
