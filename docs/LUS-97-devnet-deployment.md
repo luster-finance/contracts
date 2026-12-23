@@ -2,6 +2,8 @@
 
 This runbook puts the ECVRF program under a new program ID. It runs in two stages. Stage 1 creates the program, the pool and 100 coins. Stage 2 connects the settlement worker, registers its public key and makes six trial purchases. Each stage needs the owner's approval.
 
+**Both stages were carried out on 2026-12-23. Do not repeat them.** The results are [below](#values-to-publish-after-each-stage). The settings of the running worker are in [wrangler.jsonc](../settler/wrangler.jsonc), and its operation is in [its guide](SETTLER.md).
+
 | Identity | Address |
 | --- | --- |
 | New Gacha program | `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6` |
@@ -21,7 +23,7 @@ Values marked "estimate" were not measured on Devnet for this build. Stop and as
 | Stage 1 | 1,666,981,293 lamports | 2,348,640,400 lamports |
 | Stage 2 | 51,359,600 lamports | 51,359,600 lamports |
 | Both stages | 1,718,340,893 lamports | 2,400,000,000 lamports |
-| Purchase to settlement | Not measured on Devnet | See the [trial](#stage-2-settlement-worker-and-trial-purchases) |
+| Purchase to settlement | 12 to 19 slots, measured in eight purchases on Devnet on 2026-12-23 | See the [trial](#stage-2-settlement-worker-and-trial-purchases) |
 
 The size limit assumes 0.370 SOL for the pool and coins, the highest estimate. With that value both stages cost 1,859,340,468 lamports.
 
@@ -113,7 +115,7 @@ Keep the buffer key until stage 1 is verified. Without it an interrupted deploym
 bun scripts/gacha-devnet.ts metadata
 ```
 
-This reads the live collection, 100 names and 11 images. The inventory hash must be `102751c72402de97d7a52c481f964ce196964ffa1b8f96864860d80337530251`, as read on 2026-12-23. It depends on the program ID, because it covers the addresses of the coins. The names and hashes cannot be changed after the coins exist.
+This reads the live collection, 100 names and 11 images. The inventory hash must be `102751c72402de97d7a52c481f964ce196964ffa1b8f96864860d80337530251`, as read on 2026-12-23. It covers the serial number, the address and the metadata JSON of each of the 100 coins, but not `collection.json` or the bytes of the images. It depends on the program ID through the addresses. The names and hashes cannot be changed after the coins exist.
 
 ### 3. Deploy and hand the authority over
 
@@ -225,6 +227,8 @@ The deadline of the fixed pool is the constant `FIXED_TIMEOUT` in `programs/gach
 An upgrade needs a buffer of about 1.431 SOL for as long as it runs, which returns on success, and about 6,500,000 lamports in fees, which do not. A larger program also needs an extension of its data account. This script refuses upgrades. Prepare and approve one separately.
 
 ## Stage 2: settlement worker and trial purchases
+
+**Stage 2 was carried out on 2026-12-23. Do not repeat it.** A new deployment ID in step 5 would no longer match the registration, which cannot be changed, and the worker would refuse reservations. The registered values are [below](#after-stage-2).
 
 Expect 30 to 60 minutes up to the registration and 15 to 30 minutes for the trial (estimate). The wait for the Web quote service is not included. Start only when every condition holds:
 
@@ -347,11 +351,11 @@ console.log({ ticket: data.id, record, coin: position, settledSlot: slot, settle
 
 | Value | Result |
 | --- | --- |
-| Public key of the proofs | |
-| Deployment ID | |
-| Registration account (`ecvrfConfig`) | |
-| Registration transaction | |
-| Settled purchase: ticket address | |
-| Settled purchase: record address | |
-| Settled purchase: coin number | |
-| Settled purchase: slot and settlement transaction | |
+| Public key of the proofs | `65230824af49b0a0ad4e240743588ed525f9096a5bb1d790164cbb41fb29e453` |
+| Deployment ID | `3a50a4c1439ba524f8b8fed6547457f5219601dc364dff9443628873373d9552` |
+| Registration account (`ecvrfConfig`) | `CtCivb3rFqBu9gat9rPsa8uRAwkaUd6EH6jZyQTk3coP` |
+| Registration transaction | `616vtWrCt3UAEBEKLTCLPtmLbUeAfvtfshBc65YvmmMFdNo37xVNeSf7JJNDGsXB6eJ5KY8CUpUwvefGxNyNPogx`, slot 536119933 |
+| Settled purchase: ticket address | `8z84PBWZp4rokFaS3me2UJ4hJ5WHu6uPvPKYbuYLanoR` |
+| Settled purchase: record address | `6af4x1hsLPDPUVr9BMufsYmyoy8k8MGes2pePHscFEXw` |
+| Settled purchase: coin number | 83 |
+| Settled purchase: slot and settlement transaction | 536134316, `5hAR45WhAVN51GXsHfkFRpU6GYSX9SFbgqqk6VUsxYrCZ5UP2baFQXndRaXM96pYYUtNu4a9asrnNMECpGoLPfzf` |
