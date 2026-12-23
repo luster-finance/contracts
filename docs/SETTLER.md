@@ -97,7 +97,8 @@ Run every command from the repository root with a Wrangler login for the right a
 | 9. Write the values to register | Set `ECVRF_DEPLOYMENT_ID` and `ECVRF_PUBLIC_KEY`, and commit them | The enrollment script compares both with this file. |
 | 10. Register them with the pool | `scripts/enroll-ecvrf.ts`, which comes with the change of the program ID | The transaction is final. **It cannot be repeated or undone.** |
 | 11. Fill in the rest and fund the fee payer | Set `SETTLER_FEE_PAYER_ADDRESS` and the remaining variables, send the approved amount to that address, and run `W deploy` | `invalid-setting` no longer appears, and `status` answers `open`. |
-| 12. Measure the CPU time | See below | Both values stay well below the limit. |
+| 12. Make five test purchases | Buy one draw at a time. For each, subtract the slot of the purchase from the slot of its settlement. Subtract nothing for the finality wait. | All five are settled, and each total is at most 48. Otherwise keep reservations closed to buyers. This checks what the local measurement under load could not show. |
+| 13. Measure the CPU time | See below | Both values stay well below the limit. |
 
 A cron change reaches every location within 15 minutes, and the cron runs every ten minutes. Wait up to 25 minutes for a log line of step 4, 6 or 8 before you look for a fault.
 
@@ -161,12 +162,16 @@ The settlement of a purchase must happen within 96 slots, so a purchase that is 
 
 `bun run test:settler` runs the bundled worker in `workerd` with a stand-in for web and for the RPC. It carries the recorded purchase through a settlement and through a refund drill, and covers the alarm, a restart that keeps the storage, the conditional R2 write and the log lines. `scripts/wrangler-local.sh` keeps Wrangler's files inside `.demo/`. After a change to `settler/wrangler.jsonc`, run `bun run generate:settler-types`.
 
-The label `measure-settlement` on a pull request measures the slots from purchase to settlement on local validators. [Conditions and limits](../scripts/settlement-slots.ts)
+### Slots from purchase to settlement
 
-- **Runs that count.** The first run, a second one for the conditions it left open, and a third one for `load` alone. The validator setting cannot change inside a run, so each later run was added after results were known. The report gives the times and reasons. The label is added again once for each.
-- **Attempts.** Each condition has at most three, and each run is one attempt. The first valid attempt decides, and the report keeps every attempt.
-- **Repeating.** Nothing is repeated after the third run, and nothing after a condition has failed.
-- **Stopped attempts.** One that stops after the slot of a purchase was saved has failed. One that stops earlier is not valid, unless the outcome of its purchase is unknown, which is a failure. If an attempt leaves no complete result, look in its log for an accepted purchase and write what you find into the pull request.
-- **Cores under load.** In `load`, the validator has half of the cores to itself. The settler shares the other half with the whole load, and the attempt counts only if that half was at least 80% busy on average.
+Ten conditions were measured on local validators on 2026-12-23. [Conditions and limits](../scripts/settlement-slots.ts)
 
-The results of attempt 1 are in `docs/settlement-slots/` as they were uploaded, and those of attempt 2 in its folder `second-run/`. An `archive.json` in each names the run, artifacts and SHA-256. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally. `load` needs Linux and four cores.
+- **Eight conditions passed.** The largest adjusted value was 19 slots normally, with a limit of 48, and 47 after one or two lost sends, with a limit of 72. The five conditions without a limit ended every purchase with a settlement or a claimed refund.
+- **Under load, a settlement within 48 slots is not shown.** All three attempts of `load` were not valid, because the validator's slots were too long. The third one had one purchase at 241.1 ms per slot, with 240 allowed. None of its 90 purchases exceeded 48 or stayed open, but attempts that are not valid prove nothing. A fourth and last attempt was decided at 12:49 JST, after these results. It lets the load run for 60 seconds before the first purchase, and it has not been made.
+- `idle-devnet` is informative.
+
+The first deployment therefore checks five test purchases on Devnet.
+
+The measured commits are `e25c183`, `7c849e6` and `0d29553`. Their settler is the one in this repository. Since then, the program ID in `client/` and in the program has changed, and nothing else in either that the settler uses. The measurement was not repeated with the new ID.
+
+The results are in `docs/settlement-slots/`, `second-run/` and `third-run/` as they were uploaded. An `archive.json` in each names the run, artifacts and SHA-256. The report lists every purchase, the reasons for each later run and the times of all decisions: `bun scripts/measure-settlement.ts report docs/settlement-slots docs/settlement-slots/second-run docs/settlement-slots/third-run <output directory>`. The label `measure-settlement` on a pull request makes that last attempt. Do not rerun its job. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally. `load` needs Linux and four cores.

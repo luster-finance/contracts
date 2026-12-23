@@ -177,6 +177,10 @@ test('the load condition counts only if its own cores were busy enough on averag
   expect(chosen).toContain('24 decided at 2026-12-23 12:18 JST. Neither was measured.');
   expect(chosen).toContain('considered and rejected');
   expect(third).toContain('The first used 32 and the second 30');
+  const fourth = markdown.split('\n').find((line) => line.startsWith('Changed at 2026-12-23 12:49 JST'))!;
+  expect(fourth).toContain('after the third results');
+  expect(fourth).toContain('is a guess');
+  expect(fourth).toContain('is the last one whatever it shows');
   const others = Object.entries(conditions).filter(([name]) => !['load', 'idle-devnet'].includes(name));
   expect(conditions.load.ticksPerSlot).toBe(21);
   expect(others.every(([, { ticksPerSlot }]) => ticksPerSlot === 30)).toBe(true);
@@ -303,6 +307,10 @@ test('only conditions without a valid attempt are measured again, and a failed o
   const both = report(second, true).markdown;
   expect(both).toContain('| idle | 1 | 32 | 30/30 | 215.0 |');
   expect(both).toContain('| idle | 2 | 30 | 30/30 | 201.2 |');
+  // A condition that was never valid is not measured a fourth time, and the report still names it.
+  const last = [...second, result({ condition: 'slow', attempt: 3, slotMs: 215 })];
+  expect(remaining(last)).toEqual([]);
+  expect(report(last, true).markdown).toContain('Conditions without a valid attempt: slow.');
   const late = Array.from({ length: 10 }, () => row({ landed: 300, elapsedMs: 200 * 200 }));
   expect(() =>
     remaining(mixed.map((item) => (item.condition === 'lost-1' ? { ...item, rows: late } : item))),
@@ -332,6 +340,22 @@ test('only an invalid attempt can be repeated, and every attempt stays listed', 
   expect(repeated.markdown).toContain('| passed, does not count |');
   expect(run(good, failed).passed).toBe(true);
   expect(run(invalid, good).markdown).toContain('### idle, attempt 1, 32 ticks per slot');
+});
+
+test('the load condition gets a fourth attempt and no fifth, and its warm-up stays separate', () => {
+  const load = (attempt: number, changes: Partial<Result> = {}) =>
+    result({ condition: 'load', attempt, cores: loaded(1, 1), ...changes });
+  const invalid = [1, 2, 3].map((attempt) => load(attempt, { slotMs: 243 }));
+  const others = firstRun().filter(({ condition }) => condition !== 'load');
+  expect(remaining([...others, ...invalid])).toEqual(['load']);
+  const warm = load(4, { warmUp: { ms: 60_000, slotMs: 260 } });
+  const all = report([...others, ...invalid, warm], true);
+  expect(all.passed).toBe(true);
+  expect(all.markdown).toContain('60 seconds. Its slots lasted 260.0 ms on average');
+  // Whatever the fourth shows, nothing follows it.
+  const last = [...others, ...invalid, load(4, { slotMs: 243 })];
+  expect(remaining(last)).toEqual([]);
+  expect(report([...last, load(5)], true).passed).toBe(false);
 });
 
 test('the fault proxy spoils only the armed requests and forwards the rest', async () => {

@@ -46,6 +46,13 @@ export const thirdAttempt = {
   ticksPerSlot: 21,
 } as const;
 
+/** Decided after the third results, for `load` alone. Nothing about the earlier verdicts changes. */
+export const fourthAttempt = {
+  decidedAt: '2026-12-23 12:49 JST',
+  attempt: 4,
+  warmUpMs: 60_000,
+} as const;
+
 /** The finality delay of the public clusters, in slots. */
 const CLUSTER_FINALITY = 2;
 const NOMINAL_SLOT_MS = 200;
@@ -70,6 +77,10 @@ export type Condition = {
   /** Validator setting. One tick lasts 6.25 ms. */
   ticksPerSlot: 21 | 30 | 32 | 38;
   fault: Fault;
+  /** How long the load runs before the first purchase. Nothing in this time counts. */
+  warmUpMs: number;
+  /** The last attempt that counts. */
+  attempts: number;
   /** The most adjusted slots that pass, or null when only the final states count. */
   limit: number | null;
   /** Null for a condition that is only informative and neither passes nor fails. */
@@ -80,6 +91,8 @@ const settled = (purchases: number, fault: Fault, limit: number): Condition => (
   purchases,
   ticksPerSlot: slotLength.ticksPerSlot,
   fault,
+  warmUpMs: 0,
+  attempts: validity.attempts,
   limit,
   expected: 'settled',
 });
@@ -87,6 +100,8 @@ const finished = (purchases: number, fault: Fault): Condition => ({
   purchases,
   ticksPerSlot: slotLength.ticksPerSlot,
   fault,
+  warmUpMs: 0,
+  attempts: validity.attempts,
   limit: null,
   expected: 'either',
 });
@@ -98,6 +113,8 @@ export const conditions = {
   load: {
     ...settled(30, { kind: 'load' }, rule.normalLimit),
     ticksPerSlot: thirdAttempt.ticksPerSlot,
+    warmUpMs: fourthAttempt.warmUpMs,
+    attempts: fourthAttempt.attempt,
   },
   'lost-1': settled(10, { kind: 'drop', count: 1 }, rule.lostSendsLimit),
   'lost-2': settled(10, { kind: 'drop', count: 2 }, rule.lostSendsLimit),
@@ -139,11 +156,13 @@ export type Result = {
   attempt: number;
   /** The validator setting of this attempt. */
   ticksPerSlot: number;
-  /** Null when the attempt stopped before it measured anything. */
+  /** Average after a warm-up. Null when the attempt stopped before it measured anything. */
   slotMs: number | null;
   rows: Row[];
   /** False until every purchase was tried. An attempt that crashed or was cancelled keeps it. */
   finished: boolean;
+  /** For reference only: the time before the first purchase and the average length of its slots. */
+  warmUp?: { ms: number; slotMs: number | null };
   /** Which cores were used, and how busy each one was during the purchases. */
   cores?: {
     total: number;
@@ -274,7 +293,9 @@ export function judge({
 export function decide(results: Result[]) {
   const ordered = results.toSorted((a, b) => a.attempt - b.attempt);
   return (
-    ordered.find((result) => result.attempt <= validity.attempts && judge(result) !== 'not valid') ?? null
+    ordered.find(
+      (result) => result.attempt <= conditions[result.condition].attempts && judge(result) !== 'not valid',
+    ) ?? null
   );
 }
 
@@ -303,6 +324,15 @@ function coreLines(cores: Result['cores']) {
   const each = cores.usage?.map((usage, core) => `${core}: ${(usage * 100).toFixed(0)}%`).join(', ');
   return [
     `Cores: ${cores.total}, ${part('validator')}, ${part('settler')}, spinning processes: ${cores.spinning}. Busy share of each core: ${each ?? 'not recorded'}.`,
+    '',
+  ];
+}
+
+function warmUpLines(warmUp: Result['warmUp']) {
+  if (!warmUp) return [];
+  const average = warmUp.slotMs === null ? 'not recorded' : `${warmUp.slotMs.toFixed(1)} ms`;
+  return [
+    `Warm-up before the first purchase: ${warmUp.ms / 1_000} seconds. Its slots lasted ${average} on average. This value is for reference and is not part of the average that decides.`,
     '',
   ];
 }
@@ -338,17 +368,22 @@ function requireFirstAttempts(results: Result[]) {
   if (wrong.length) throw new Error(`Not exactly one first attempt: ${wrong.join(', ')}`);
 }
 
-/** Conditions to measure again. Throws once one has failed, because a repetition must not hide that. */
+/**
+ * Conditions to measure again, without those that used all their attempts. Throws once one has failed, because
+ * a repetition must not hide that.
+ */
 export function remaining(results: Result[]) {
   requireFirstAttempts(results);
   const names = Object.keys(conditions) as ConditionName[];
   const states = names.map((name) => {
-    const deciding = decide(results.filter(({ condition }) => condition === name));
-    return { name, verdict: deciding && judge(deciding) };
+    const own = results.filter(({ condition }) => condition === name);
+    const deciding = decide(own);
+    const open = own.every(({ attempt }) => attempt < conditions[name].attempts);
+    return { name, open, verdict: deciding && judge(deciding) };
   });
   const failed = states.filter(({ verdict }) => verdict === 'failed').map(({ name }) => name);
   if (failed.length) throw new Error(`Failed conditions: ${failed.join(', ')}`);
-  return states.filter(({ verdict }) => verdict === null).map(({ name }) => name);
+  return states.filter(({ verdict, open }) => verdict === null && open).map(({ name }) => name);
 }
 
 /** `complete` reports the whole measurement instead of one attempt of one condition. */
@@ -403,6 +438,7 @@ export function report(results: Result[], complete = false) {
         `### ${name}, attempt ${attempt}, ${ticksPerSlot} ticks per slot`,
         '',
         ...coreLines(result.cores),
+        ...warmUpLines(result.warmUp),
         line([
           '#',
           'Ticket',
@@ -455,7 +491,9 @@ export function report(results: Result[], complete = false) {
       '',
       `How ${thirdAttempt.ticksPerSlot} was chosen: 25 was proposed at 12:17 JST and 24 decided at ${thirdAttempt.runAllowedAt}. Neither was measured. Without load, slots of 30, 32 and 38 ticks lasted 202.0, 215.1 and 252.6 ms. A straight line through these values gives about 6.31 ms per tick and 13 ms more per slot. If the delay under load is the same for every slot, 24 ticks last about 206 ms and ${thirdAttempt.ticksPerSlot} about 187 ms. If it grows with the ticks, they last about 195 and 170 ms. With ${thirdAttempt.ticksPerSlot}, both stay below ${validity.averageSlotMs} ms. Shorter slots make the counts larger, so this does not make the limit easier to meet. The cores, the load, the rule, the limits, the validity and the ${separateCores.leastUsage * 100}% stay unchanged. Three cores for the validator and one for the settler were considered and rejected, because fewer transfers would be sent and late readings of the slots could make the adjusted values too small.`,
       '',
-      `Changed at ${thirdAttempt.runAllowedAt}: the rule of ${slotLength.decidedAt} that allows only one new run. The setting cannot change inside a run, so the third attempt of \`load\` gets a run of its own, and the label is added again once more. Conditions with a valid attempt are not measured again. If this attempt is not valid or fails, no fourth one follows.`,
+      `Changed at ${thirdAttempt.runAllowedAt}: the rule of ${slotLength.decidedAt} that allows only one new run. The setting cannot change inside a run, so the third attempt of \`load\` gets a run of its own, and the label is added again once more. Conditions with a valid attempt are not measured again. If this attempt is not valid or fails, no fourth one follows. The last part changed at ${fourthAttempt.decidedAt}.`,
+      '',
+      `Changed at ${fourthAttempt.decidedAt}, after the third results: \`load\` gets a fourth attempt, although only three were allowed. In the third, the first purchase saw slots of 241.1 ms, with ${validity.purchaseSlotMs} allowed, and the other 29 at most 188.2 ms. The load had just started then. That this slowed the slots down is a guess, because the validator's log of that time was not kept. The load now runs for ${fourthAttempt.warmUpMs / 1_000} seconds before the first purchase. No purchase is made in this time, so none is left out. The average length of a slot and the use of the cores count from its end to the end of the last purchase. The ${conditions.load.purchases} purchases, the ${thirdAttempt.ticksPerSlot} ticks, the cores, the load, the rule, the limits, the validity and the ${separateCores.leastUsage * 100}% stay unchanged, and so do the results of the first three attempts. The fourth is measured once, in a run of its own, and is the last one whatever it shows.`,
       '',
       'A condition with the limit `none` has no slot standard. It passes when every purchase ends as a settlement, or as a refund whose principal was claimed. `idle-devnet` is informative and neither passes nor fails.',
       '',

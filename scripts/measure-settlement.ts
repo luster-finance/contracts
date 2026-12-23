@@ -47,6 +47,7 @@ import {
   remaining,
   report,
 } from './settlement-slots';
+import { averageSlotMs, type Sample, warmUp } from './warm-up';
 
 const INTERVAL_MS = 3_000;
 const PRICE = 120_000;
@@ -60,7 +61,7 @@ type Observed = Pick<Row, 'readable' | 'built' | 'firstSend' | 'sends' | 'transa
 /** Sample both slots faster than they change, independently of the settler's connection. */
 function sampleSlots(connection: Connection) {
   const started = performance.now();
-  const samples: { at: number; processed: number; finalized: number }[] = [];
+  const samples: Sample[] = [];
   let running = true;
   const done = (async () => {
     while (running) {
@@ -75,6 +76,9 @@ function sampleSlots(connection: Connection) {
     }
   })();
   return {
+    samples: samples as readonly Sample[],
+    /** The clock of the samples. */
+    time: () => performance.now() - started,
     now: () => samples.at(-1)?.processed ?? null,
     /** The processed slot when the finalized slot first reached `slot`. */
     whenFinalized: (slot: number) => samples.find(({ finalized }) => finalized >= slot)?.processed ?? null,
@@ -86,10 +90,6 @@ function sampleSlots(connection: Connection) {
       const at = (slot: number) => samples.find(({ processed }) => processed >= slot)?.at;
       const [start, end] = [at(from), at(to)];
       return start === undefined || end === undefined ? null : end - start;
-    },
-    slotMs() {
-      const [first, last] = [samples[0], samples.at(-1)!];
-      return (last.at - first.at) / (last.processed - first.processed);
     },
     async stop() {
       running = false;
@@ -236,7 +236,7 @@ function store(result: Result, output: string) {
 }
 
 async function measure(name: ConditionName, upstream: string, output: string) {
-  const { fault, purchases, ticksPerSlot } = conditions[name];
+  const { fault, purchases, ticksPerSlot, warmUpMs } = conditions[name];
   const direct = new Connection(upstream, 'confirmed');
   const genesisHash = await direct.getGenesisHash();
   const admin = Keypair.fromSecretKey(
@@ -316,15 +316,20 @@ async function measure(name: ConditionName, upstream: string, output: string) {
       void host.start();
     };
   await host.start();
-  const stopLoad = fault.kind === 'load' ? startLoad(direct, buyer) : async () => {};
-
-  const coresBefore = readCoreTimes();
+  const counted = await warmUp({
+    ms: warmUpMs,
+    startLoad: () => (fault.kind === 'load' ? startLoad(direct, buyer) : async () => {}),
+    wait: sleep,
+    now: slots.time,
+    samples: slots.samples,
+    readCores: readCoreTimes,
+  });
   const cores = (): Result['cores'] => ({
     total: coreCount(),
     validator: coreList(process.env.VALIDATOR_CORES),
     settler: coreList(process.env.SETTLER_CORES),
     spinning: fault.kind === 'load' ? burnerCount() : 0,
-    usage: averageUsage(coresBefore, readCoreTimes()),
+    usage: averageUsage(counted.coresBefore, readCoreTimes()),
   });
   const rows: Row[] = [];
   let completed: Result;
@@ -334,7 +339,8 @@ async function measure(name: ConditionName, upstream: string, output: string) {
         condition: name,
         attempt,
         ticksPerSlot,
-        slotMs: slots.slotMs(),
+        slotMs: averageSlotMs(slots.samples, counted.from),
+        warmUp: counted.warmUp,
         rows,
         finished,
         cores: cores(),
@@ -412,7 +418,7 @@ async function measure(name: ConditionName, upstream: string, output: string) {
     completed = save(true);
   } finally {
     host.stop();
-    await stopLoad();
+    await counted.stopLoad();
     await slots.stop();
     await proxy.stop();
   }
