@@ -89,6 +89,9 @@ export function createEcvrfWatch(ports: Ports) {
       await setWithin();
     },
 
+    /** Bring the next pass forward to one interval from now. */
+    soon: setWithin,
+
     async wake() {
       await alarm.set(clock.now() + intervalMs());
       check();

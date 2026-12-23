@@ -58,6 +58,7 @@ function fixture() {
     recovered: true,
     duringBalance: null as null | (() => void | Promise<void>),
     duringAlarm: null as null | (() => void),
+    duringRecover: null as null | (() => Promise<void>),
     background: [] as Promise<void>[],
     feed: null as null | (Omit<NonNullable<FeedState>, 'until'> & { until?: number }),
     feedLostAt: 0,
@@ -93,6 +94,7 @@ function fixture() {
         },
         async recover() {
           s.recoveries++;
+          await s.duringRecover?.();
           return s.recovered;
         },
         async resume(ticket) {
@@ -1315,6 +1317,24 @@ test('a failed read after the last reservation is repeated until it shows no pur
   s.now = s.alarm!;
   await service.wake();
   expect(s.passes).toBe(passes + 1);
+});
+
+test('news of the feed that arrives after the last read of a pass keeps its own alarm', async () => {
+  const f = fixture();
+  const { s } = f;
+  const service = f.boot();
+  await service.reserve(f.request(1));
+  s.now += 151_000;
+  s.duringRecover = async () => {
+    // The scan runs next to the read of the pool and ends after it.
+    await Bun.sleep(1);
+    expect(s.reads.head).toBe(1);
+    s.feed = { since: s.now, purchase: true };
+    s.alarm = s.now;
+  };
+  await service.wake();
+  expect(s.recoveries).toBe(1);
+  expect(s.alarm! - s.now).toBeLessThanOrEqual(3_000);
 });
 
 test('an answer that contradicts fresh news of the feed does not end the watch', async () => {

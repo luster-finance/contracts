@@ -613,7 +613,12 @@ export function createPoolService(ports: Ports) {
   return {
     ...api,
     /** One alarm. The watch sets the next one before anything can fail. */
-    wake: () => watch.wake(),
+    async wake() {
+      await watch.wake();
+      // News that arrived after the read of this pass has set the alarm, but the end of the pass can replace it.
+      const seen = feed.state();
+      if (!accepted() && seen && hasNews(seen, poolReadAt)) await watch.soon();
+    },
     /** Restart a pool whose alarm or saved state was lost, and apply a new configuration. */
     async kick() {
       await watch.start();
