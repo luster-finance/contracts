@@ -29,7 +29,7 @@ const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
 const sysvars = new PublicKey('Sysvar1111111111111111111111111111111111111');
 const slotHashes = 'SysvarS1otHashes111111111111111111111111111';
 const coder = new BorshCoder(idl as unknown as anchor.Idl);
-const payments = new BorshCoder(paymentsIdl as unknown as anchor.Idl);
+const paymentCoder = new BorshCoder(paymentsIdl as unknown as anchor.Idl);
 const hex = (value: string) => Array.from(Buffer.from(value, 'hex'));
 const tag = (name: string) => createHash('sha256').update(`global:${name}`).digest().subarray(0, 8);
 const tags = { settle: tag('settle_ecvrf'), refund: tag('refund_ecvrf'), claim: tag('claim_payment') };
@@ -40,6 +40,8 @@ export const recordedSeed = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703
 export const recordedPurchase = {
   ticket: purchased.ticket,
   buyer: purchased.buyer,
+  treasury: purchased.proceeds,
+  amount: Number(purchased.amount),
   deployment: purchased.deployment,
   publicKey: purchased.publicKey,
   slotHash: purchased.slotHash,
@@ -79,6 +81,7 @@ export async function createFakeChain(genesisHash: string) {
     accounts: [poolAddress.toBase58()],
   });
   const sent: { signature: string; purpose: Purpose }[] = [];
+  const payments: { recipient: string; amount: number; slot: number }[] = [];
   /** Sends that reach nobody, as if the reply and the transaction were both lost. */
   let dropped = 0;
 
@@ -137,7 +140,7 @@ export async function createFakeChain(genesisHash: string) {
       });
     if (address === paidConfigAddress.toBase58())
       return {
-        data: await payments.accounts.encode('PaidConfig', {
+        data: await paymentCoder.accounts.encode('PaidConfig', {
           admin: buyer,
           quote_signer: buyer,
           treasury: new PublicKey(purchased.proceeds),
@@ -243,9 +246,11 @@ export async function createFakeChain(genesisHash: string) {
       if (state.state !== 'Pending' || now < deadline) return { InstructionError: [0, { Custom: 7017 }] };
       states.push({ ...next, state: 'Refunded' });
     } else {
-      if (state.state === 'Pending' || state.claimed || address(3) !== purchased.buyer)
+      const recipient = state.state === 'Won' ? purchased.proceeds : purchased.buyer;
+      if (state.state === 'Pending' || state.claimed || address(3) !== recipient)
         return { InstructionError: [0, { Custom: 7017 }] };
       states.push({ ...next, claimed: true });
+      payments.push({ recipient, amount: Number(purchased.amount), slot: now });
     }
     return null;
   }
@@ -345,6 +350,7 @@ export async function createFakeChain(genesisHash: string) {
     answer,
     slot,
     sent,
+    payments,
     moveTo,
     drop: (count: number) => void (dropped = count),
     state: () => at(slot()),

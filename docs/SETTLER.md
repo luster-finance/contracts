@@ -1,6 +1,6 @@
 # Settlement worker
 
-`luster-settler` settles fixed-pool purchases paid in SOL. Web reserves each purchase through a Service Binding before it signs the quote. The worker has no route, no `workers.dev` address and no preview URL. [File map](STRUCTURE.md#fixed-pool-settlement-off-chain)
+`luster-settler` settles fixed-pool purchases paid in SOL and sends the principal of finalized wins to the treasury recorded in each ticket. Web reserves each purchase through a Service Binding before it signs the quote. The worker has no route, no `workers.dev` address and no preview URL. [File map](STRUCTURE.md#fixed-pool-settlement-off-chain)
 
 Everyone can request a quote, so unused reservations must not close the pool. [What reservations hold back](#what-reservations-hold-back) lists the limits that remain.
 
@@ -58,7 +58,7 @@ One settled purchase makes 49 requests, counted in [settlement.harness.ts](../se
 | Refunded without a landed settlement | 10,000, for the refund and the claim |
 | Most expensive                       | 30,000, for two transactions each    |
 
-A settlement that expires without a readable status counts as paid. After two, only the refund follows. A refund or claim that expires is always repeated, because lost sends alone must not hold back the buyer's money. Its fees stay limited: the contract allows a refund while the ticket is pending and a claim while it is unclaimed. One that passed its preflight therefore fails on chain only after another one succeeded, and then nothing is repeated.
+A settlement that expires without a readable status counts as paid. After two, only the refund follows. A refund or buyer claim that expires is repeated, because lost sends alone must not hold back the buyer's money. The contract allows a refund while the ticket is pending and a claim while it is unclaimed. If another sender finishes first, the worker observes the completed state.
 
 **Remaining risk.** If the RPC keeps reporting a false preflight, the transactions fail on chain and their status stays unreadable, each repeat costs a fee. The wait between them doubles from 10 seconds to 10 minutes, so this costs up to 65,000 lamports in the first hour and 710,000 in 24 hours, by calculation. The 500,000 lamports above the minimum would last about 17 hours. This is accepted on Devnet: nothing is paid twice, new purchases are refused meanwhile, and anyone can send the refund and the claim. Decide again before another cluster.
 
@@ -151,6 +151,16 @@ To change the limit, edit `RPC_DAILY_REQUESTS` and run `W deploy`. Below 2,750 t
 | Reservations without a gap, all day | about 4,200 a day together with the first two rows. Up to about 300 more if they come in groups with pauses. About 7,000 if the feed never connects |
 
 These are calculated, except for the counts of one settlement and one refund. On the deployed worker, an hour with one unused reservation every 100 seconds took 1,262 requests, and one purchase 76 to 84. Both were measured on 2026-12-23 with the version before LUS-184. The limit is therefore reached by about (limit − 430) ÷ 95 separate purchases.
+
+#### Winner proceeds
+
+After finalized settlement, the worker sends one `ClaimPayment` per ticket using the treasury saved at purchase. It reuses the finalized ticket read when possible and confirms the payment from finalized chain state. It reuses the signed transaction on an ambiguous send. If someone else claimed first, the worker marks the ticket complete from the chain. This work has its own alarm time and does not count as an unfinished purchase. An upgrade adds SQLite columns and queues older settled tickets, preserving their settlement and publication state.
+
+Proceeds get up to 180 requests per UTC day for discovery, sends, retries and reconciliation. Each pass reserves up to eight requests and stops before exceeding that allowance. A pass needs room for the requests already used, the pass, 2,750 requests for reservations, 200 for each unfinished purchase or deferred buyer refund, and 9,847 multiplied by the fraction of the UTC day remaining. The 9,847 is the largest case without claims in [the 24-hour model](../settler/reservation-budget.test.ts), with pauses, 48 attempted purchases and a refused feed. These shares fit within the same 10,000-request limit. The worker reads the fee payer balance before sending and preserves the full reserve for reservations, settlements and buyer refunds. A possible fee invalidates the cached balance.
+
+The normal target is 60 seconds when the RPC and fee reserves allow the send. When either reserve is tight, saved claims wait and become eligible again in purchase order. Repeated winner failures are logged and do not stop purchases. The `winner-claims-overdue` event gives the pending count and oldest queue time once per UTC day when the oldest entry has waited more than 48 hours. For migrated or rediscovered tickets, age starts when the worker first queues the claim.
+
+Refunds and their claims retain priority. If a claim fails with `InsufficientFundsForRent` naming the buyer's account, the worker saves `deferred_zero_balance`, logs it and periodically retries without adding a `limit` incident. The existing `refunded` incident still applies when the refund is finalized. Resuming that incident keeps the deferred claim.
 
 #### Unused reservations
 
@@ -366,7 +376,7 @@ The request limit is not an incident. It appears as `requestLimitSince` in the s
 2. Set `MANUAL_STOP` to `1`, empty `REFUND_DRILL` and run `D`.
 3. Compare the copy with the chain before you end the manual stop.
 
-The worker finds pending purchases and unclaimed refunds on chain. It does not look for settled draws without a record. While only a record is missing, the second RPC is read once a minute, so an unreadable one can stay unread in the 512 slots.
+The worker finds pending purchases, unclaimed refunds and unclaimed fixed-pool SOL wins on chain. Rediscovered wins are queued for payment without recreating their public records. While only a record is missing, the second RPC is read once a minute, so an unreadable one can stay unread in the 512 slots.
 
 `MANUAL_STOP` set to `1` stops reservations until it is empty again. An automatic stop stays in place either way.
 

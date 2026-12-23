@@ -5,6 +5,7 @@ import { PublicKey } from '@solana/web3.js';
 import { gachaProgram, poolAddress, type EcvrfAdmission } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json';
 import type { DrawOutcome } from '../scripts/ecvrf-check';
+import { newJob } from '../scripts/ecvrf-settlement';
 import {
   createEcvrfSettler,
   RpcFailure,
@@ -12,7 +13,7 @@ import {
   type SettlementChain,
 } from '../scripts/ecvrf-settler';
 import { createPoolFeed, type FeedSocket } from './feed';
-import { LATE_SLOTS, REQUESTS_PER_SETTLEMENT } from './guard';
+import { LATE_SLOTS, REQUESTS_PER_SETTLEMENT, WINNER_REQUESTS_PER_DAY } from './guard';
 import { createPoolService, utcDay } from './service';
 import { openSqliteHost } from './sqlite-host';
 import { createPoolStore } from './store';
@@ -75,6 +76,9 @@ type Plan = {
   /** Slots by which one of the two messages about each purchase arrives after the other. */
   accountLate?: number;
   logsLate?: number;
+  wins?: boolean;
+  backlog?: number;
+  buyFrom?: number;
 };
 
 /** The size of real messages, because the provider bills it. */
@@ -145,6 +149,9 @@ async function run({
   feed: mode = 'works',
   from = 0,
   hours = 24,
+  wins = false,
+  backlog = 0,
+  buyFrom = from,
   buyAt,
   lost = [],
   ends,
@@ -160,6 +167,9 @@ async function run({
   let lastEvent = begin;
   let sent = 0;
   const events: { at: number; code: string }[] = [];
+  const admitted: number[] = [];
+  const competingPurchases = new Set<string>();
+  const pending: Promise<void>[] = [];
   const tickets: Ticket[] = [];
   const statuses = new Map<string, { slot: number; error: null }>();
   const store = createPoolStore(openSqliteHost());
@@ -185,6 +195,20 @@ async function run({
       deadlineSlot: ticket.accepted + 96,
     },
   });
+  for (let i = 0; i < backlog; i++) {
+    const ticket = {
+      id: `old${i}`,
+      accepted: i + 1,
+      settled: i + 20,
+      refunded: Infinity,
+      claimed: Infinity,
+    };
+    tickets.push(ticket);
+    await store.settlement.save(
+      { ...newJob(view(ticket).purchase), finished: true, outcome: 'settled', claimState: 'pending' },
+      { recoveredWin: true },
+    );
+  }
 
   // The whole settlement is counted when its ticket is first read, so its other calls are free here.
   const chain: SettlementChain = {
@@ -221,7 +245,7 @@ async function run({
       const early = at < ticket.accepted + 96;
       if (purpose === 'settle' && state === 'pending' && early) ticket.settled = at;
       else if (purpose === 'refund' && state === 'pending' && !early) ticket.refunded = at;
-      else if (purpose === 'claim' && state === 'refunded') ticket.claimed = at;
+      else if (purpose === 'claim' && state !== 'pending') ticket.claimed = at;
       else return { status: 'accepted' };
       statuses.set(signature, { slot: at, error: null });
       return { status: 'accepted' };
@@ -306,6 +330,25 @@ async function run({
         clear: async () => void (alarm = null),
       },
       settler,
+      ...(wins && {
+        claims: {
+          async advance(ticket, run) {
+            // The model charges one bounded unit here. Workerd counts the transport calls separately.
+            for (let i = 0; i < 4; i++) run.request();
+            if (!run.maySend(100_000_000)) return;
+            run.request();
+            const result = await settler.advanceClaim(ticket);
+            run.invalidateBalance();
+            return result;
+          },
+          async recover(run) {
+            run.request();
+            return true;
+          },
+          advanceRefund: settler.advanceClaim,
+          feeLamports: 5_000,
+        } satisfies NonNullable<Parameters<typeof createPoolService>[0]['claims']>,
+      }),
       async checkAll() {
         for (const id of await store.checks.unpublished())
           if ((await store.settlement.load(id))?.finished) await store.checks.markPublished(id);
@@ -333,7 +376,7 @@ async function run({
           events.push({ at: now, code: event.code });
           if (event.code === 'feed-lost' && event.reason === 'contradicted') contradictions++;
         },
-        onChange: () => void (alarm = now),
+        onChange: () => (wins ? void service.notifyPurchase() : void (alarm = now)),
         onTraffic: count,
         logTraffic: {
           count: () => store.countLogTraffic(utcDay(now)),
@@ -353,7 +396,9 @@ async function run({
         dailyRequests: LIMIT,
       },
       report: ({ code }) => events.push({ at: now, code }),
-      background: () => {},
+      background: (work) => {
+        if (wins) pending.push(work);
+      },
     });
     return service;
   };
@@ -371,7 +416,7 @@ async function run({
     ).state;
 
   let nextUnused = unusedEvery ? begin : Infinity;
-  let nextBuyer = buyEvery ? begin + 600_000 : Infinity;
+  let nextBuyer = buyEvery ? start + buyFrom + 600_000 : Infinity;
   let buysAt = buyAt === undefined ? Infinity : begin + buyAt * 1_000;
   if (buyAt !== undefined) for (let i = 0; i < 4_000; i++) store.countWatchRead(utcDay(begin));
   let nextStatus = begin;
@@ -411,14 +456,18 @@ async function run({
     } else if (nextBuyer <= now) {
       buyers++;
       nextBuyer += buyEvery * 1_000;
-      if ((await reserve()) === 'reserved') buysAt = now + buyingTime(buyers);
-      else refused++;
+      if ((await reserve()) === 'reserved') {
+        admitted.push(buyers);
+        buysAt = now + buyingTime(buyers);
+      } else refused++;
     } else if (buysAt <= now) {
       buysAt = Infinity;
       expect(headAt(slot())).toBeNull();
       const never = Infinity;
+      const id = `t${tickets.length}`;
+      if (store.countPendingClaims() > 1) competingPurchases.add(id);
       tickets.push({
-        id: `t${tickets.length}`,
+        id,
         accepted: slot(),
         settled: never,
         refunded: never,
@@ -434,20 +483,31 @@ async function run({
       alarms++;
       await service.wake();
     }
+    while (pending.length) await Promise.all(pending.splice(0));
   }
   const hoursAt = (code: string) => {
     const found = events.find((event) => event.code === code);
     return found ? Number(((found.at - begin) / 3_600_000).toFixed(1)) : null;
   };
-  const settled = tickets.filter((ticket) => ticket.settled < Infinity);
+  const settled = tickets.slice(backlog).filter((ticket) => ticket.settled < Infinity);
   return {
     requests: Math.max(requests, store.requests('settle', utcDay(now))),
     /** Hours until new purchases stopped, or null. */
     limitAfter: hoursAt('request-limit'),
     stoppedAfter: hoursAt('stopped'),
     buyers,
+    admitted,
+    claimed: tickets.filter(({ claimed }) => claimed < Infinity).length,
+    claimRequests: store.winnerRequests(utcDay(now)),
     refused,
     slots: settled.length ? Math.max(...settled.map(({ settled, accepted }) => settled - accepted)) : null,
+    competingSlots: settled
+      .filter(({ id }) => competingPurchases.has(id))
+      .map(({ settled, accepted }) => settled - accepted),
+    oldestPaid: tickets
+      .slice(0, backlog)
+      .filter(({ claimed }) => claimed < Infinity)
+      .map(({ id }) => id),
     refunds: tickets.filter(({ refunded }) => refunded < Infinity).length,
     open: tickets.filter(({ settled, claimed }) => settled === Infinity && claimed === Infinity).length,
     connections,
@@ -465,6 +525,38 @@ const PAUSES = { unusedEvery: 135 };
 /** Three wallets behind three addresses. Between two of these, every reservation has ended. */
 const BURSTS = { unusedEvery: 135, burst: 13 };
 const buyEvery = 1_800;
+
+test.each([
+  ['even', { ...TEN, buyEvery }],
+  ['late', { ...BURSTS, buyFrom: 23 * 3_600_000 + 2 * 60_000, buyEvery: 60 }],
+  ['highest requests', { ...PAUSES, buyEvery, feed: 'refused' }],
+] satisfies [string, Plan][])(
+  'winner claims preserve admissions on a %s day',
+  async (name, plan) => {
+    const baseline = await run(plan);
+    const withClaims = await run({ ...plan, wins: true, backlog: 4 });
+    expect(withClaims.admitted).toEqual(baseline.admitted);
+    expect(withClaims.claimRequests).toBeLessThanOrEqual(WINNER_REQUESTS_PER_DAY);
+    if (name === 'even') {
+      expect(withClaims.claimed).toBeGreaterThan(0);
+      expect(withClaims.slots!).toBeLessThanOrEqual(48);
+      expect(withClaims.competingSlots.length).toBeGreaterThan(0);
+      expect(Math.max(...withClaims.competingSlots)).toBeLessThanOrEqual(48);
+      expect(withClaims.oldestPaid).toEqual(['old0', 'old1', 'old2', 'old3']);
+    }
+    if (process.env.SHOW_BUDGET)
+      console.log({
+        name,
+        baseline: baseline.requests,
+        withClaims: withClaims.requests,
+        admitted: withClaims.admitted.length,
+        claimed: withClaims.claimed,
+        claimRequests: withClaims.claimRequests,
+        slots: withClaims.slots,
+      });
+  },
+  60_000,
+);
 
 const opens = { limitAfter: null, stoppedAfter: null, refused: 0, refunds: 0, open: 0 };
 /** New purchases never stop, nobody is refused, and every purchase is on time. */

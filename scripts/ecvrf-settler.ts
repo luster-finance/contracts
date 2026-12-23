@@ -68,7 +68,7 @@ export interface SettlementChain {
     purpose: Purpose,
     purchase: Purchase,
     /** `admission` is set for a settlement. */
-    options: { fromSlot: number; alternate: number; admission: EcvrfAdmission | null },
+    options: { fromSlot: number; alternate: number; admission: EcvrfAdmission | null; winner?: TicketView },
   ): Promise<SignedTransaction | null>;
   send(attempt: Attempt, options: { skipPreflight: boolean }): Promise<SendResult>;
 }
@@ -109,16 +109,28 @@ type Ports = {
   drill?(purchase: Purchase): number | null;
   /** False while a setting is wrong. Tickets are then refunded and not settled. */
   canSettle?: boolean;
+  /** The same primary RPC with a request cap for winner claims only. */
+  winnerChain?: SettlementChain;
 };
 
 export const failureReason = (error: unknown) => (error instanceof RpcFailure ? error.reason : 'unexpected');
 
-export function createEcvrfSettler({ store, chain, clock, limits, report, drill, canSettle = true }: Ports) {
+export function createEcvrfSettler({
+  store,
+  chain,
+  clock,
+  limits,
+  report,
+  drill,
+  canSettle = true,
+  winnerChain = chain,
+}: Ports) {
   type Unsupported = Extract<SettlementProgress, { status: 'unsupported' }>;
   type StepOptions = { claim?: boolean; reread?: boolean };
   const unsupported = new Map<string, { progress: Unsupported; until: number }>();
   /** Tickets seen at their deadline. A settlement sent after it can only fail and cost its fee. */
   const overdue = new Set<string>();
+  const finalizedWins = new Map<string, TicketView>();
 
   /** Save a change and return the stored job, or null when another worker was first. */
   async function commit(job: SettlementJob) {
@@ -132,39 +144,45 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
     { first = false, reread = false, claim = false }: StepOptions & { first?: boolean },
   ): Promise<SettlementProgress> {
     const { purpose, signature } = attempt;
-    const result = await chain.send(attempt, { skipPreflight: attempt.preflightPassed });
+    const sending = claim && job.outcome === 'settled' ? winnerChain : chain;
+    const result = await sending.send(attempt, { skipPreflight: attempt.preflightPassed });
     if (result.status === 'unknown') return { status: 'unconfirmed', purpose, signature };
     if (result.status === 'rejected') {
       const { reason, rentAccountIndex } = result;
-      const rejected = { reason, slot: await chain.confirmedSlot(), maybeSent: !first, rentAccountIndex };
+      const rejected = { reason, slot: await sending.confirmedSlot(), maybeSent: !first, rentAccountIndex };
       await commit({ ...job, attempt: { ...attempt, rejected } });
       return { status: 'rejected', purpose, signature, reason };
     }
     // If this save is lost, the next send only repeats the preflight.
     if (!attempt.preflightPassed) await commit({ ...job, attempt: { ...attempt, preflightPassed: true } });
     // Read the result once. Another duplicate right after it means that the status is unreadable.
-    return result.status === 'duplicate' && !reread
+    return result.status === 'duplicate' && !reread && sending === chain
       ? step(job.ticket, { claim, reread: true })
       : { status: 'sent', purpose, signature };
   }
 
   async function readView(
-    { ticket: id, purchase, attempt, past }: SettlementJob,
+    { ticket: id, purchase, attempt, past, outcome }: SettlementJob,
     claim: boolean,
   ): Promise<ChainView> {
+    const winner = claim && outcome === 'settled';
+    const reader = winner ? winnerChain : chain;
+    const firstWin = winner && !attempt && past.every(({ purpose }) => purpose !== 'claim');
+    const saved = firstWin ? finalizedWins.get(id) : undefined;
+    if (winner) finalizedWins.delete(id);
     // A height read before the statuses proves that a missing signature has expired.
-    const finalizedBlockHeight = await chain.finalizedBlockHeight();
+    const finalizedBlockHeight = firstWin ? 0 : await reader.finalizedBlockHeight();
     const signatures = [...past, ...(attempt ? [attempt] : [])]
       .filter(({ purpose }) => !claim || purpose === 'claim')
       .map(({ signature }) => signature);
     let failure: unknown = null;
     const statuses = signatures.length
-      ? await chain.readStatuses(signatures).catch((error) => {
+      ? await reader.readStatuses(signatures).catch((error) => {
           failure = error;
           return new Map<string, SignatureView>();
         })
       : new Map<string, SignatureView>();
-    const ticket = await chain.readTicket(purchase);
+    const ticket = saved ?? (await reader.readTicket(purchase));
     const confirmedSlot = claim ? ticket.slot : await chain.confirmedSlot();
     if (!claim && confirmedSlot >= purchase.deadlineSlot) overdue.add(id);
     if (failure) {
@@ -246,7 +264,13 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
       const { purpose, alternate } = action;
       const { purchase, admission } = next;
       try {
-        const signed = await chain.build(purpose, purchase, { fromSlot: view.slot, alternate, admission });
+        const winner = claim && next.outcome === 'settled' ? view : undefined;
+        const signed = await (winner ? winnerChain : chain).build(purpose, purchase, {
+          fromSlot: view.slot,
+          alternate,
+          admission,
+          winner,
+        });
         const late = purpose === 'settle' && (await chain.confirmedSlot()) >= purchase.deadlineSlot;
         if (signed && !late) {
           const attempt: Attempt = { ...signed, purpose, preflightPassed: false, rejected: null };
@@ -270,6 +294,10 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
     else progress = { status: 'waiting', for: action.for };
 
     if (next !== job && !(await commit(next))) return { status: 'contended' };
+    if (!claim && progress.status === 'settled' && !view.claimed && view.treasury) {
+      if (finalizedWins.size >= 100) finalizedWins.delete(finalizedWins.keys().next().value!);
+      finalizedWins.set(ticket, view);
+    }
     events.forEach(report);
     return progress;
   }
@@ -335,7 +363,7 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
       for (const ticket of tickets) {
         try {
           if (await store.load(ticket)) continue;
-          const found = await chain.readPurchase(ticket);
+          const found = await winnerChain.readPurchase(ticket);
           if (found.state !== 'settled' || !('purchase' in found)) continue;
           await store.save(
             { ...newJob(found.purchase), outcome: 'settled', finished: true, claimState: 'pending' },

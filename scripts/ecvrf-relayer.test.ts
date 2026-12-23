@@ -531,6 +531,7 @@ test('ticket, status and queue reads follow the finalized accounts', async () =>
       slot: accepted + 3,
       state: expected,
       claimed: false,
+      treasury: fixed.proceeds,
     });
   }
   const { connection, accounts } = await rpc('http://127.0.0.1:1');
@@ -562,6 +563,22 @@ test('ticket, status and queue reads follow the finalized accounts', async () =>
   expect(await chain.queueHead()).toBe(fixed.ticket);
   accounts.set(poolAddress.toBase58(), account(await pool(2)));
   expect(await chain.queueHead()).toBeNull();
+});
+
+test('a winner claim uses its finalized treasury without reading the ticket again', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1', { state: 'Won' });
+  const chain = connect([connection]);
+  const winner = await chain.readTicket(purchased);
+  const signed = (await chain.build('claim', purchased, {
+    fromSlot: winner.slot,
+    alternate: 0,
+    admission: null,
+    winner,
+  }))!;
+  const tx = Transaction.from(Buffer.from(signed.transaction, 'base64'));
+  expect(tx.instructions[0].keys[3].pubkey.toBase58()).toBe(fixed.proceeds);
+  expect(connection.getAccountInfoAndContext).toHaveBeenCalledTimes(1);
+  expect(connection.getAccountInfo).not.toHaveBeenCalled();
 });
 
 test('the scan filter selects refunded tickets with an unclaimed payment', async () => {

@@ -4,6 +4,7 @@ import { newJob, type Purchase, type SettlementJob } from '../scripts/ecvrf-sett
 import { RpcFailure, type PurchaseView, type SettlementProgress } from '../scripts/ecvrf-settler';
 import fixtures from '../tests/fixtures/ecvrf-contract.json';
 import type { FeedState } from './feed';
+import { requiredBalance, WINNER_REQUESTS_PER_DAY } from './guard';
 import { createPoolService, drillOf, utcDay, type ServiceEvent, type StateFile } from './service';
 import { openSqliteHost } from './sqlite-host';
 import { createPoolStore } from './store';
@@ -73,11 +74,12 @@ function fixture() {
       return value();
     };
   /** Start the service on the same storage, as after an eviction or a deployment. */
-  const boot = (config: Partial<Config> = {}) =>
+  const boot = (config: Partial<Config> = {}, claims?: Parameters<typeof createPoolService>[0]['claims']) =>
     createPoolService({
       pool,
       store,
       clock: { now: () => s.now },
+      claims,
       alarm: {
         next: async () => s.alarm,
         async set(at) {
@@ -241,6 +243,120 @@ test('a stop outlives a restart and ends only with its own number', async () => 
   await resumed.wake();
   expect((await resumed.status(pool)).state).toBe('stopped');
   expect((await boot({ resumeStop: String(start) }).status(pool)).state).toBe('stopped');
+});
+
+test('RESUME_STOP keeps a buyer-rent refund deferred without another stop', async () => {
+  const { s, store, boot, save, request, flush } = fixture();
+  const retried: string[] = [];
+  const claims = {
+    advance: async () => undefined,
+    advanceRefund: async (ticket: string) => {
+      retried.push(ticket);
+      return { status: 'waiting', for: 'retry' } as const;
+    },
+    recover: async () => true,
+    feeLamports: 5_000,
+  };
+  await save('buyer-rent', { outcome: 'refunded', claimState: 'deferred_zero_balance' });
+  const initial = boot({}, claims);
+  await initial.wake();
+  await flush();
+  expect(await initial.status(pool)).toEqual({ state: 'stopped', reason: 'refunded', since: start });
+  const resumed = boot({ resumeStop: String(start) }, claims);
+  s.now += 10_000;
+  await resumed.wake();
+  await flush();
+  expect((await resumed.reserve(request(1))).state).toBe('reserved');
+  expect(retried).toEqual(['buyer-rent', 'buyer-rent']);
+  expect(await store.settlement.load('buyer-rent')).toMatchObject({
+    outcome: 'refunded',
+    claimState: 'deferred_zero_balance',
+  });
+  expect(stops(s.events)).toHaveLength(1);
+});
+
+test('claims overdue for 48 hours alert once per UTC day without closing admission', async () => {
+  const { s, store, boot, save, request, flush } = fixture();
+  const day = 86_400_000;
+  s.now = (utcDay(s.now) + 1) * day + day / 2;
+  const firstSeen = s.now;
+  await save('old', { outcome: 'settled', claimState: 'pending', finished: true });
+  const attempts: string[] = [];
+  const claims = {
+    async advance(ticket: string) {
+      attempts.push(ticket);
+      return { status: 'unavailable', reason: 'transport' } as const;
+    },
+    advanceRefund: async () => ({ status: 'refunded' }) as const,
+    recover: async () => true,
+    feeLamports: 5_000,
+  };
+  const service = boot({ dailyRequests: 10_000 }, claims);
+  await service.kick();
+  expect((await service.reserve(request(1))).state).toBe('reserved');
+  for (const t of [
+    firstSeen,
+    firstSeen + 2 * day,
+    firstSeen + 2 * day + 1,
+    firstSeen + 2 * day + 5_000,
+    firstSeen + 3 * day,
+  ]) {
+    s.now = t;
+    await service.wake();
+    await flush();
+  }
+  const overdue = s.events.filter(({ code }) => code === 'winner-claims-overdue');
+  expect(overdue).toEqual(Array(2).fill({ code: 'winner-claims-overdue', count: 1, oldestAt: firstSeen }));
+  expect(attempts).toEqual(['old', 'old', 'old', 'old']);
+  expect(store.countUnfinished()).toBe(0);
+  expect((await service.reserve(request(2))).state).toBe('reserved');
+  expect(stops(s.events)).toEqual([]);
+});
+
+test('refunds still run at the winner cap and the oldest win gets the next day’s fee headroom', async () => {
+  const { s, store, boot, save, flush } = fixture();
+  const day = 86_400_000;
+  s.now = (utcDay(s.now) + 1) * day + day / 2;
+  for (let i = 0; i < WINNER_REQUESTS_PER_DAY; i++) store.countWinnerRequest('settle', utcDay(s.now));
+  await save('second', {
+    outcome: 'settled',
+    finished: true,
+    claimState: 'pending',
+    purchase: purchaseOf('second'),
+  });
+  await save('first', {
+    outcome: 'settled',
+    finished: true,
+    claimState: 'pending',
+    purchase: { ...purchaseOf('first'), acceptedSlot: accepted - 96 },
+  });
+  await save('refund', { outcome: 'refunded', claimState: 'deferred_zero_balance' });
+  const attempted: string[] = [];
+  const service = boot(
+    { dailyRequests: 10_000 },
+    {
+      async advance(ticket, run) {
+        attempted.push(ticket);
+        const held = requiredBalance({ reservations: Infinity, unfinished: 1 });
+        expect(run.maySend(held + 4_999)).toBe(false);
+        expect(run.maySend(held + 5_000)).toBe(true);
+        return { status: 'waiting', for: 'finality' };
+      },
+      async advanceRefund(ticket) {
+        attempted.push(ticket);
+        return { status: 'waiting', for: 'retry' };
+      },
+      recover: async () => true,
+      feeLamports: 5_000,
+    },
+  );
+  await service.wake();
+  await flush();
+  expect(attempted).toEqual(['refund']);
+  s.now += day;
+  await service.wake();
+  await flush();
+  expect(attempted).toEqual(['refund', 'refund', 'first']);
 });
 
 test('a number that was latest at deployment does not end an incident found since', async () => {

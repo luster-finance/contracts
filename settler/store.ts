@@ -62,6 +62,11 @@ type Named =
   | 'statusFailures'
   | 'statusRetryAt'
   | 'savingDay'
+  | 'winnerScannedAt'
+  | 'winnerRetryAt'
+  | 'winnerBacklogDay'
+  | 'settlementWakeAt'
+  | 'claimScheduleReady'
   | `proverCheck:${string}`;
 
 export function createPoolStore(storage: SqlStorageHost) {
@@ -72,6 +77,8 @@ export function createPoolStore(storage: SqlStorageHost) {
     const columns = new Set(all<{ name: string }>('PRAGMA table_info(jobs)').map(({ name }) => name));
     if (!columns.has('claim_state')) all('ALTER TABLE jobs ADD COLUMN claim_state TEXT');
     if (!columns.has('claim_at')) all('ALTER TABLE jobs ADD COLUMN claim_at INTEGER');
+    if (!columns.has('claim_since')) all('ALTER TABLE jobs ADD COLUMN claim_since INTEGER');
+    if (!columns.has('claim_fee')) all('ALTER TABLE jobs ADD COLUMN claim_fee TEXT');
     all(`UPDATE jobs SET claim_state = 'pending', claim_at = 0
          WHERE finished = 1 AND outcome = 'settled' AND claim_state IS NULL`);
     all(`UPDATE jobs SET claim_state = 'done', claim_at = NULL
@@ -132,7 +139,9 @@ export function createPoolStore(storage: SqlStorageHost) {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (ticket) DO UPDATE SET revision = excluded.revision, finished = excluded.finished,
              outcome = excluded.outcome, halted = excluded.halted, job = excluded.job,
-             claim_state = excluded.claim_state, claim_at = excluded.claim_at`,
+             claim_state = excluded.claim_state, claim_at = excluded.claim_at,
+             claim_fee = CASE WHEN claim_fee = json_extract(excluded.job, '$.attempt.signature')
+                              THEN claim_fee END`,
           next.ticket,
           next.revision,
           Number(next.finished),
@@ -198,6 +207,47 @@ export function createPoolStore(storage: SqlStorageHost) {
     countFinished: () => all<{ n: number }>('SELECT count(*) AS n FROM jobs WHERE finished = 1')[0].n,
     countPendingClaims: () =>
       all<{ n: number }>("SELECT count(*) AS n FROM jobs WHERE claim_state = 'pending'")[0].n,
+    countDeferredRefunds: () =>
+      all<{ n: number }>("SELECT count(*) AS n FROM jobs WHERE claim_state = 'deferred_zero_balance'")[0].n,
+    claimQueue(now: number, state: 'pending' | 'deferred_zero_balance') {
+      all('UPDATE jobs SET claim_since = ? WHERE claim_state = ? AND claim_since IS NULL', now, state);
+      return all<{ n: number; next: number | null; oldest: number | null }>(
+        'SELECT count(*) AS n, min(claim_at) AS next, min(claim_since) AS oldest FROM jobs WHERE claim_state = ?',
+        state,
+      )[0];
+    },
+    nextDueClaim(now: number, state: 'pending' | 'deferred_zero_balance') {
+      return all<{ ticket: string }>(
+        `SELECT ticket FROM jobs WHERE claim_state = ? AND claim_at <= ?
+         ORDER BY accepted_slot, rowid LIMIT 1`,
+        state,
+        now,
+      )[0]?.ticket;
+    },
+    delayClaim(ticket: string, at: number) {
+      all(
+        "UPDATE jobs SET claim_at = max(claim_at, ?) WHERE ticket = ? AND claim_state IS NOT 'done'",
+        at,
+        ticket,
+      );
+    },
+    pendingWinnerFees: (except?: string) =>
+      all<{ n: number }>(
+        `SELECT count(*) AS n FROM jobs WHERE claim_state = 'pending'
+         AND ticket IS NOT ? AND claim_fee IS NOT NULL`,
+        except ?? null,
+      )[0].n,
+    reserveWinnerFee(ticket: string, signature: string) {
+      return (
+        all(
+          `UPDATE jobs SET claim_fee = ? WHERE ticket = ? AND claim_state = 'pending'
+         AND json_extract(job, '$.attempt.signature') = ? RETURNING ticket`,
+          signature,
+          ticket,
+          signature,
+        ).length > 0
+      );
+    },
     nextClaimAt: () => all<{ at: number | null }>('SELECT min(claim_at) AS at FROM jobs')[0].at,
     dueClaims: (now: number) =>
       all<{ ticket: string }>(
@@ -323,6 +373,13 @@ export function createPoolStore(storage: SqlStorageHost) {
     /** Count one request before it is sent. The write is on disk before the request leaves the object. */
     countRequest: (source: string, day: number) => countToday(`requests:${source}`, day),
     requests: (source: string, day: number) => read(`requests:${source}:${day}`),
+    winnerRequests: (day: number) => read(`winnerRequests:${day}`),
+    countWinnerRequest(source: string, day: number) {
+      storage.transactionSync(() => {
+        countToday(`requests:${source}`, day);
+        countToday('winnerRequests', day);
+      });
+    },
     /** Reads of the pool that only unused reservations caused. */
     countWatchRead: (day: number) => countToday('watchReads', day),
     watchReads: (day: number) => read(`watchReads:${day}`),

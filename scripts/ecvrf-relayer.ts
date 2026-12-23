@@ -266,7 +266,8 @@ export function connectEcvrfChain(options: Options): RelayerChain {
   if (priorityLamports > maxLamports)
     throw new RangeError('The priority fee exceeds its limit for one transaction');
   const { connection } = sources[0];
-  const coder = new Program<Gacha>(idl as Gacha, { connection }).coder.accounts;
+  const program = new Program<Gacha>(idl as Gacha, { connection });
+  const { accounts: coder } = program.coder;
 
   let cluster: string | null = null;
   async function rightCluster() {
@@ -383,7 +384,12 @@ export function connectEcvrfChain(options: Options): RelayerChain {
         ticket.deadlineSlot.toNumber() !== purchase.deadlineSlot
       )
         throw new RpcFailure('format');
-      return { slot: context.slot, state: ticketState(ticket.state), claimed: ticket.claimed };
+      return {
+        slot: context.slot,
+        state: ticketState(ticket.state),
+        claimed: ticket.claimed,
+        ...(ticket.paymentMint.equals(nativeMint) && { treasury: ticket.treasury.toBase58() }),
+      };
     },
 
     async readStatuses(signatures) {
@@ -419,11 +425,27 @@ export function connectEcvrfChain(options: Options): RelayerChain {
     unclaimedWins: () => unclaimed('Won'),
     unclaimedRefunds: () => unclaimed('Refunded'),
 
-    async build(purpose, purchase, { fromSlot, alternate, admission }) {
+    async build(purpose, purchase, { fromSlot, alternate, admission, winner }) {
       if (!(await rightCluster())) throw new BuildFailure('WrongCluster');
       let built;
       try {
-        built = await instruction(purpose, purchase, admission, alternate);
+        if (purpose === 'claim' && winner?.state === 'settled' && winner.treasury) {
+          built = await program.methods
+            .claimPayment()
+            .accountsStrict({
+              pool: new PublicKey(purchase.pool),
+              receipt: new PublicKey(purchase.ticket),
+              buyer: new PublicKey(purchase.buyer),
+              recipient: new PublicKey(winner.treasury),
+              paymentMint: null,
+              escrowToken: null,
+              recipientToken: null,
+              tokenProgram: null,
+            })
+            .instruction();
+        } else {
+          built = await instruction(purpose, purchase, admission, alternate);
+        }
       } catch (error) {
         throw buildFailure(error);
       }

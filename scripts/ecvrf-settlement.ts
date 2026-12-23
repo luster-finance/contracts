@@ -84,7 +84,13 @@ export type SettlementLimits = {
   unsupportedCheckMs: number;
 };
 
-export type TicketView = { slot: number; state: 'pending' | 'settled' | 'refunded'; claimed: boolean };
+export type TicketView = {
+  slot: number;
+  state: 'pending' | 'settled' | 'refunded';
+  claimed: boolean;
+  /** Present for a fixed SOL ticket read by the relayer. */
+  treasury?: string;
+};
 export type SignatureView = { slot: number; error: string | null; rentAccountIndex?: number };
 
 /** One reading of the chain. The caller reads the block height first, then statuses, then the ticket. */
