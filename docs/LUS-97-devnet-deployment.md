@@ -157,7 +157,7 @@ bun scripts/gacha-devnet.ts seed <approved SHA-256> <approved inventory hash>
 bun scripts/gacha-devnet.ts verify
 ```
 
-The approved inventory hash is the one from step 2. The first two commands read the live metadata again, compare all 100 coins with that hash, and repeat the check of the upgrade authority and the program bytes before they send anything. They also stop if the pool and all coins would cost more than 0.370 SOL or if the payer cannot cover what is missing, and they print what was spent. The first one creates the pool and its collection and prints the signature and the finalized collection name. It must be `Luster Coin Pack`. Only then mint the coins. Earlier, 20 transactions took 22 seconds. The last line must report 100 coins in the pool.
+The approved inventory hash is the one from step 2. The first two commands read the live metadata again, compare all 100 coins with that hash, and repeat the check of the upgrade authority and the program bytes before they send anything. They also stop if the pool and all coins would cost more than 0.370 SOL or if the payer cannot cover what is missing, and they print what was spent. The first one creates the pool and its collection and prints the signature and the finalized collection name. It must be `Luster Coin Pack`. Only then mint the coins. Earlier, 20 transactions took 22 seconds. The last line must report 100 coins in the pool. `seed` also writes the public record [inventory-devnet.json](../client/inventory-devnet.json) with the address, hashes and creation signature of every coin. Commit it. Later runs compare the live metadata with it.
 
 ### 5. Confirm that purchases are closed
 
