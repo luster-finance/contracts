@@ -265,19 +265,37 @@ impl Localnet {
         instructions: &[Instruction],
         addresses: &[Pubkey],
     ) -> Vec<Account> {
+        let value = &self.simulation(payer, instructions, addresses)["value"];
+        assert!(value["err"].is_null(), "{value}");
+        let accounts = value["accounts"].as_array().unwrap();
+        accounts.iter().map(decode_account).collect()
+    }
+
+    /// The chain time of the confirmed bank that ran the instructions, and their error.
+    pub fn simulated_at(&self, payer: &Keypair, instructions: &[Instruction]) -> (i64, Value) {
+        let simulation = self.simulation(payer, instructions, &[]);
+        let slot = &simulation["context"]["slot"];
+        let time = eventually(&format!("time of slot {slot}"), || {
+            self.call("getBlockTime", json!([slot])).as_i64()
+        });
+        (time, simulation["value"]["err"].clone())
+    }
+
+    fn simulation(
+        &self,
+        payer: &Keypair,
+        instructions: &[Instruction],
+        addresses: &[Pubkey],
+    ) -> Value {
         let tx = self.sign(payer, &[], instructions);
         let addresses: Vec<_> = addresses.iter().map(ToString::to_string).collect();
-        let result = self.call(
+        self.call(
             "simulateTransaction",
             json!([STANDARD.encode(bincode::serialize(&tx).unwrap()), {
                 "encoding":"base64", "sigVerify":true, "commitment":"confirmed",
                 "accounts":{"encoding":"base64", "addresses":addresses},
             }]),
-        );
-        let value = &result["value"];
-        assert!(value["err"].is_null(), "{value}");
-        let accounts = value["accounts"].as_array().unwrap();
-        accounts.iter().map(decode_account).collect()
+        )
     }
 
     fn sign(

@@ -512,6 +512,57 @@ impl Order {
         )
     }
 
+    fn close_ix(&self, net: &Localnet) -> Instruction {
+        ix(
+            DRAW,
+            accounts::CloseEcvrfTicket {
+                receipt: self.receipt,
+                record: self.record,
+                buyer: net.buyer(),
+                event_authority: pda(DRAW, &[b"__event_authority"]),
+                program: DRAW,
+            },
+            instruction::CloseEcvrfTicket {},
+        )
+    }
+
+    fn wait_closable(&self, net: &Localnet, ticket: &Ticket) {
+        let elapsed_slot = (ticket.deadline_slot + 257).max(
+            if ticket.state == TicketState::Won && ticket.buyback_amount > 0 {
+                ticket.buyback_until + 1
+            } else {
+                0
+            },
+        );
+        while net.slot() < elapsed_slot {
+            net.wait_slot((net.slot() + 120).min(elapsed_slot));
+        }
+        eventually("purchase quote expiry", || {
+            (chain_time(net, "confirmed") > self.quote.expires_at).then_some(())
+        });
+    }
+
+    /// Closes the ticket and repeats its purchase in one transaction. The pool must still have the
+    /// terms of the purchase, so that only the expiry stops the old quote.
+    fn reject_close_and_repeat(&self, net: &Localnet, janitor: &Keypair) {
+        self.wait_closable(net, &net.read(self.receipt, "confirmed"));
+        if self.currency.program().is_some() {
+            self.currency.create_ata(net, self.receipt);
+        }
+        let refused = net.reject(
+            janitor,
+            &[&net.buyer],
+            &[&[self.close_ix(net)], &self.request[..]].concat(),
+            3,
+            payments::DrawError::QuoteExpired.into(),
+            &self.watched(net),
+        );
+        refused.report(
+            "close and repeated purchase rejected",
+            json!({"receipt":self.receipt.to_string(),"error":"QuoteExpired"}),
+        );
+    }
+
     fn close(
         &self,
         net: &Localnet,
@@ -526,36 +577,13 @@ impl Order {
             .iter()
             .map(|&address| net.rent(net.account(address, "finalized").data.len()))
             .sum::<u64>();
-        let event_authority = pda(DRAW, &[b"__event_authority"]);
-        let close = ix(
-            DRAW,
-            accounts::CloseEcvrfTicket {
-                receipt: self.receipt,
-                record: self.record,
-                buyer: net.buyer(),
-                event_authority,
-                program: DRAW,
-            },
-            instruction::CloseEcvrfTicket {},
-        );
+        let close = self.close_ix(net);
         let mut instructions = net.sdk(
             "ecvrf close",
             json!({"receipt":receipt,"buyer":net.buyer().to_string()}),
             std::slice::from_ref(&close),
         );
-        let elapsed_slot = (ticket.deadline_slot + 257).max(
-            if ticket.state == TicketState::Won && ticket.buyback_amount > 0 {
-                ticket.buyback_until + 1
-            } else {
-                0
-            },
-        );
-        while net.slot() < elapsed_slot {
-            net.wait_slot((net.slot() + 120).min(elapsed_slot));
-        }
-        eventually("purchase quote expiry", || {
-            (chain_time(net, "confirmed") > self.quote.expires_at).then_some(())
-        });
+        self.wait_closable(net, &ticket);
         let principal = if claim_refund {
             assert!(ticket.state == TicketState::Refunded && !ticket.claimed);
             assert_eq!(Currency::Sol.balance(net, net.buyer(), "finalized"), 0);
@@ -694,6 +722,37 @@ fn fixed_admission(net: &Localnet, stage: &str, slot: u64, remaining: u32, block
         "Fixed ECVRF admission {stage}: txSlot={slot} finalizedSlot={} remaining={remaining} admission={}",
         snapshot["finalized"]["slot"], indexed["ecvrfAdmission"]
     );
+}
+
+/// Admission includes the second of the expiry. A close needs a later second.
+fn quote_expiry_is_inclusive(net: &Localnet) {
+    let expired =
+        json!({"InstructionError":[2,{"Custom":u32::from(payments::DrawError::QuoteExpired)}]});
+    // The chain clock can skip a second, so another quote may be needed to see both.
+    for _ in 0..5 {
+        let expires_at = chain_time(net, "confirmed") + 4;
+        let order = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, expires_at);
+        let (mut last_second, mut next_second) = (false, false);
+        loop {
+            let (now, error) = net.simulated_at(&net.buyer, &order.request);
+            if now <= expires_at {
+                assert_eq!(error, Value::Null, "at {now}, expiry {expires_at}");
+            } else {
+                assert_eq!(error, expired, "at {now}, expiry {expires_at}");
+            }
+            last_second |= now == expires_at;
+            next_second |= now == expires_at + 1;
+            if now > expires_at {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if last_second && next_second {
+            println!("Quote accepted at its expiry {expires_at} and rejected one second later");
+            return;
+        }
+    }
+    panic!("the chain clock skipped every quote expiry");
 }
 
 fn reject_changed_quotes(net: &Localnet, currency: Currency) {
@@ -942,6 +1001,7 @@ pub fn run(net: &Localnet) {
         &wrong_price.watched(net),
     );
     reject_changed_quotes(net, token);
+    quote_expiry_is_inclusive(net);
 
     let expiry = chain_time(net, "confirmed") + 85;
     let fixed = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, expiry);
@@ -1217,6 +1277,7 @@ pub fn run(net: &Localnet) {
     for (order, proof) in &won {
         order.close(net, &janitor, proof, false, false);
     }
+    weighted.reject_close_and_repeat(net, &janitor);
     weighted.close(net, &janitor, &token_proof, false, false);
 
     let closed_order = &won[1].0;
@@ -1246,6 +1307,21 @@ pub fn run(net: &Localnet) {
     refused.report(
         "renewed quote for closed request rejected",
         json!({"error":"InvalidRequestId"}),
+    );
+    // A closed pre-update ticket leaves the same empty addresses. Its ID can start with a negative time.
+    let expiry = chain_time(net, "confirmed") + 60;
+    let negative = Order::with_prefix(net, machine, token, &net.admin, PRICE, expiry, -1);
+    assert_eq!(
+        net.accounts(&[negative.receipt, negative.record], "confirmed"),
+        vec![None, None]
+    );
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &negative.request,
+        2,
+        InventoryError::InvalidRequestId.into(),
+        &negative.watched(net),
     );
 
     let ticket: Ticket = net.read(replacement.receipt, "confirmed");

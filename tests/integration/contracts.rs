@@ -113,10 +113,14 @@ fn pda(program: Pubkey, seeds: &[&[u8]]) -> Pubkey {
 }
 
 fn rejected(result: TransactionResult, code: u32) {
+    rejected_at(result, 0, code);
+}
+
+fn rejected_at(result: TransactionResult, index: u8, code: u32) {
     let failure = result.unwrap_err();
     assert_eq!(
         failure.err,
-        TransactionError::InstructionError(0, InstructionError::Custom(code)),
+        TransactionError::InstructionError(index, InstructionError::Custom(code)),
         "{}",
         failure.meta.pretty_logs()
     );
@@ -884,6 +888,15 @@ impl Purchase {
 
     /// Expects `act` to fail with `code` and to change none of the purchase's accounts.
     fn unchanged(&mut self, code: u32, act: impl FnOnce(&mut Self) -> TransactionResult) {
+        self.unchanged_at(0, code, act);
+    }
+
+    fn unchanged_at(
+        &mut self,
+        index: u8,
+        code: u32,
+        act: impl FnOnce(&mut Self) -> TransactionResult,
+    ) {
         let watched = [
             self.pool,
             self.receipt,
@@ -893,7 +906,7 @@ impl Purchase {
             self.buyer,
         ];
         let before = watched.map(|address| self.svm.get_account(&address));
-        rejected(act(self), code);
+        rejected_at(act(self), index, code);
         let after = watched.map(|address| self.svm.get_account(&address));
         assert_eq!(after, before);
         self.svm.expire_blockhash();
@@ -983,29 +996,46 @@ fn close_requires_claim_and_returns_both_rents() {
     });
     order.at(ticket.deadline_slot + 257, &[]);
 
-    let watched = [order.receipt, order.record, order.buyer];
-    let before_failed_close = watched.map(|address| order.svm.get_account(&address));
-    let invalid_system_request = Instruction {
-        program_id: system_program::ID,
-        accounts: vec![],
-        data: vec![],
-    };
-    let failure = submit_all(
-        &mut order.svm,
-        &[&order.authority],
-        &[close.clone(), invalid_system_request],
+    // The transfer revives only an empty system account, so the claim cannot read the closed ticket.
+    let revive = solana_system_interface::instruction::transfer(
+        &order.authority.pubkey(),
+        &order.receipt,
+        order.svm.minimum_balance_for_rent_exemption(0),
+    );
+    let claim = ix(
+        gacha::ID,
+        gacha::accounts::ClaimPayment {
+            pool: order.pool,
+            receipt: order.receipt,
+            buyer: order.buyer,
+            recipient: order.buyer,
+            payment_mint: None,
+            escrow_token: None,
+            recipient_token: None,
+            token_program: None,
+        },
+        gacha::instruction::ClaimPayment {},
+    );
+    order.unchanged_at(
+        2,
+        anchor_lang::error::ErrorCode::AccountOwnedByWrongProgram.into(),
+        |order| {
+            submit_all(
+                &mut order.svm,
+                &[&order.authority],
+                &[close.clone(), revive.clone(), claim],
+            )
+        },
+    );
+    let mut revived = order.fork();
+    submit_all(
+        &mut revived.svm,
+        &[&revived.authority],
+        &[close.clone(), revive],
     )
-    .unwrap_err();
-    assert_eq!(
-        failure.err,
-        TransactionError::InstructionError(1, InstructionError::InvalidInstructionData),
-        "{}",
-        failure.meta.pretty_logs()
-    );
-    assert_eq!(
-        watched.map(|address| order.svm.get_account(&address)),
-        before_failed_close
-    );
+    .unwrap();
+    let empty = revived.svm.get_account(&order.receipt).unwrap();
+    assert_eq!((empty.owner, empty.data.len()), (system_program::ID, 0));
 
     submit(&mut order.svm, &order.authority, close.clone()).unwrap();
     assert_eq!(order.svm.get_balance(&order.buyer), Some(before + rent));
