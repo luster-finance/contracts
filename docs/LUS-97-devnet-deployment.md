@@ -233,14 +233,14 @@ Expect 30 to 60 minutes up to the registration and 15 to 30 minutes for the tria
 - An authenticated Devnet RPC is registered for the worker. The published limits of the keyless ones are too low. The Cloudflare account already has the paid Workers plan, so no other subscription is needed.
 - The owner approved stage 2.
 
-The guide of the settlement worker (`docs/SETTLER.md`, added with the worker) describes each setting. Keep this order:
+The [guide of the settlement worker](SETTLER.md) describes each setting. Keep this order:
 
 1. Deploy the worker without secrets. It refuses every reservation.
 2. Generate and store its keys with the worker's own script. It passes them through standard input and prints only names and public keys. Record those.
 3. Store the RPC URL as a secret.
 4. Run the prover check and verify its proof against the recorded public key.
 5. Create the deployment ID, which is public: `openssl rand -hex 32`. Record it, and write it and the public key into `ECVRF_DEPLOYMENT_ID` and `ECVRF_PUBLIC_KEY` in `settler/wrangler.jsonc`.
-6. Register both. This cannot be undone or repeated:
+6. Check the reads of the RPC as in step 12 of the worker's guide. Then register both. This cannot be undone or repeated:
 
    ```sh
    bun scripts/enroll-ecvrf.ts <deployment ID> <public key> <prover check number> <proof>
@@ -248,9 +248,9 @@ The guide of the settlement worker (`docs/SETTLER.md`, added with the worker) de
 
    [The script](../scripts/enroll-ecvrf.ts) verifies the proof of step 4 and compares the values with the settings of the worker before it uses the network. Then it checks the genesis hash, the payer, its balance and the pool admin, reads the signed transaction back, sends it, and compares the finalized account. If the same values are already registered, it sends nothing and succeeds. If others are, it stops.
 7. Repeat the read in step 5 of stage 1. `open` must now be `true`.
-8. Follow step 11 of the worker's guide: fill in the remaining settings, fund the fee payer and deploy the worker again from the same file. Take at most 829,600 lamports from the official faucet. If the faucet is unavailable, ask before using the admin's balance.
+8. Follow step 11 of the worker's guide: fill in the remaining settings, fund the fee payer and deploy the worker again from the same file. Its balance may be at most 829,600 lamports. The public Devnet RPC refuses airdrops, so follow the [guide for the balance](SETTLER.md#balance), and ask before using the admin's balance.
 
-Start the trial only after the Web quote service is live and issues quotes to nobody but the trial wallet and the owner's wallet. Then follow step 12 of the worker's guide. Buy five coins, one at a time, and subtract the slot of each purchase from the slot of its settlement. Subtract nothing for the finality wait:
+Start the trial only after the Web quote service is live and issues quotes to nobody but the trial wallet and the owner's wallet. Then repeat step 12 of the worker's guide and follow step 13. Buy five coins, one at a time, and subtract the slot of each purchase from the slot of its settlement. Subtract nothing for the finality wait:
 
 | Result | Action |
 | --- | --- |
@@ -270,7 +270,6 @@ After the last claim, return the rest of the trial wallet to the payer. Record t
 
 ## Open points
 
-- The provider of the authenticated RPC.
 - Whether two machines build the same bytes, and whether `solana-verify` supports this toolchain.
 
 ## Values to publish after each stage
