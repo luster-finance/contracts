@@ -1214,10 +1214,40 @@ pub fn run(net: &Localnet) {
         &[],
         &[transfer(net.admin(), janitor.pubkey(), 50_000_000)],
     );
-    for (order, proof) in won {
-        order.close(net, &janitor, &proof, false, false);
+    for (order, proof) in &won {
+        order.close(net, &janitor, proof, false, false);
     }
     weighted.close(net, &janitor, &token_proof, false, false);
+
+    let closed_order = &won[1].0;
+    let renewed = Order::with_nonce(
+        net,
+        closed_order.pool,
+        closed_order.currency,
+        &net.admin,
+        PRICE,
+        chain_time(net, "confirmed") + 60,
+        closed_order.nonce,
+    );
+    assert_eq!(renewed.receipt, closed_order.receipt);
+    assert_eq!(renewed.record, closed_order.record);
+    assert_eq!(
+        net.accounts(&[renewed.receipt, renewed.record], "confirmed"),
+        vec![None, None]
+    );
+    let refused = net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &renewed.request,
+        2,
+        InventoryError::InvalidRequestId.into(),
+        &renewed.watched(net),
+    );
+    refused.report(
+        "renewed quote for closed request rejected",
+        json!({"error":"InvalidRequestId"}),
+    );
+
     let ticket: Ticket = net.read(replacement.receipt, "confirmed");
     let refunded = replacement.refund(net, &ticket, false);
     replacement.claim_after_top_up(net, &refunded);
