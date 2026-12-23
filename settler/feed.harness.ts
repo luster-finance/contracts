@@ -4,6 +4,10 @@ import { after, before, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 // Wrangler's own dependency. Only its `Response` can carry a WebSocket into workerd.
 import { Response as SocketResponse, WebSocketPair } from 'miniflare';
+import anchor from '@anchor-lang/core';
+import { PublicKey } from '@solana/web3.js';
+import { gachaProgram, poolAddress } from '../client/gacha.mjs';
+import idl from '../client/idl/gacha.json' with { type: 'json' };
 import { recordedPurchase } from './fake-chain.ts';
 import { pool, reservation, startHarness, until } from './harness.ts';
 
@@ -23,6 +27,30 @@ function announce(queue: number, settled: number) {
   data.writeUInt32LE(queue, 49);
   const value = { data: [data.toString('base64'), 'base64'] };
   say({ method: 'accountNotification', params: { result: { value } } });
+}
+
+/** The logs of a purchase. The account does not mention it, as if that message were lost. */
+function announceLogs() {
+  const { BN, BorshCoder } = anchor;
+  const { types } = new BorshCoder(idl as unknown as anchor.Idl);
+  const { discriminator } = idl.events.find(({ name }) => name === 'DrawRequested')!;
+  const event = types.encode('DrawRequested', {
+    pool: poolAddress,
+    receipt: new PublicKey(recordedPurchase.ticket),
+    buyer: new PublicKey(recordedPurchase.buyer),
+    request_id: Array(16).fill(0),
+    seed: Array(32).fill(0),
+    randomness: PublicKey.default,
+    version: new BN(1),
+    payment_mint: PublicKey.default,
+    amount: new BN(1),
+    ticket_price: new BN(1),
+    deadline_slot: new BN(recordedPurchase.deadline),
+  });
+  const data = Buffer.concat([Buffer.from(discriminator), event]).toString('base64');
+  const program = gachaProgram.toBase58();
+  const logs = [`Program ${program} invoke [1]`, `Program data: ${data}`, `Program ${program} success`];
+  say({ method: 'logsNotification', params: { result: { value: { err: null, logs } } } });
 }
 
 before(async () => {
@@ -61,9 +89,9 @@ test('the feed connects with its key in a header and replaces the reads', async 
   assert.deepEqual(calls, []);
 });
 
-test('a purchase that the feed announces is settled in time', async () => {
+test('a purchase that only the logs announce is settled in time', async () => {
   chain.purchase();
-  setTimeout(() => announce(1, 0), 500);
+  setTimeout(announceLogs, 500);
   assert.ok(await until(() => chain.state()?.state === 'Won', 15_000), 'the purchase settles');
   announce(1, 1);
   const slots = chain.state()!.settledAt - recordedPurchase.accepted;

@@ -58,6 +58,7 @@ function fixture() {
     duringAlarm: null as null | (() => void),
     background: [] as Promise<void>[],
     feed: null as FeedState,
+    feedLostAt: 0,
     feedOpens: 0,
   };
   const store = createPoolStore(openSqliteHost());
@@ -135,8 +136,8 @@ function fixture() {
       },
       feed: {
         open: () => void s.feedOpens++,
-        close: () => void (s.feed = null),
         state: () => s.feed,
+        lostAt: () => s.feedLostAt,
         distrust: () => void (s.feed = null),
       },
       sources: ['settle', 'check'],
@@ -1165,6 +1166,31 @@ test('a feed counts only after the pool was read since its connection', async ()
   expect(s.reads.head).toBe(before);
 });
 
+test('a lost feed is followed by one read at once', async () => {
+  const { s, wake } = await saving();
+  s.feed = { since: 1, purchase: false };
+  await wake();
+  const before = s.reads.head;
+  s.feed = null;
+  s.feedLostAt = s.now;
+  s.alarm = s.now + 1;
+  await wake();
+  expect(s.reads.head).toBe(before + 1);
+  const readAt = s.now;
+  while (s.reads.head === before + 1) await wake();
+  expect(s.now - readAt).toBe(15_000);
+});
+
+test('a purchase that only the logs name does not end the feed', async () => {
+  const { s, wake } = await saving();
+  s.feed = { since: s.now, purchase: false };
+  s.head = 'ticket';
+  const { passes } = s;
+  await wake();
+  expect(s.passes).toBe(passes + 1);
+  expect(s.feed).not.toBeNull();
+});
+
 test('a failed read of the pool is repeated with the next pass', async () => {
   const { s, wake } = await saving();
   s.alarm = s.now + 15_000;
@@ -1188,13 +1214,20 @@ test('a feed that contradicts the settling RPC is dropped', async () => {
   await wrong.wake();
   expect(wrong.s.feed).toBeNull();
 
-  const missed = await saving();
-  missed.s.feed = { since: 1, purchase: false };
-  missed.s.head = 'ticket';
-  missed.s.now += 30_000;
-  missed.s.alarm = missed.s.now;
-  await missed.wake();
-  expect(missed.s.feed).toBeNull();
+  for (const late of [false, true]) {
+    const missed = await saving();
+    missed.s.feed = { since: 1, purchase: false };
+    missed.s.head = 'ticket';
+    missed.s.alarm = missed.s.now + 30_000;
+    await missed.wake();
+    expect(missed.s.feed).not.toBeNull();
+    // The message can also arrive a moment after the read.
+    if (late) missed.s.feed = { since: missed.s.now + 100, purchase: true };
+    missed.s.alarm = missed.s.now + 6_000;
+    await missed.wake();
+    if (late) expect(missed.s.feed).not.toBeNull();
+    else expect(missed.s.feed).toBeNull();
+  }
 });
 
 test('the feed opens only behind the schedule, and it is logged once a day', async () => {

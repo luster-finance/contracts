@@ -1,7 +1,10 @@
 // 24 hours of buyers who reserve and never buy, with the real settler, watch, store and feed on a model chain.
 import { expect, test } from 'bun:test';
+import { BN, BorshCoder, type Idl } from '@anchor-lang/core';
+import { PublicKey } from '@solana/web3.js';
+import { gachaProgram, poolAddress, type EcvrfAdmission } from '../client/gacha.mjs';
+import idl from '../client/idl/gacha.json';
 import type { DrawOutcome } from '../scripts/ecvrf-check';
-import type { EcvrfAdmission } from '../client/gacha.mjs';
 import {
   createEcvrfSettler,
   RpcFailure,
@@ -41,7 +44,7 @@ type Feed =
   | 'late'
   /** It keeps sending slots and never names a purchase. */
   | 'silent'
-  /** Somebody writes to the pool's account in every slot without a purchase. */
+  /** Somebody writes to the pool's account in every slot, and names it in 20 KB of logs a second. */
   | 'noisy';
 type Plan = {
   /** Seconds between two reservations that nobody uses. */
@@ -52,9 +55,85 @@ type Plan = {
   /** Milliseconds from midnight UTC. */
   from?: number;
   hours?: number;
+  /** One purchase this many seconds after the start, with the share of the day spent. */
+  buyAt?: number;
+  /** Messages about that purchase that never arrive. */
+  lost?: readonly ('account' | 'logs')[];
+  /** How the connection ends one second before that purchase. */
+  ends?: 'closed' | 'stalled';
 };
 
-async function run({ unusedEvery = 0, buyEvery = 0, feed: mode = 'works', from = 0, hours = 24 }: Plan) {
+/** The size of real messages, because the provider bills it. */
+const slotMessage = (slot: number) =>
+  JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'slotNotification',
+    params: { result: { slot, parent: slot - 1, root: slot - 32 }, subscription: 1_000_000 },
+  });
+const accountMessage = (slot: number, data: Buffer) =>
+  JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'accountNotification',
+    params: {
+      result: {
+        context: { slot },
+        value: {
+          lamports: 100_000_000,
+          data: [data.toString('base64'), 'base64'],
+          owner: gachaProgram.toBase58(),
+          executable: false,
+          rentEpoch: 2 ** 53,
+          space: 5_000,
+        },
+      },
+      subscription: 1_000_001,
+    },
+  });
+const logsMessage = (slot: number, logs: string[]) =>
+  JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'logsNotification',
+    params: {
+      result: { context: { slot }, value: { signature: 'x'.repeat(88), err: null, logs } },
+      subscription: 1_000_002,
+    },
+  });
+const { discriminator } = idl.events.find(({ name }) => name === 'DrawRequested')!;
+const { types } = new BorshCoder(idl as unknown as Idl);
+const program = gachaProgram.toBase58();
+const zero = PublicKey.default;
+const purchaseLogs = [
+  `Program ${program} invoke [1]`,
+  `Program data: ${Buffer.concat([
+    Buffer.from(discriminator),
+    types.encode('DrawRequested', {
+      pool: poolAddress,
+      receipt: zero,
+      buyer: zero,
+      request_id: Array(16).fill(0),
+      seed: Array(32).fill(0),
+      randomness: zero,
+      version: new BN(1),
+      payment_mint: zero,
+      amount: new BN(1),
+      ticket_price: new BN(1),
+      deadline_slot: new BN(96),
+    }),
+  ]).toString('base64')}`,
+  `Program ${program} success`,
+];
+const noise = [`Program ${zero} invoke [1]`, `Program log: ${'x'.repeat(9_800)}`, `Program ${zero} success`];
+
+async function run({
+  unusedEvery = 0,
+  buyEvery = 0,
+  feed: mode = 'works',
+  from = 0,
+  hours = 24,
+  buyAt,
+  lost = [],
+  ends,
+}: Plan) {
   const begin = start + from;
   const end = begin + hours * 3_600_000;
   let now = begin;
@@ -130,26 +209,50 @@ async function run({ unusedEvery = 0, buyEvery = 0, feed: mode = 'works', from =
     },
   };
 
-  // The provider's side of the feed. Slots are delivered in bulk whenever the clock moves.
-  let socket: { on: Parameters<FeedSocket['listen']>[0]; since: number; head: string | null } | null = null;
+  // The provider's side of the feed. Everything since the last event is delivered whenever the clock moves.
+  let socket: {
+    on: Parameters<FeedSocket['listen']>[0];
+    since: number;
+    slot: number;
+    head: string | null;
+    logs: boolean;
+    stalled: boolean;
+  } | null = null;
+  let ended = !ends;
   let connections = 0;
+  const timers: { at: number; run: () => void }[] = [];
   function deliver() {
     if (!socket) return;
-    const { on, since } = socket;
-    if (mode === 'drops' && now - since > 60_000) {
+    const feed = socket;
+    if (mode === 'drops' && now - feed.since > 60_000) {
       socket = null;
-      return on.close();
+      return feed.on.close();
     }
-    if (mode === 'stalls' && now - since > 60_000) return;
-    on.message(JSON.stringify({ method: 'slotNotification', params: { result: { slot: slot() } } }));
-    const head = mode === 'silent' ? null : headAt(finalized() - (mode === 'late' ? 40 : 0));
-    if (head === socket?.head && mode !== 'noisy') return;
-    if (socket) socket.head = head;
-    const data = Buffer.alloc(53);
-    data[0] = tickets.length - Number(head !== null);
-    data.writeUInt32LE(tickets.length, 49);
-    const value = { data: [data.toString('base64'), 'base64'] };
-    on.message(JSON.stringify({ method: 'accountNotification', params: { result: { value } } }));
+    if (!ended && now >= begin + (buyAt! - 1) * 1_000) {
+      ended = true;
+      feed.stalled = ends === 'stalled';
+      if (feed.stalled) return;
+      socket = null;
+      return feed.on.close();
+    }
+    if (feed.stalled || (mode === 'stalls' && now - feed.since > 60_000)) return;
+    const delay = mode === 'late' ? 40 : 0;
+    while (socket === feed && feed.slot < slot()) {
+      const at = ++feed.slot;
+      feed.on.message(slotMessage(at));
+      const bought = tickets.find(({ accepted }) => accepted === at - FINALITY - delay);
+      const announced = mode !== 'silent' && !lost.includes('logs');
+      if (bought && announced && feed.logs) feed.on.message(logsMessage(at, purchaseLogs));
+      if (mode === 'noisy' && feed.logs && at % 2 === 0) feed.on.message(logsMessage(at, noise));
+      const head = mode === 'silent' ? null : headAt(at - FINALITY - delay);
+      if (head === feed.head && mode !== 'noisy') continue;
+      feed.head = head;
+      if (head !== null && lost.includes('account')) continue;
+      const data = Buffer.alloc(53);
+      data[0] = tickets.length - Number(head !== null);
+      data.writeUInt32LE(tickets.length, 49);
+      feed.on.message(accountMessage(at, data));
+    }
   }
   async function connect(): Promise<FeedSocket> {
     connections++;
@@ -157,10 +260,11 @@ async function run({ unusedEvery = 0, buyEvery = 0, feed: mode = 'works', from =
     if (mode === 'refused') throw new RpcFailure('transport');
     return {
       listen(on) {
-        socket = { on, since: now, head: null };
+        socket = { on, since: now, slot: slot(), head: null, logs: false, stalled: false };
       },
       send(message) {
-        const { id } = JSON.parse(message) as { id: number };
+        const { id, method } = JSON.parse(message) as { id: number; method: string };
+        if (method === 'logsSubscribe') socket!.logs = true;
         queueMicrotask(() => socket?.on.message(JSON.stringify({ id, result: id })));
       },
       close: () => void (socket = null),
@@ -200,12 +304,17 @@ async function run({ unusedEvery = 0, buyEvery = 0, feed: mode = 'works', from =
         feePayerBalance: async () => (count(), 100_000_000),
       },
       feed: createPoolFeed({
-        pool: 'pool',
+        pool: poolAddress.toBase58(),
         connect,
         clock,
         report: ({ code }) => events.push({ at: now, code }),
         onChange: () => void (alarm = now),
         onTraffic: count,
+        logTraffic: {
+          count: () => store.countLogTraffic(utcDay(now)),
+          today: () => store.logTraffic(utcDay(now)),
+        },
+        later: (run, ms) => void timers.push({ at: now + ms, run }),
       }),
       sources: ['settle'],
       limited: () => false,
@@ -238,7 +347,8 @@ async function run({ unusedEvery = 0, buyEvery = 0, feed: mode = 'works', from =
 
   let nextUnused = unusedEvery ? begin : Infinity;
   let nextBuyer = buyEvery ? begin + 600_000 : Infinity;
-  let buysAt = Infinity;
+  let buysAt = buyAt === undefined ? Infinity : begin + buyAt * 1_000;
+  if (buyAt !== undefined) for (let i = 0; i < 4_000; i++) store.countWatchRead(utcDay(begin));
   let nextStatus = begin;
   let nextCron = begin;
   let buyers = 0;
@@ -248,7 +358,16 @@ async function run({ unusedEvery = 0, buyEvery = 0, feed: mode = 'works', from =
   while (true) {
     // While the feed is open, the slots of the provider arrive every second at least.
     const slots = socket ? now + 1_000 : Infinity;
-    const next = Math.min(alarm ?? Infinity, nextUnused, nextBuyer, buysAt, nextStatus, nextCron, slots);
+    const next = Math.min(
+      alarm ?? Infinity,
+      nextUnused,
+      nextBuyer,
+      buysAt,
+      nextStatus,
+      nextCron,
+      slots,
+      ...timers.map(({ at }) => at),
+    );
     if (next >= end) break;
     const day = utcDay(now);
     now = Math.max(now, next);
@@ -258,7 +377,10 @@ async function run({ unusedEvery = 0, buyEvery = 0, feed: mode = 'works', from =
     lastEvent = now;
     deliver();
     await Promise.resolve();
-    if (nextUnused <= now) {
+    const timer = timers.findIndex(({ at }) => at <= now);
+    if (timer >= 0) {
+      timers.splice(timer, 1)[0].run();
+    } else if (nextUnused <= now) {
       await reserve();
       nextUnused += unusedEvery * 1_000;
     } else if (nextBuyer <= now) {
@@ -348,6 +470,7 @@ const cases: Record<string, [plan: Plan, check: (result: Result) => void]> = {
     },
   ],
   'one, 48 purchases, transfers': [{ ...ONE, buyEvery, feed: 'noisy' }, unharmed],
+  'ten, 48 purchases, transfers': [{ ...TEN, buyEvery, feed: 'noisy' }, limited(20)],
   'one, 48 purchases, feed late': [
     { ...ONE, buyEvery, feed: 'late' },
     (result) => {
@@ -387,3 +510,46 @@ test.each(Object.keys(cases))(
   },
   60_000,
 );
+
+/** One purchase during a spent share, at 15 different times after the last read of the pool. */
+async function buyOnce(plan: Plan) {
+  const slots: number[] = [];
+  let refunds = 0;
+  for (let second = 0; second < 30; second += 2) {
+    const result = await run({ ...ONE, buyAt: 900 + second, hours: 0.5, ...plan });
+    expect(result.open).toBe(0);
+    if (result.slots === null) refunds++;
+    else slots.push(result.slots);
+  }
+  return { settled: slots.length, refunds, slots: Math.max(...slots) };
+}
+const losses: Record<string, [plan: Plan, slots: number]> = {
+  nothing: [{}, 19],
+  'the message of the account': [{ lost: ['account'] }, 48],
+  'the message of the logs': [{ lost: ['logs'] }, 48],
+  'the connection closes': [{ ends: 'closed' }, 72],
+  'the connection stalls': [{ ends: 'stalled' }, 72],
+};
+const show = (name: string, { settled, refunds, slots }: Awaited<ReturnType<typeof buyOnce>>) => {
+  if (process.env.SHOW_BUDGET) console.log(`| ${[name, settled, refunds, slots].join(' | ')} |`);
+};
+test.each(Object.keys(losses))(
+  'a purchase is settled although it meets a loss: %s',
+  async (name) => {
+    const [plan, slots] = losses[name];
+    const result = await buyOnce(plan);
+    show(name, result);
+    expect(result).toMatchObject({ settled: 15, refunds: 0 });
+    expect(result.slots).toBeLessThanOrEqual(slots);
+  },
+  60_000,
+);
+
+// The pool is then read every 30 seconds, and the deadline is 24 seconds after the purchase. Reading every
+// 15 seconds would find it, but takes the requests of the ordinary purchases: see docs/SETTLER.md.
+test('a purchase that both messages leave out is settled or refunded', async () => {
+  const result = await buyOnce({ lost: ['account', 'logs'] });
+  show('both messages', result);
+  expect(result.settled + result.refunds).toBe(15);
+  expect(result.settled).toBeGreaterThan(result.refunds);
+}, 60_000);

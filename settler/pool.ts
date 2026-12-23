@@ -103,6 +103,11 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
         clock,
         onChange: () => this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now())),
         onTraffic: sources[0].options.onRequest,
+        logTraffic: {
+          count: () => store.countLogTraffic(utcDay(clock.now())),
+          today: () => store.logTraffic(utcDay(clock.now())),
+        },
+        later: (run, ms) => void setTimeout(run, ms),
         report: log,
       }),
       sources: sources.map(({ name }) => name),

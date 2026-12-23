@@ -30,10 +30,8 @@ const INTERVAL_MS = PASS_SECONDS * 1_000;
  * The longer interval makes up for the messages of the feed, which Cloudflare counts as requests too.
  */
 const WATCHED_INTERVAL_MS = 7_500;
-/** After the feed is connected, another node can still answer with an older pool for this long. */
+/** After the feed connects or names a purchase, another node can still answer with an older pool this long. */
 const FEED_LAG_MS = 6_000;
-/** The feed outlives the last reservation by this long. Otherwise short pauses would cost a connection each. */
-const FEED_KEPT_MS = 5 * 60_000;
 /** Reads without the purchase that the feed names, before the feed counts as wrong. */
 const FEED_DENIALS = 5;
 /** While only stopped or unsupported tickets remain, a pass every three seconds would use up the RPC quota. */
@@ -166,6 +164,8 @@ export function createPoolService(ports: Ports) {
   /** When the pool was last read for unused reservations alone. */
   let poolReadAt = 0;
   let denials = 0;
+  /** When a purchase was found that the feed had not named, or 0. */
+  let missedAt = 0;
   /** `at` is the time before the read, so its age is never too low. */
   let slot: { value: number; at: number } | null = null;
   /** `finished` is the number of finished tickets before the read. */
@@ -191,9 +191,10 @@ export function createPoolService(ports: Ports) {
     settler: {
       async advanceAll() {
         await applyConfig();
-        if (!store.countReservations(seconds())) {
-          if (clock.now() >= store.number('watchUntil') + FEED_KEPT_MS) feed.close();
-        } else if (!store.countUnfinished() && !store.unjudged().length && !(await findPurchase())) {
+        checkFeed();
+        const unused =
+          store.countReservations(seconds()) && !store.countUnfinished() && !store.unjudged().length;
+        if (unused && !(await findPurchase())) {
           flushState();
           return false;
         }
@@ -232,7 +233,8 @@ export function createPoolService(ports: Ports) {
     const now = clock.now();
     if (watchOnSchedule(store.watchReads(utcDay(now)), now)) return 0;
     const seen = feed.state();
-    if (!seen) return UNWATCHED_GAP_MS;
+    // Something may have happened just before the feed was lost.
+    if (!seen) return feed.lostAt() >= poolReadAt ? 0 : UNWATCHED_GAP_MS;
     return seen.purchase || poolReadAt < seen.since + FEED_LAG_MS ? 0 : WATCHED_GAP_MS;
   }
 
@@ -260,8 +262,17 @@ export function createPoolService(ports: Ports) {
     poolReadAt = now;
     const seen = feed.state();
     denials = seen?.purchase && !found ? denials + 1 : 0;
-    if ((found && seen && !seen.purchase) || denials >= FEED_DENIALS) feed.distrust();
+    if (denials >= FEED_DENIALS) feed.distrust();
+    if (found && seen && !seen.purchase && now >= seen.since + FEED_LAG_MS) missedAt = now;
     return found;
+  }
+
+  /** The message about a purchase can arrive a moment after the read that found it. */
+  function checkFeed() {
+    if (!missedAt || clock.now() < missedAt + FEED_LAG_MS) return;
+    const seen = feed.state();
+    if (seen && seen.since < missedAt) feed.distrust();
+    missedAt = 0;
   }
 
   function stop(incident: Omit<StopIncident, 'number' | 'since'>) {

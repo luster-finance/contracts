@@ -100,7 +100,7 @@ function start(host: ReturnType<typeof previous>, balance: number) {
       readOutcome: async () => ({ outcome: {} as DrawOutcome }),
       feePayerBalance: async () => balance,
     },
-    feed: { open() {}, close() {}, state: () => null, distrust() {} },
+    feed: { open() {}, state: () => null, lostAt: () => 0, distrust() {} },
     sources: ['settle'],
     limited: () => false,
     writeState: async () => {},

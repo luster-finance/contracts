@@ -293,6 +293,9 @@ export function createPoolStore(storage: SqlStorageHost) {
     /** Reads of the pool that only unused reservations caused. */
     countWatchRead: (day: number) => countToday('watchReads', day),
     watchReads: (day: number) => read(`watchReads:${day}`),
+    /** Logs that the feed received, in requests. */
+    countLogTraffic: (day: number) => countToday('logTraffic', day),
+    logTraffic: (day: number) => read(`logTraffic:${day}`),
 
     /** Save when the request limit was reached or passed. Returns whether it changed. */
     setRequestLimit(active: boolean, now: number) {
