@@ -33,6 +33,18 @@ export const RESERVATIONS_FEE_LIMIT = ((PASSES + TRANSACTIONS) * PURCHASE_RESERV
 /** Below this balance each new value is logged. A pool with many reservations and a purchase stops there. */
 export const BALANCE_WARNING = MINIMUM_BALANCE + RESERVATIONS_FEE_LIMIT + PURCHASE_RESERVE;
 
+/**
+ * Reads of the pool in one UTC day that unused reservations may cause at full speed. The first ones can
+ * follow each other, and the others are spread over the day.
+ */
+const WATCH_READS = { first: 200, day: 2_880 };
+export const watchOnSchedule = (reads: number, now: number) =>
+  reads <= WATCH_READS.first + (WATCH_READS.day * (now % 86_400_000)) / 86_400_000;
+/** Between two reads behind that schedule, while the feed says that nobody bought. */
+export const WATCHED_GAP_MS = 30_000;
+/** The same without a feed. A purchase that is found after this time still settles before `LATE_SLOTS`. */
+export const UNWATCHED_GAP_MS = 15_000;
+
 /** Compare a finalized draw with the conditions that stop new reservations. */
 export function judgeOutcome(outcome: DrawOutcome, acceptedSlot: number) {
   if (outcome.status === 'refunded') return { verdict: 'refunded' as const, slots: null };

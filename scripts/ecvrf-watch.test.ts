@@ -24,7 +24,7 @@ function fixture() {
   };
   const watch = createEcvrfWatch({
     clock: { now: () => s.now },
-    intervalMs: 3_000,
+    intervalMs: () => 3_000,
     slowIntervalMs: 60_000,
     alarm: {
       next: async () => s.alarm,

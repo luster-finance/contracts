@@ -35,9 +35,10 @@ These modules carry a fixed purchase paid in SOL to its delivery, or to its refu
 | [ecvrf-watch.ts](../scripts/ecvrf-watch.ts) | When to run a pass, and when a pool can stop being watched. |
 | [settler/api.ts](../settler/api.ts) | Types of the Service Binding. Web copies this file. |
 | [settler/service.ts](../settler/service.ts), [guard.ts](../settler/guard.ts) | Reservations, automatic stops and resuming, without a Cloudflare API. |
+| [settler/feed.ts](../settler/feed.ts), [feed-socket.ts](../settler/feed-socket.ts) | WebSocket subscription to the pool, used after many unused reservations. |
 | [settler/store.ts](../settler/store.ts), [checks.ts](../settler/checks.ts) | SQLite state of the Durable Object, and the public files in R2. |
 | [settler/pool.ts](../settler/pool.ts), [worker.ts](../settler/worker.ts) | Durable Object and Worker entry points. |
-| [settler-secrets.ts](../scripts/settler-secrets.ts), [verify-prover-check.ts](../scripts/verify-prover-check.ts), [verify-rpc-history.ts](../scripts/verify-rpc-history.ts) | Store the worker's secrets without showing them, and check the stored seed and every read of the RPC. |
+| [settler-secrets.ts](../scripts/settler-secrets.ts), [verify-prover-check.ts](../scripts/verify-prover-check.ts), [verify-rpc-history.ts](../scripts/verify-rpc-history.ts), [verify-rpc-feed.ts](../scripts/verify-rpc-feed.ts) | Store the worker's secrets without showing them, and check the stored seed, every read of the RPC and its WebSocket. |
 | [require-agave.sh](../scripts/require-agave.sh), [wait-programs.ts](../scripts/wait-programs.ts) | Stop a localnet run early on a wrong validator version or a program that cannot be called. |
 | [measure-settlement.ts](../scripts/measure-settlement.ts) | Slots from purchase to settlement under faults on a local validator. |
 | [send-fresh.ts](../scripts/send-fresh.ts), [core-usage.ts](../scripts/core-usage.ts), [warm-up.ts](../scripts/warm-up.ts) | Purchases of that measurement with a blockhash of their own, how busy each core was, and the time before the first purchase under load. |
