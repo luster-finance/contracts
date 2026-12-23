@@ -1,6 +1,6 @@
 use crate::{
     events::{DrawRefunded, DrawRequested},
-    machine::{Machine, Prize, Ticket, TicketState},
+    machine::{Machine, Prize, Ticket, TicketState, MAX_TIMEOUT_SLOTS},
     machine_accounts::*,
     selection, tickets, InventoryError, Pool, SIZE,
 };
@@ -13,9 +13,13 @@ use solana_curve25519::{
     scalar::PodScalar,
 };
 use solana_ecvrf::{Proof, PublicKey};
+use solana_sdk_ids::sysvar::slot_hashes;
 use solana_sha256_hasher::hashv;
+use solana_sysvar::get_sysvar;
+use std::cmp::Ordering;
 
 const FIXED_TIMEOUT: u64 = 96;
+const _: () = assert!(FIXED_TIMEOUT <= MAX_TIMEOUT_SLOTS);
 const IDENTITY: PodEdwardsPoint = PodEdwardsPoint({
     let mut bytes = [0; 32];
     bytes[0] = 1;
@@ -67,6 +71,126 @@ mod point_tests {
     }
 }
 
+/// SlotHashes holds a u64 row count, then at most this many `(slot u64, hash)` rows, newest first.
+const MAX_SLOT_HASHES: u64 = 512;
+const ROW: usize = 8 + 32;
+
+/// The bank hash of a past slot. The runtime supplies it, so no account can stand in for it.
+fn read_slot_hash(slot: u64) -> Result<[u8; 32]> {
+    find_slot_hash(slot, |bytes, offset| {
+        get_sysvar(bytes, &slot_hashes::ID, offset, bytes.len() as u64)
+    })
+}
+
+fn find_slot_hash(
+    slot: u64,
+    read: impl Fn(&mut [u8], u64) -> std::result::Result<(), ProgramError>,
+) -> Result<[u8; 32]> {
+    let mut count = [0; 8];
+    read(&mut count, 0).map_err(|_| InventoryError::EntropyUnavailable)?;
+    let mut rows = 0..u64::from_le_bytes(count);
+    require!(
+        rows.end <= MAX_SLOT_HASHES,
+        InventoryError::EntropyUnavailable
+    );
+    while !rows.is_empty() {
+        let middle = rows.start + (rows.end - rows.start) / 2;
+        let mut row = [0; ROW];
+        read(&mut row, 8 + middle * ROW as u64).map_err(|_| InventoryError::EntropyUnavailable)?;
+        let found = u64::from_le_bytes(row[..8].try_into().unwrap());
+        match found.cmp(&slot) {
+            Ordering::Equal => return Ok(row[8..].try_into().unwrap()),
+            Ordering::Greater => rows.start = middle + 1,
+            Ordering::Less => rows.end = middle,
+        }
+    }
+    err!(InventoryError::EntropyUnavailable)
+}
+
+/// The VRF input. `slot_hash` is fixed only when the block of the admission slot closes, so a
+/// quote or a purchase transaction does not determine it.
+fn vrf_input(seed: &[u8; 32], slot_hash: &[u8; 32]) -> [u8; 32] {
+    hashv(&[b"luster/gacha/ecvrf/input/2", seed, slot_hash]).to_bytes()
+}
+
+#[cfg(test)]
+mod slot_hash_tests {
+    use super::*;
+
+    fn sysvar(slots: impl IntoIterator<Item = u64>) -> Vec<u8> {
+        let rows: Vec<_> = slots.into_iter().collect();
+        let mut data = (rows.len() as u64).to_le_bytes().to_vec();
+        for slot in rows {
+            data.extend(slot.to_le_bytes());
+            data.extend(hash_of(slot));
+        }
+        data.resize(8 + 512 * ROW, 0);
+        data
+    }
+
+    fn hash_of(slot: u64) -> [u8; 32] {
+        hashv(&[&slot.to_le_bytes()]).to_bytes()
+    }
+
+    /// Looks up `slot` and returns the hash with the number of runtime reads.
+    fn find(data: &[u8], slot: u64) -> (Option<[u8; 32]>, u32) {
+        let reads = std::cell::Cell::new(0);
+        let result = find_slot_hash(slot, |bytes, offset| {
+            reads.set(reads.get() + 1);
+            let start = offset as usize;
+            let source = data
+                .get(start..start + bytes.len())
+                .ok_or(ProgramError::InvalidArgument)?;
+            bytes.copy_from_slice(source);
+            Ok(())
+        });
+        if let Err(error) = &result {
+            assert_eq!(*error, InventoryError::EntropyUnavailable.into());
+        }
+        (result.ok(), reads.get())
+    }
+
+    #[test]
+    fn finds_every_row_within_eleven_reads() {
+        for data in [
+            sysvar((489..=1000).rev()),
+            sysvar((489..=1000).rev().filter(|slot| slot % 3 != 1)),
+            sysvar([1000]),
+        ] {
+            for slot in 480u64..=1010 {
+                let rows = usize::from_le_bytes(data[..8].try_into().unwrap());
+                let present = data[8..8 + rows * ROW]
+                    .chunks(ROW)
+                    .any(|row| row[..8] == slot.to_le_bytes());
+                let (found, reads) = find(&data, slot);
+                assert_eq!(found, present.then(|| hash_of(slot)), "slot {slot}");
+                assert!(reads <= 11, "slot {slot} took {reads} reads");
+            }
+        }
+    }
+
+    #[test]
+    fn ignores_the_zeroed_rows_after_the_count() {
+        assert_eq!(find(&sysvar([9, 8, 7]), 0).0, None);
+        assert_eq!(find(&sysvar([]), 0), (None, 1));
+    }
+
+    #[test]
+    fn an_oversized_or_unreadable_sysvar_is_unavailable() {
+        let mut data = sysvar((489..=1000).rev());
+        data[..8].copy_from_slice(&513u64.to_le_bytes());
+        assert_eq!(find(&data, 1000), (None, 1));
+        assert_eq!(find(&[], 1000).0, None);
+        assert_eq!(find(&sysvar((489..=1000).rev())[..100], 1000).0, None);
+        // `get_sysvar` reports an absent sysvar as `UnsupportedSysvar`.
+        let absent = find_slot_hash(1000, |_, _| Err(ProgramError::UnsupportedSysvar));
+        assert_eq!(
+            absent.unwrap_err(),
+            InventoryError::EntropyUnavailable.into()
+        );
+    }
+}
+
 #[account]
 #[derive(InitSpace)]
 pub struct EcvrfConfig {
@@ -97,6 +221,7 @@ pub struct EcvrfSettlement {
     pub commitment: [u8; 32],
     pub prize: Pubkey,
     pub slot: u64,
+    pub slot_hash: [u8; 32],
 }
 
 #[derive(Accounts)]
@@ -214,9 +339,10 @@ impl EcvrfRecord {
         .to_bytes()
     }
 
-    fn input(&self, binding: &[u8; 32]) -> [u8; 32] {
+    /// `Ticket.seed`. It fixes the signed purchase and the slot whose hash completes the input.
+    fn admission(&self, binding: &[u8; 32]) -> [u8; 32] {
         hashv(&[
-            b"luster/gacha/ecvrf/input/1",
+            b"luster/gacha/ecvrf/admission/2",
             binding,
             &self.quote_digest,
             &self.accepted_slot.to_le_bytes(),
@@ -281,6 +407,8 @@ pub fn request(
             }
             _ => return err!(InventoryError::InvalidPolicy),
         };
+    // A longer deadline could outlive the slot hash that settlement reads.
+    require!(timeout <= MAX_TIMEOUT_SLOTS, InventoryError::InvalidPolicy);
     let accepted_slot = Clock::get()?.slot;
     t.pool = pool;
     t.buyer = buyer;
@@ -304,7 +432,7 @@ pub fn request(
     r.pool_mint = pool_mint;
     r.pool_price = pool_price;
     let binding = r.binding(t);
-    t.seed = r.input(&binding);
+    t.seed = r.admission(&binding);
     let q = payments::validate_quote(
         &quote,
         crate::ID,
@@ -407,14 +535,16 @@ pub fn settle(ctx: Context<SettleEcvrf>, proof: [u8; 80]) -> Result<()> {
         t.state == TicketState::Pending && r.settlement.is_none() && slot < t.deadline_slot,
         InventoryError::InvalidState
     );
+    let slot_hash = read_slot_hash(r.accepted_slot)?;
     require!(
         r.snapshot == snapshot(a.machine.is_some(), &r.root, t)
-            && t.seed == r.input(&r.binding(t))
+            && t.seed == r.admission(&r.binding(t))
             && valid_point(proof[..32].try_into().unwrap()),
         InventoryError::WrongProof
     );
+    let input = vrf_input(&t.seed, &slot_hash);
     let output = Proof(proof)
-        .verify(&PublicKey(r.public_key), &t.seed)
+        .verify(&PublicKey(r.public_key), &input)
         .map_err(|_| InventoryError::WrongProof)?;
     let seed = hashv(&[b"luster/gacha/ecvrf/selection/1", &output]).to_bytes();
     let prize_key = match (&mut a.inventory, &mut a.machine, &a.prize, &a.rent_payer) {
@@ -490,13 +620,13 @@ pub fn settle(ctx: Context<SettleEcvrf>, proof: [u8; 80]) -> Result<()> {
         _ => return err!(InventoryError::InvalidPolicy),
     };
     let commitment = hashv(&[
-        b"luster/gacha/ecvrf/commit/1",
+        b"luster/gacha/ecvrf/commit/2",
         crate::ID.as_ref(),
         &r.deployment,
         t.pool.as_ref(),
         r.receipt.as_ref(),
         &r.public_key,
-        &t.seed,
+        &input,
         &r.snapshot,
         &proof,
         &output,
@@ -511,6 +641,7 @@ pub fn settle(ctx: Context<SettleEcvrf>, proof: [u8; 80]) -> Result<()> {
         commitment,
         prize: prize_key,
         slot,
+        slot_hash,
     });
     emit!(EcvrfDelivered {
         receipt: t.key(),
@@ -521,6 +652,7 @@ pub fn settle(ctx: Context<SettleEcvrf>, proof: [u8; 80]) -> Result<()> {
         proof,
         output,
         commitment,
+        slot_hash,
     });
     Ok(())
 }
@@ -610,4 +742,5 @@ pub struct EcvrfDelivered {
     pub proof: [u8; 80],
     pub output: [u8; 64],
     pub commitment: [u8; 32],
+    pub slot_hash: [u8; 32],
 }

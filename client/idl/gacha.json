@@ -1585,6 +1585,11 @@
       "code": 7019,
       "name": "NoBuyback",
       "msg": "Buyback offer unavailable"
+    },
+    {
+      "code": 7020,
+      "name": "EntropyUnavailable",
+      "msg": "The admission slot hash is unavailable"
     }
   ],
   "types": [
@@ -2036,6 +2041,15 @@
                 32
               ]
             }
+          },
+          {
+            "name": "slot_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }
@@ -2162,6 +2176,15 @@
           {
             "name": "slot",
             "type": "u64"
+          },
+          {
+            "name": "slot_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }

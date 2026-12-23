@@ -3,9 +3,15 @@ import { createHash } from 'node:crypto';
 import { verifyVRF, vrfProofToHash } from '@collectorcrypt/ecvrf';
 import { PublicKey } from '@solana/web3.js';
 import { test } from 'bun:test';
-import { verifyEcvrfDelivery, type EcvrfAdmission } from '../../client/gacha.mjs';
+import {
+  ecvrfInput,
+  ecvrfReplayRule,
+  verifyEcvrfDelivery,
+  type EcvrfAdmission,
+} from '../../client/gacha.mjs';
 import tickets from '../fixtures/ecvrf-contract.json';
-import recorded from '../fixtures/ecvrf-localnet-proof.json';
+import inventory from '../fixtures/ecvrf-localnet-fixed-proof.json';
+import weighted from '../fixtures/ecvrf-localnet-proof.json';
 import vectors from '../fixtures/ecvrf-probe/rfc9381-appendix-b3.json';
 
 const hex = (value: string) => Buffer.from(value, 'hex');
@@ -20,7 +26,7 @@ const hash = (domain: string, ...fields: Uint8Array[]) => {
   for (const field of fields) state.update(field);
   return state.digest();
 };
-const domain = (name: string) => `luster/gacha/ecvrf/${name}/1`;
+const domain = (name: string, version = 1) => `luster/gacha/ecvrf/${name}/${version}`;
 
 for (const { label, pk, alpha, proof, beta } of vectors) {
   test(`${label} matches the reference verifier and rejects changed input`, () => {
@@ -129,7 +135,9 @@ function replay(draw: Ticket) {
   assert.deepEqual(quote.subarray(152), binding.subarray(0, 16), 'quote route');
   const quoteDigest = hash('', quote);
   assert.equal(quoteDigest.toString('hex'), draw.quoteDigest, 'quote digest');
-  const input = hash(domain('input'), binding, quoteDigest, le(draw.acceptedSlot, 8));
+  const seed = hash(domain('admission', 2), binding, quoteDigest, le(draw.acceptedSlot, 8));
+  assert.equal(seed.toString('hex'), draw.seed, 'seed');
+  const input = hash(domain('input', 2), seed, hex(draw.slotHash));
   assert.equal(input.toString('hex'), draw.input, 'input');
   assert.deepEqual(winner(draw), [draw.tier, draw.position], 'winner');
   const prize = PublicKey.findProgramAddressSync(
@@ -141,7 +149,7 @@ function replay(draw: Ticket) {
   assert.equal(prize, draw.prize, 'prize');
   if (fixed) assert.equal(prize, draw.asset, 'asset');
   const commitment = hash(
-    domain('commit'),
+    domain('commit', 2),
     program.toBuffer(),
     hex(draw.deployment),
     key(draw.pool),
@@ -161,6 +169,8 @@ function replay(draw: Ticket) {
 for (const draw of tickets) {
   test(`ECVRF ${draw.kind} fixture replays the quote, snapshot, winner and commitment`, () => {
     replay(draw);
+    assert.equal(draw.replayRule, ecvrfReplayRule);
+    assert.equal(ecvrfInput(draw.seed, draw.slotHash).toString('hex'), draw.input);
     for (const [field, value] of Object.entries(draw.invalid)) {
       assert.throws(() => replay({ ...draw, [field]: value }), assert.AssertionError, field);
     }
@@ -168,10 +178,30 @@ for (const draw of tickets) {
   });
 }
 
-test('the recorded weighted wire payload replays independently of its local validator', () => {
-  const { admission, candidates, settlement } = recorded;
-  const draw: EcvrfAdmission = { ...admission, kind: 'weighted' };
-  assert.equal(verifyEcvrfDelivery(draw, settlement, candidates).asset, settlement.asset);
-  assert.throws(() => verifyEcvrfDelivery(draw, { ...settlement, commitment: '00'.repeat(32) }, candidates));
-  assert.throws(() => verifyEcvrfDelivery(draw, settlement, candidates.slice(1)));
-});
+for (const [kind, { admission, candidates, settlement }] of Object.entries({ inventory, weighted })) {
+  const draw: EcvrfAdmission = { ...admission, kind: kind as EcvrfAdmission['kind'] };
+  const { acceptedSlot, deadlineSlot } = admission;
+  assert.equal(admission.kind, kind);
+
+  test(`the recorded ${kind} wire payload replays independently of its local validator`, () => {
+    assert.equal(verifyEcvrfDelivery(draw, settlement, candidates).asset, settlement.asset);
+    assert.throws(() => verifyEcvrfDelivery(draw, settlement, candidates.slice(1)), /Incomplete snapshot/);
+  });
+
+  test(`a recorded ${kind} draw is rejected when its slot hash or slots change`, () => {
+    const changed = (field: string) => (field[0] === '0' ? '1' : '0') + field.slice(1);
+    const settled = (fields: Partial<typeof settlement>) => () =>
+      verifyEcvrfDelivery(draw, { ...settlement, ...fields }, candidates);
+    assert.throws(settled({ slotHash: changed(settlement.slotHash) }), /Invalid RFC 9381 proof/);
+    assert.throws(settled({ slotHash: settlement.slotHash.toUpperCase() }), /Invalid canonical hex/);
+    assert.throws(settled({ commitment: changed(settlement.commitment) }), /commitment mismatch/);
+    for (const slot of [Number(acceptedSlot) - 1, Number(acceptedSlot), Number(deadlineSlot)])
+      assert.throws(settled({ slot }), /does not match delivered prize/, String(slot));
+    settled({ slot: Number(acceptedSlot) + 1 })();
+    settled({ slot: Number(deadlineSlot) - 1 })();
+
+    // The same signed quote admitted one slot later is a different draw.
+    const later = { ...draw, acceptedSlot: String(Number(acceptedSlot) + 1) };
+    assert.throws(() => verifyEcvrfDelivery(later, settlement, candidates), /commitment does not match/);
+  });
+}

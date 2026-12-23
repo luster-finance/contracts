@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { EcvrfAdmission } from '../client/gacha.mjs';
+import { ecvrfReplayRule, type EcvrfAdmission } from '../client/gacha.mjs';
 import type { Draw, Snapshot } from '../indexer/model';
 import recorded from '../tests/fixtures/ecvrf-localnet-proof.json';
 import { createEcvrfSettlement, type FinalizedTicket } from './ecvrf-settlement';
@@ -24,7 +24,7 @@ function fixture() {
       sequence: 0,
       requestId: admission.nonce,
       provider: 'ecvrf',
-      replayRule: 'ecvrf-1',
+      replayRule: ecvrfReplayRule,
       ecvrf: { admission, candidates, settlement: null },
       randomness: settlement.record,
       status: 'pending',

@@ -88,6 +88,7 @@ export function decodeEvent(data: Buffer) {
         proof: r.bytes(80),
         output: r.bytes(64),
         commitment: r.bytes(32),
+        slotHash: r.bytes(32),
       };
       break;
     case '966d9d0a7c1826bd':

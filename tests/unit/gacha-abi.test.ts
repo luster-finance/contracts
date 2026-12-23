@@ -16,7 +16,7 @@ import {
   poolAddress,
 } from '../../client/gacha.mjs';
 
-test('the surviving Gacha ABI matches the LUS-97 baseline exactly', () => {
+test('the Gacha ABI adds only the admission slot hash and its error to the LUS-97 baseline', () => {
   const before: typeof idl = JSON.parse(
     execFileSync('git', ['show', '43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25:client/idl/gacha.json'], {
       encoding: 'utf8',
@@ -49,23 +49,52 @@ test('the surviving Gacha ABI matches the LUS-97 baseline exactly', () => {
   ]);
   const surviving = <T extends { name: string }>(entries: T[]) =>
     entries.filter((entry) => !removed.has(entry.name));
+  const slotHash = { name: 'slot_hash', type: { array: ['u8', 32] } };
+  const withSlotHash = surviving(before.types).map((entry) =>
+    ['EcvrfDelivered', 'EcvrfSettlement'].includes(entry.name)
+      ? { ...entry, type: { ...entry.type, fields: [...(entry.type.fields ?? []), slotHash] } }
+      : entry,
+  );
 
   const { errors, ...abi } = idl;
   const { errors: oldErrors, ...baseline } = before;
-  expect(abi).toEqual({
+  const expected: object = {
     ...baseline,
     instructions: surviving(before.instructions),
     accounts: surviving(before.accounts),
     events: surviving(before.events),
-    types: surviving(before.types),
-  });
-  const retainedErrors = surviving(oldErrors);
-  expect(errors.slice(0, retainedErrors.length)).toEqual(retainedErrors);
-  for (const [i, error] of errors.entries()) {
-    if (i >= retainedErrors.length) expect(error.code).toBeGreaterThan(errors[i - 1].code);
-  }
+    types: withSlotHash,
+  };
+  expect<object>(abi).toEqual(expected);
+  expect(errors).toEqual([
+    ...surviving(oldErrors),
+    { code: 7020, name: 'EntropyUnavailable', msg: 'The admission slot hash is unavailable' },
+  ]);
   expect(previousPathIdl).toEqual({ ...idl, metadata: { ...idl.metadata, name: 'inventory_draw' } });
   expect(inventoryProgram.toBase58()).toBe(before.address);
+});
+
+test('settlement takes no sysvar account, so a caller cannot supply the slot hash', () => {
+  const settle = idl.instructions.find((instruction) => instruction.name === 'settle_ecvrf')!;
+  type Account = { name: string; address?: string };
+  const accounts: Account[] = settle.accounts.flatMap((entry): Account[] =>
+    'accounts' in entry ? (entry.accounts ?? []) : [entry],
+  );
+  expect(accounts.map(({ name }) => name)).toEqual([
+    'payer',
+    'receipt',
+    'record',
+    'buyer',
+    'inventory',
+    'machine',
+    'prize',
+    'rent_payer',
+    'asset',
+    'core_program',
+    'collection',
+    'system_program',
+  ]);
+  expect(accounts.filter(({ address }) => address?.startsWith('Sysvar'))).toEqual([]);
 });
 
 test('retained Gacha addresses and signed quote bytes remain valid', () => {

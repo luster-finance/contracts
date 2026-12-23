@@ -9,12 +9,14 @@ import { sha256 } from '@noble/hashes/sha256';
 import bs58 from 'bs58';
 import { Buffer } from 'buffer';
 import {
+  type AccountInfo,
   type Connection,
   Ed25519Program,
   PublicKey,
   SolanaJSONRPCErrorCode,
   SystemProgram,
   SYSVAR_INSTRUCTIONS_PUBKEY,
+  SYSVAR_SLOT_HASHES_PUBKEY,
   type VersionedTransactionResponse,
 } from '@solana/web3.js';
 import {
@@ -219,6 +221,9 @@ export const ecvrfConfigAddress = (pool: PublicKey) =>
 export const ecvrfRecordAddress = (receipt: PublicKey) =>
   pda(gachaProgram, bytes('ecvrf-record'), receipt.toBytes());
 
+/** Names the digest formats and checks below. A draw recorded under another name needs another SDK version. */
+export const ecvrfReplayRule = 'ecvrf-2';
+
 type EcvrfSnapshot = {
   kind: 'inventory' | 'weighted';
   root: string;
@@ -251,7 +256,8 @@ export type EcvrfAdmission = EcvrfQuoteContext & {
   quote: string;
   quoteSigner: string;
   quoteSignature: string;
-  input: string;
+  /** `Ticket.seed`. The VRF input also needs the hash of the accepted slot, which settlement records. */
+  seed: string;
   currency: string;
   amount: string;
   signature: string;
@@ -263,6 +269,7 @@ export type EcvrfDelivery = EcvrfCandidate & {
   proof: string;
   output: string;
   commitment: string;
+  slotHash: string;
   record: string;
   signature: string;
   slot: number;
@@ -367,16 +374,21 @@ export function verifyEcvrfAdmission(draw: EcvrfAdmission) {
     })
   )
     throw new Error('Invalid ECVRF purchase quote');
-  const input = digest('luster/gacha/ecvrf/input/1', binding, quoteDigest, le64(slot));
+  const seed = digest('luster/gacha/ecvrf/admission/2', binding, quoteDigest, le64(slot));
   if (
     snapshot.toString('hex') !== draw.snapshot ||
     binding.toString('hex') !== draw.quoteBinding ||
     quoteDigest.toString('hex') !== draw.quoteDigest ||
-    input.toString('hex') !== draw.input ||
+    seed.toString('hex') !== draw.seed ||
     slot + integer(draw.timeout) !== integer(draw.deadlineSlot)
   )
     throw new Error('Admission commitment does not match');
-  return input;
+  return seed;
+}
+
+/** Combine an admission seed with the bank hash of its accepted slot, both as lowercase hex. */
+export function ecvrfInput(seed: string, slotHash: string) {
+  return digest('luster/gacha/ecvrf/input/2', fixedHex(seed, 32), fixedHex(slotHash, 32));
 }
 
 export function ecvrfWinner(snapshot: EcvrfSnapshot, output: Uint8Array) {
@@ -388,7 +400,8 @@ export function ecvrfWinner(snapshot: EcvrfSnapshot, output: Uint8Array) {
 }
 
 function verifyEcvrfAward(draw: EcvrfAdmission, delivered: EcvrfDelivery): EcvrfCandidate {
-  const input = verifyEcvrfAdmission(draw);
+  verifyEcvrfAdmission(draw);
+  const input = ecvrfInput(draw.seed, delivered.slotHash);
   const ticket = new PublicKey(draw.ticket);
   const pool = new PublicKey(draw.pool);
   const publicKey = fixedHex(draw.publicKey, 32);
@@ -406,12 +419,12 @@ function verifyEcvrfAward(draw: EcvrfAdmission, delivered: EcvrfDelivery): Ecvrf
     !output.equals(fixedHex(delivered.output, 64)) ||
     delivered.record !== ecvrfRecordAddress(ticket).toBase58() ||
     !Number.isSafeInteger(delivered.slot) ||
-    BigInt(delivered.slot) < integer(draw.acceptedSlot) ||
+    BigInt(delivered.slot) <= integer(draw.acceptedSlot) ||
     BigInt(delivered.slot) >= integer(draw.deadlineSlot)
   )
     throw new Error('ECVRF result does not match delivered prize');
   const commitment = digest(
-    'luster/gacha/ecvrf/commit/1',
+    'luster/gacha/ecvrf/commit/2',
     gachaProgram.toBytes(),
     fixedHex(draw.deployment, 32),
     pool.toBytes(),
@@ -466,6 +479,123 @@ export function readEcvrfRecord(connection: Connection, receipt: PublicKey) {
   return program(connection).account.ecvrfRecord.fetch(ecvrfRecordAddress(receipt), 'finalized');
 }
 
+export type EcvrfSlotHashLookup =
+  | { status: 'found'; slotHash: string }
+  | { status: 'missing' | 'expired' | 'pending' }
+  | { status: 'malformed' };
+
+/**
+ * Find the bank hash of `acceptedSlot` in the data of a SlotHashes account. The data holds a u64
+ * count and then up to 512 rows of a u64 slot and its 32-byte hash, newest first.
+ */
+export function findEcvrfSlotHash(data: Uint8Array, acceptedSlot: string): EcvrfSlotHashLookup {
+  const accepted = integer(acceptedSlot);
+  const rows = 512;
+  const account = bytes(data);
+  if (account.length !== 8 + rows * 40) return { status: 'malformed' };
+  const count = account.readBigUInt64LE(0);
+  if (count > BigInt(rows)) return { status: 'malformed' };
+  let slotHash: string | undefined;
+  let newest = -1n;
+  let oldest = -1n;
+  for (let row = 0; row < Number(count); row++) {
+    const at = 8 + row * 40;
+    const slot = account.readBigUInt64LE(at);
+    if (row === 0) newest = slot;
+    else if (slot >= oldest) return { status: 'malformed' };
+    oldest = slot;
+    if (slot === accepted) slotHash = account.toString('hex', at + 8, at + 40);
+  }
+  if (slotHash) return { status: 'found', slotHash };
+  if (accepted > newest) return { status: 'pending' };
+  // Rows are evicted only once the account is full.
+  if (accepted < oldest && count === BigInt(rows)) return { status: 'expired' };
+  return { status: 'missing' };
+}
+
+const sysvarOwner = new PublicKey('Sysvar1111111111111111111111111111111111111');
+
+function lookupSlotHash(account: AccountInfo<Buffer> | null, acceptedSlot: string): EcvrfSlotHashLookup {
+  return account?.owner.equals(sysvarOwner)
+    ? findEcvrfSlotHash(account.data, acceptedSlot)
+    : { status: 'malformed' };
+}
+
+/** What one RPC source returned for the accepted slot. */
+export type EcvrfSlotHashRead = { name: string } & (
+  | { contextSlot: number; status: 'found'; slotHash: string }
+  | { contextSlot: number; status: 'missing' | 'expired' | 'pending' }
+  | { contextSlot: number | null; status: 'unreadable'; reason: 'rateLimit' | 'transport' | 'format' }
+);
+
+export type EcvrfSlotHashCheck = { sources: EcvrfSlotHashRead[] } & (
+  | { status: 'found'; slotHash: string }
+  | { status: 'mismatch' | 'conflict' | 'expired' | 'pending' | 'unreadable' }
+);
+
+async function readSlotHashSource(
+  { name, connection }: { name: string; connection: Connection },
+  acceptedSlot: string,
+): Promise<EcvrfSlotHashRead> {
+  try {
+    const { context, value } = await connection.getAccountInfoAndContext(
+      SYSVAR_SLOT_HASHES_PUBKEY,
+      'finalized',
+    );
+    const found = lookupSlotHash(value, acceptedSlot);
+    const read = { name, contextSlot: context.slot };
+    return found.status === 'malformed'
+      ? { ...read, status: 'unreadable', reason: 'format' }
+      : { ...read, ...found };
+  } catch (error) {
+    // web3.js reports an HTTP failure as "<status> <text>" and a response of another shape as StructError.
+    const { code, message, name: kind } = error as { code?: number; message?: string; name?: string };
+    const limited = code === 429 || code === -32429 || message?.startsWith('429 ');
+    const reason = limited ? 'rateLimit' : kind === 'StructError' ? 'format' : 'transport';
+    return { name, contextSlot: null, status: 'unreadable', reason };
+  }
+}
+
+/**
+ * Compare the hash recorded by a settlement with the SlotHashes accounts of at least two RPC sources.
+ * The rows last about 512 slots after the admission. RPC failures are results, and only wrong arguments
+ * throw. Each source is read once. Create its `Connection` with `disableRetryOnRateLimit: true`, because
+ * web3.js otherwise repeats a rate-limited request.
+ *
+ * - `found`: every source returned the same hash, equal to `recorded` when it is given.
+ * - `mismatch`: every source agrees on a hash other than `recorded`, or that the slot has no row.
+ * - `conflict`: two sources disagree on the row. One faulty source can cause it.
+ * - `expired` or `pending`: every source has dropped the row, or does not have it yet.
+ * - `unreadable`: any other combination, including one source that did not answer.
+ */
+export async function readEcvrfSlotHash(
+  sources: readonly { name: string; connection: Connection }[],
+  acceptedSlot: string,
+  recorded?: string,
+): Promise<EcvrfSlotHashCheck> {
+  const distinct = (values: string[]) => new Set(values).size === sources.length;
+  if (
+    sources.length < 2 ||
+    !distinct(sources.map(({ name }) => name)) ||
+    !distinct(sources.map(({ connection }) => new URL(connection.rpcEndpoint).href))
+  )
+    throw new RangeError('Compare at least two different RPC sources');
+  integer(acceptedSlot);
+  if (recorded !== undefined) fixedHex(recorded, 32);
+
+  const reads = await Promise.all(sources.map((source) => readSlotHashSource(source, acceptedSlot)));
+  const rows = reads.flatMap((read) =>
+    read.status === 'found' ? [read.slotHash] : read.status === 'missing' ? [null] : [],
+  );
+  if (new Set(rows).size > 1) return { status: 'conflict', sources: reads };
+  const [first] = reads;
+  if (reads.some(({ status }) => status !== first.status)) return { status: 'unreadable', sources: reads };
+  if (first.status === 'missing') return { status: 'mismatch', sources: reads };
+  if (first.status !== 'found') return { status: first.status, sources: reads };
+  if (recorded !== undefined && recorded !== first.slotHash) return { status: 'mismatch', sources: reads };
+  return { status: 'found', slotHash: first.slotHash, sources: reads };
+}
+
 /** Read the self-contained signature format required by Payments. */
 export function ecvrfQuoteSignature(verifier: Buffer, quote: Buffer, signer: Uint8Array) {
   if (
@@ -510,17 +640,19 @@ function executedInstructions(tx: VersionedTransactionResponse) {
   );
 }
 
-/** Match the canonical witness against program-owned state from finalized RPC. */
-export async function readEcvrfAdmissionState(connection: Connection, draw: EcvrfAdmission) {
-  const input = verifyEcvrfAdmission(draw);
+async function readAdmission(connection: Connection, draw: EcvrfAdmission, sysvars: PublicKey[]) {
+  const seed = verifyEcvrfAdmission(draw);
   const address = new PublicKey(draw.ticket);
   const recordAddress = ecvrfRecordAddress(address);
   const pool = new PublicKey(draw.pool);
-  const [accounts, tx] = await Promise.all([
-    connection.getMultipleAccountsInfo([address, recordAddress, ecvrfConfigAddress(pool)], 'finalized'),
+  const [{ context, value: accounts }, tx] = await Promise.all([
+    connection.getMultipleAccountsInfoAndContext(
+      [address, recordAddress, ecvrfConfigAddress(pool), ...sysvars],
+      'finalized',
+    ),
     connection.getTransaction(draw.signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 }),
   ]);
-  const [ticketAccount, recordAccount, configAccount] = accounts;
+  const [ticketAccount, recordAccount, configAccount, ...extra] = accounts;
   if (
     !ticketAccount?.owner.equals(gachaProgram) ||
     !recordAccount?.owner.equals(gachaProgram) ||
@@ -567,7 +699,7 @@ export async function readEcvrfAdmissionState(connection: Connection, draw: Ecvr
     ticket.treasury.toBase58() !== draw.proceeds ||
     ticket.amount.toString() !== draw.amount ||
     ticket.deadlineSlot.toString() !== draw.deadlineSlot ||
-    !bytes(ticket.seed).equals(input) ||
+    !bytes(ticket.seed).equals(seed) ||
     bytes(record.publicKey).toString('hex') !== draw.publicKey ||
     bytes(config.publicKey).toString('hex') !== draw.publicKey ||
     bytes(record.deployment).toString('hex') !== draw.deployment ||
@@ -577,7 +709,25 @@ export async function readEcvrfAdmissionState(connection: Connection, draw: Ecvr
     record.acceptedSlot.toString() !== draw.acceptedSlot
   )
     throw new Error('ECVRF witness differs from finalized account state');
-  return { input, ticket, record };
+  return { state: { seed, ticket, record }, contextSlot: context.slot, extra };
+}
+
+/** Match the canonical witness against program-owned state from finalized RPC. */
+export async function readEcvrfAdmissionState(connection: Connection, draw: EcvrfAdmission) {
+  return (await readAdmission(connection, draw, [])).state;
+}
+
+/**
+ * Read what a prover needs in one finalized account response, so the ticket and the slot hash come from
+ * the same fork. `slotHash` is `pending` until a block after the accepted slot is final.
+ */
+export async function readEcvrfProverState(connection: Connection, draw: EcvrfAdmission) {
+  const { state, contextSlot, extra } = await readAdmission(connection, draw, [SYSVAR_SLOT_HASHES_PUBKEY]);
+  const slotHash: EcvrfSlotHashLookup =
+    BigInt(contextSlot) <= integer(draw.acceptedSlot)
+      ? { status: 'pending' }
+      : lookupSlotHash(extra[0], draw.acceptedSlot);
+  return { ...state, slotHash };
 }
 
 export async function verifyEcvrfFinalizedDelivery(
@@ -624,6 +774,7 @@ async function verifyEcvrfDeliveryState(
     bytes(settled.proof).toString('hex') !== delivered.proof ||
     bytes(settled.output).toString('hex') !== delivered.output ||
     bytes(settled.commitment).toString('hex') !== delivered.commitment ||
+    bytes(settled.slotHash).toString('hex') !== delivered.slotHash ||
     tx?.slot !== delivered.slot ||
     tx.meta?.err !== null ||
     !executedInstructions(tx).some(
@@ -750,11 +901,18 @@ export async function settleEcvrfInstruction(
   collection: PublicKey | null = null,
 ) {
   const sdk = program(connection);
-  const [ticket, record] = await Promise.all([
-    sdk.account.ticket.fetch(receipt, 'finalized'),
-    readEcvrfRecord(connection, receipt),
-  ]);
   const recordAddress = ecvrfRecordAddress(receipt);
+  const [ticketAccount, recordAccount, slotHashes] = await connection.getMultipleAccountsInfo(
+    [receipt, recordAddress, SYSVAR_SLOT_HASHES_PUBKEY],
+    'finalized',
+  );
+  if (!ticketAccount?.owner.equals(gachaProgram) || !recordAccount?.owner.equals(gachaProgram))
+    throw new Error('Missing program-owned ECVRF ticket or record');
+  const ticket = sdk.coder.accounts.decode<IdlAccounts<Gacha>['ticket']>('ticket', ticketAccount.data);
+  const record = sdk.coder.accounts.decode<IdlAccounts<Gacha>['ecvrfRecord']>(
+    'ecvrfRecord',
+    recordAccount.data,
+  );
   if (!record.receipt.equals(receipt) || !ticket.randomness.equals(recordAddress))
     throw new Error('ECVRF record belongs to another ticket');
   if (record.settlement) {
@@ -763,8 +921,10 @@ export async function settleEcvrfInstruction(
     return null;
   }
   if (!('pending' in ticket.state)) throw new Error('Ticket is no longer pending');
-  if (!verifyVRF(bytes(record.publicKey), bytes(ticket.seed), proof))
-    throw new Error('Invalid RFC 9381 proof');
+  const entropy = lookupSlotHash(slotHashes, record.acceptedSlot.toString());
+  if (entropy.status !== 'found') throw new Error(`ECVRF admission slot hash is ${entropy.status}`);
+  const input = ecvrfInput(bytes(ticket.seed).toString('hex'), entropy.slotHash);
+  if (!verifyVRF(bytes(record.publicKey), input, proof)) throw new Error('Invalid RFC 9381 proof');
   const fixed = ticket.pool.equals(poolAddress);
   const { tier, position } = ecvrfWinner(
     {
@@ -947,7 +1107,7 @@ type EcvrfClaim = {
 };
 type FixedEcvrfDrawBase = {
   provider: 'ecvrf';
-  replayRule: 'ecvrf-1';
+  replayRule: typeof ecvrfReplayRule;
   id: string;
   pool: string;
   buyer: string;
@@ -1217,7 +1377,7 @@ export async function readEcvrfDraw(
     snapshot: snapshot.toString('hex'),
     quoteBinding: ecvrfQuoteBinding(quoteContext, snapshot).toString('hex'),
     quoteDigest: quoteDigest.toString('hex'),
-    input: seed,
+    seed,
     currency: payment.mint,
     amount: payment.amount,
     signature: purchase.signature,
@@ -1231,7 +1391,7 @@ export async function readEcvrfDraw(
   }
   const base: FixedEcvrfDrawBase = {
     provider: 'ecvrf',
-    replayRule: 'ecvrf-1',
+    replayRule: ecvrfReplayRule,
     id,
     pool,
     buyer,

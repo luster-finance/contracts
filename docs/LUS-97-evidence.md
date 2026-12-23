@@ -1,6 +1,34 @@
 # LUS-97 test and review evidence
 
-> **Historical record.** These results were measured on or before 2026-12-20, when the program still had the ORAO and MagicBlock routes. Those routes were removed after commit [`43de8d9`](https://github.com/luster-finance/contracts/tree/43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25). Links to removed files point to that commit. For the current tests, see [Contract test layers](CONTRACT-TESTS.md).
+> **Historical record.** Except for the next section, these results were measured on or before 2026-12-20, when the program still had the ORAO and MagicBlock routes. Those routes were removed after commit [`43de8d9`](https://github.com/luster-finance/contracts/tree/43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25). Links to removed files point to that commit. For the current tests, see [Contract test layers](CONTRACT-TESTS.md).
+
+## Admission slot hash, 2026-12-23
+
+These results are for version 2 of the draw input, which adds the bank hash of the admission slot. "Before" is commit `989b4ba`, which has the same single ECVRF route without the hash. Both were built with Agave 4.4.2 and platform tools v1.57.
+
+| | Before | With the slot hash |
+| --- | ---: | ---: |
+| `gacha.so`, bytes | 553,224 | 555,576 |
+| Proof record, bytes | 473 | 505 |
+| Fixed settlement on localnet, CU | 56,012 and 65,012 | 63,268 |
+| Weighted settlement on localnet, CU | 57,948 to 65,032 (6 settlements) | 63,506, 63,673 and 68,545 |
+| Weighted settlement in LiteSVM, CU | Not measured | 58,476 to 70,224 (180 settlements) |
+
+Settlement CU varies between runs of the same binary, because addresses, proofs and selections differ. The ranges overlap, so these numbers do not isolate the cost of reading the hash. In LiteSVM the mean was 61,246 CU one slot after admission and 61,531 CU 255 slots after it.
+
+The isolated verifier accepted the three RFC 9381 vectors and both version 2 ticket proofs in 10,234 to 10,595 CU and rejected 20 mutations.
+
+Three deliberate faults were each built, tested and reverted. The rebuilt `gacha.so` then had the original SHA-256, `3e18e7f181257e849642612e193af6df7d7690c136ea8ab0668a3e6688bd6892`.
+
+| Fault | Result |
+| --- | --- |
+| An extra SlotHashes account on `settle_ecvrf` in the IDL | Two of three ABI tests failed. |
+| `slot_hash` left out of the draw input | Six of eleven LiteSVM tests failed, including `another_hash_for_the_same_slot_is_another_draw`. Valid proofs returned `WrongProof`. |
+| Deadline limit of 257 | `a_deadline_over_256_slots_is_refused_at_setup_and_admission` failed at its first check, which creates a machine. The host test of the limit also failed. |
+
+The check at admission was not removed on its own. It is covered by the passing test that stores a machine with a 257-slot deadline and expects `request_ecvrf` to return `InvalidPolicy`.
+
+## Baseline and earlier routes
 
 The initial inventory and probe used GitHub `main` at `7d407c0a5c714ccc518014698500bfd9c7cf0d73`. The implemented routes use merged `main` at `e34ccc3e285f4d73846e8ebdb91c1693af1a4321`. [Design and Devnet inventory](LUS-97-design.md)
 
@@ -131,7 +159,7 @@ At local slots 10–11 the checked-in probe accepted three RFC 9381 vectors and 
 
 At the 2026-12-12 inventory snapshot, the public Gacha address belonged to the existing demo. The inspected marketplace identity had no program account. There is no verified existing isolated target. Before testing, the Tech Lead needs a separately authorized Devnet Gacha identity, its public ProgramData and upgrade authority, a compatible Payments configuration, a public ECVRF key and deployment ID, a finalized history source and disposable prize inventory.
 
-1. Rehearse the fixed cutover. Confirm that both earlier fixed request routes return `Paused` after the finalized closure slot and that earlier tickets can still settle or take their supported refund path. Record the final empty-queue slot and check the indexer and Web against it. [Fixed cutover design](https://github.com/luster-finance/contracts/blob/43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25/docs/LUS-97-design.md#fixed-cutover)
+1. For a deployment of `43de8d9` or earlier only, rehearse the fixed cutover. Later versions have no earlier request routes, so start at step 2. Confirm that both earlier fixed request routes return `Paused` after the finalized closure slot and that earlier tickets can still settle or take their supported refund path. Record the final empty-queue slot and check the indexer and Web against it. [Fixed cutover design](https://github.com/luster-finance/contracts/blob/43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25/docs/LUS-97-design.md#fixed-cutover)
 2. Repeat the paired success and no-proof refund cases. For each fixed purchase, record the admission slot, deadline slot, first usable finalized admission observation and its current confirmed tip. Record proof and relay timestamps, the landed settlement slot and `deadlineSlot - settlementSlot`. Measure first submission and a safe retry on the isolated target, including RPC catch-up time. Use the observed margin to set the relay cutoff and decide whether the fixed 96 slots accommodate normal operation and retries.
 3. Retain public signatures and slots for delivery, expiry, refund and claim. Check full principal in the original currency and replay the finalized result in Web before switching its purchase route and the quote issuer.
 

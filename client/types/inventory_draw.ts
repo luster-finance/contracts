@@ -1592,6 +1592,11 @@ export type InventoryDraw = {
       "code": 7019,
       "name": "noBuyback",
       "msg": "Buyback offer unavailable"
+    },
+    {
+      "code": 7020,
+      "name": "entropyUnavailable",
+      "msg": "The admission slot hash is unavailable"
     }
   ],
   "types": [
@@ -2043,6 +2048,15 @@ export type InventoryDraw = {
                 32
               ]
             }
+          },
+          {
+            "name": "slotHash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }
@@ -2169,6 +2183,15 @@ export type InventoryDraw = {
           {
             "name": "slot",
             "type": "u64"
+          },
+          {
+            "name": "slotHash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }

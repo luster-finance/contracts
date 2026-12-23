@@ -23,7 +23,7 @@ use solana_signer::Signer;
 const POLICY: Policy = Policy {
     weights: [80, 15, 4, 1],
     buyback_bps: 8500,
-    timeout_slots: 400,
+    timeout_slots: 256,
 };
 const BUYBACK: u64 = 8_500_000;
 const TIER: u8 = 3;
@@ -229,6 +229,21 @@ pub fn run(net: &Localnet) {
         InventoryError::InvalidState.into(),
         &order.watched(net),
     );
+    // The admission slot has no hash while its own transactions run, whatever the proof is.
+    let selected = (asset, Some(registry), Some(net.admin()));
+    // The buyer pays for both instructions. A second signer would exceed the transaction size limit.
+    let mut settle = competitor.deliver_ix(net, KEY.prove(&[0; 32]).0, selected);
+    settle.accounts[0].pubkey = net.buyer();
+    let mut same_slot = competitor.request.clone();
+    same_slot.push(settle);
+    net.reject(
+        &net.buyer,
+        &[],
+        &same_slot,
+        3,
+        InventoryError::EntropyUnavailable.into(),
+        &competitor.watched(net),
+    );
     let purchase = net.send(&net.buyer, &[], &order.build(net));
     let ticket = order.admitted(net, &net.success(&purchase.signature, "finalized"));
     assert_eq!(ticket.deadline_slot, purchase.slot + POLICY.timeout_slots);
@@ -247,8 +262,7 @@ pub fn run(net: &Localnet) {
     // A pause stops new purchases only. The admitted ticket still receives its prize.
     net.send(&net.admin, &[], &[update_machine(net, pool, POLICY, true)])
         .draw_event::<PoolUpdated>();
-    let (proof, output) = order.proof_output(&ticket);
-    let selected = (asset, Some(registry), Some(net.admin()));
+    let (proof, output) = order.proof_output(net, &ticket);
     assert_eq!(order.select(net, &ticket, &output), selected);
     let delivery = net.sdk(
         "ecvrf delivery",
