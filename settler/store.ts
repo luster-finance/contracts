@@ -228,10 +228,11 @@ export function createPoolStore(storage: SqlStorageHost) {
         state,
       )[0];
     },
+    /** The oldest first. A win whose last read failed goes after the others, so it cannot hold them back. */
     nextDueClaim(now: number, state: 'pending' | 'deferred_zero_balance') {
       return all<{ ticket: string }>(
         `SELECT ticket FROM jobs WHERE claim_state = ? AND claim_at <= ? AND ${nextInLine}
-         ORDER BY accepted_slot, rowid LIMIT 1`,
+         ORDER BY claim_state = 'pending' AND claim_failures > 0, accepted_slot, rowid LIMIT 1`,
         state,
         now,
       )[0]?.ticket;

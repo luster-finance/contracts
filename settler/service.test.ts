@@ -542,6 +542,115 @@ test.each([
   expect(store.winnerRequests(utcDay(s.now))).toBeLessThan(20);
 });
 
+test('eighteen old wins that cannot be read hold back a later one for less than two hours', async () => {
+  const unreadable = Array.from({ length: 18 }, (_, i) => `old${i}`);
+  const { s, store, follow, claims, start } = await winners([...unreadable, 'readable']);
+  const begin = s.now;
+  let paidAfter = Infinity;
+  claims.advance = async (ticket, run) => {
+    run.request();
+    if (ticket !== 'readable') return { status: 'unavailable', reason: 'format' };
+    const job = (await store.settlement.load(ticket))!;
+    await store.settlement.save({ ...job, claimState: 'done', revision: job.revision + 1 });
+    paidAfter = s.now - begin;
+    return { status: 'settled' };
+  };
+  const service = start();
+  await service.kick();
+  await follow(service, 11);
+  expect(paidAfter).toBeLessThanOrEqual(2 * 3_600_000);
+});
+
+test('the oldest refund that is due goes first, also after a failed read', async () => {
+  const { s, store, save } = await winners([]);
+  for (const ticket of ['older', 'newer'])
+    await save(ticket, { outcome: 'refunded', claimState: 'deferred_zero_balance' });
+  store.backOffClaim('older', s.now, { first: 1, longest: 1 });
+  expect(store.nextDueClaim(s.now, 'deferred_zero_balance')).toBe('newer');
+  expect(store.nextDueClaim(s.now + 1, 'deferred_zero_balance')).toBe('older');
+});
+
+const unavailable = { status: 'unavailable', reason: 'transport' } as const;
+const gaps = (times: number[]) => times.slice(1).map((time, i) => (time - times[i]) / 60_000);
+
+test('an RPC that fails for every win makes all of them wait for five minutes', async () => {
+  const { s, follow, claims, start } = await winners(['first', 'second', 'third']);
+  const tried: string[] = [];
+  const times: number[] = [];
+  claims.advance = async (ticket) => {
+    tried.push(ticket);
+    times.push(s.now);
+    return unavailable;
+  };
+  const service = start();
+  await service.kick();
+  await follow(service, 0.2);
+  expect(tried).toEqual(['first', 'second', 'third']);
+  expect(gaps(times)).toEqual([5, 5]);
+});
+
+test('a win that cannot be read waits up to 90 minutes, and for five again once it was read', async () => {
+  const { s, follow, claims, start } = await winners(['win']);
+  const times: number[] = [];
+  claims.advance = async () => {
+    times.push(s.now);
+    // The ninth try reads the ticket.
+    return times.length === 9 ? { status: 'waiting', for: 'finality' } : unavailable;
+  };
+  const service = start();
+  await service.kick();
+  await follow(service, 8);
+  expect(gaps(times).slice(0, 10)).toEqual([5, 10, 20, 40, 80, 90, 90, 90, 0.25, 5]);
+});
+
+test.each<[string, number, (run: WinnerRun) => SettlementProgress]>([
+  [
+    'requests',
+    5,
+    (run) => {
+      expect(() => {
+        for (let i = 0; i <= WINNER_REQUESTS_PER_PASS; i++) run.request();
+      }).toThrow();
+      return unavailable;
+    },
+  ],
+  [
+    'balance',
+    60,
+    (run) => {
+      expect(run.maySend(0)).toBe(false);
+      return { status: 'unconfirmed', purpose: 'claim', signature: 'claim-1', unread: true };
+    },
+  ],
+])('a pass that ends for lack of %s leaves the wait of its win as it was', async (_name, pause, end) => {
+  const { s, follow, claims, start } = await winners(['win']);
+  const times: number[] = [];
+  claims.advance = async (_ticket, run) => {
+    times.push(s.now);
+    return times.length === 3 ? end(run) : unavailable;
+  };
+  const service = start();
+  await service.kick();
+  await follow(service, 3);
+  // Two failed reads, the pass that ended early, and the third failed read.
+  expect(gaps(times).slice(0, 4)).toEqual([5, 10, pause, 20]);
+});
+
+test('a claim that is sent again reserves its own fee once', async () => {
+  const { store, save, flush, claims, start } = await winners(['win']);
+  await save('win', { attempt: { purpose: 'claim', signature: 'claim-1' } as SettlementJob['attempt'] });
+  expect(store.reserveWinnerFee('win', 'claim-1')).toBe(true);
+  const held = requiredBalance({ reservations: Infinity, unfinished: 0 }) + 5_000;
+  const sent: boolean[] = [];
+  claims.advance = async (_ticket, run) => {
+    sent.push(run.maySend(held, 'claim-1'), run.maySend(held - 1, 'claim-1'));
+    return undefined;
+  };
+  await start().wake();
+  await flush();
+  expect(sent).toEqual([true, false]);
+});
+
 test('winners wait until 6:21 UTC on a day without any request, and longer after some', () => {
   const at = (hours: number, minutes: number) => (hours * 60 + minutes) * 60_000;
   const first = (used: number) => {
