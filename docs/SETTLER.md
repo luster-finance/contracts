@@ -46,7 +46,7 @@ The contract accepts a purchase only after the previous one was settled or refun
 - **Required balance:** 329,600 + the smaller of 30,000 × (open reservations + 1) and 285,000 + 30,000 × unfinished tickets.
 - **Required requests:** the smaller of 200 × (open reservations + 1) and 2,750, + 200 × unfinished tickets.
 
-One settled purchase makes 49 requests, counted in [settlement.harness.ts](../settler/settlement.harness.ts) with a lost send and the reads of a start.
+One settled purchase makes 50 requests, counted in [settlement.harness.ts](../settler/settlement.harness.ts) with a lost send and the reads of a start. One of them reads the transaction of the winner's claim for the public record. The claim itself [counts separately](#winner-proceeds).
 
 **Condition.** A slot takes at least 188 ms. A refund then occupies the pool for at least six passes and costs at most six transactions, so it is never dearer for its time than settlements. Devnet has about 250 ms. On a cluster with shorter slots, raise the reserve first. [worst-case.test.ts](../settler/worst-case.test.ts) runs the real settler against settlements, failures and refunds in several orders. It passes at 188, 250 and 400 ms. At 100 ms, refunds cost more than the reserve.
 
