@@ -2,7 +2,7 @@ set dotenv-load
 set positional-arguments
 
 build:
-    anchor build --ignore-keys --arch v3 --tools-version v1.57
+    bash scripts/build-sbf.sh anchor build --ignore-keys --arch v3 --tools-version v1.57
     cmp target/idl/marketplace.json client/idl/marketplace.json
     cmp target/types/marketplace.ts client/types/marketplace.ts
     cmp target/idl/payments.json client/idl/payments.json
@@ -14,7 +14,7 @@ build:
 
 # Keep the normal build and its IDL available for SDK generation and deployment checks.
 build-gacha-recovery:
-    cargo build-sbf --manifest-path programs/gacha/Cargo.toml --arch v3 --tools-version v1.57 --sbf-out-dir target/gacha-recovery --no-default-features
+    bash scripts/build-sbf.sh cargo build-sbf --manifest-path programs/gacha/Cargo.toml --arch v3 --tools-version v1.57 --sbf-out-dir target/gacha-recovery --no-default-features
     mkdir -p target/deploy
     cp target/gacha-recovery/gacha.so target/deploy/gacha-recovery.so
 
