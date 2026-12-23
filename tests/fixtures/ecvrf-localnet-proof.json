@@ -1,10 +1,10 @@
 {
   "admission": {
-    "acceptedSlot": "155",
+    "acceptedSlot": "260",
     "amount": "120000",
-    "buyer": "EUPxwfz236YWskXJ9ieHMoXMBTJ5jMHdGRqC52d7GsYF",
-    "currency": "CrnqesJ2To1g77BsCyKpv7W6VvxDWtpPHHzxZfkCnPQq",
-    "deadlineSlot": "242",
+    "buyer": "BLSuTSSanVoFDQ2x37zCHPaNyEuBwFv94GZpLUzTGAUH",
+    "currency": "GXYC1mSzRupmV3NeSiETg3cXc2oUBiaCt1TEUmoXrU9d",
+    "deadlineSlot": "347",
     "deployment": "6161616161616161616161616161616161616161616161616161616161616161",
     "kind": "weighted",
     "masks": [
@@ -13,24 +13,24 @@
       "0",
       "0"
     ],
-    "nonce": "5235e250a9f19b93607fa91fd76275fb",
+    "nonce": "9e9e639a15047222a7196fc26000b0d5",
     "oddsVersion": "4",
     "pool": "6rdmi9FEN9oNvkxxg3PvxzRWpLU82asoGRh8P3p1XaG4",
-    "poolMint": "CrnqesJ2To1g77BsCyKpv7W6VvxDWtpPHHzxZfkCnPQq",
+    "poolMint": "GXYC1mSzRupmV3NeSiETg3cXc2oUBiaCt1TEUmoXrU9d",
     "poolPrice": "120000",
     "proceeds": "11157t3sqMV725NVRLrVQbAu98Jjfk1uCKehJnXXQs",
     "program": "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf",
     "publicKey": "00e3c56b91ab0a017174b96645eaf928366cdbae1e87fd21bf86661d86f3e7ef",
-    "quote": "4c555351554f54450fa01333f1ad7d0cc53e7f7038cd642fa74cf9228775ba9f598b4fbe66a9944cc82c93f5543c8fd63bfce9c763126edd6c527b2ec80e308c893bcc588d966c94b031d89219e9d229c7e400b6654af307f5bd14a01402d53fee90b4fb42310f96c0d4010000000000f594f1d5f8e10461ac17ea5deb0b9cd4dffabcac6f993b481e4fff84fca0ba8eff341c6b0000000091985bffe54d56cce4f6ed60220b7577",
-    "quoteBinding": "91985bffe54d56cce4f6ed60220b7577b3efd3788678709c3adbc3f81511be91",
-    "quoteDigest": "7308acb88a6ca13e455efa4aa705b6bb976af9e9b2dfc30eb3dc070e58eb61b0",
-    "quoteSignature": "438dcc71fb38b297bb7771d4918ff5a17fcca2e54051dd55cb3dcf90225f1dfc1ce29e31faa036719baf535e48a6ddc8730ef7fd5b0c73a29161142cce29fd04",
-    "quoteSigner": "GXw8o4Erhur67ZTXDh8eELnrPhoAkLJkW9kz7Rvzg9R3",
+    "quote": "4c555351554f54450fa01333f1ad7d0cc53e7f7038cd642fa74cf9228775ba9f598b4fbe66a9944c999031e17bd20797268c224f90328ffa9f2233385938956bc16fa0bb10265c4ae6b1fea36430ff65b4ff0623c224140160c883b3b55f92751e0b55b682cad888c0d401000000000085a1e68fbe87336a5320ed1413f4dab82c69685d2680ed615d33a8e4d9e7f160d9262b6b000000009558cc7b569e1047ee1e62d8d8741165",
+    "quoteBinding": "9558cc7b569e1047ee1e62d8d8741165b90410810f9aa2149533e2d6cfc90116",
+    "quoteDigest": "72c0b8d6078a876f5f7899d57c09a625c0fc9cad1fd0584c70f06ebf186b7e25",
+    "quoteSignature": "a739ba73d4567b66a360ed2c605da84cc487f9a123c890b82bbe9b7cd8718e15028835038d94d372968f22ee4da30bfb53bfc8e09201c5c638fa63746bba370a",
+    "quoteSigner": "5nAKhePi2pG4bXY3amnHmjYCMdx7xAhrWup52Dywa4PL",
     "root": "0000000000000000000000000000000000000000000000000000000000000000",
-    "seed": "2352902de1bfc13c542f73ad41bbec659b7d296d94a2f9f7f607e68c974f7ac4",
-    "signature": "2krbfS9ZntRWt65P2TWctjjSzq4xb84DUQh2EGgV8xtYySiqj6fnPDF5asCoSgVRXh2fnwPKh5uF2fLSDvPcji7g",
+    "seed": "f9d7f2c5b9dfd96d986eabc8aa476646bc1360aa5a75115fd4b65897cadf40d0",
+    "signature": "2SpvKc3qiR8b5cb2ze6jydAR9jceeUjQUZZpW9qVaDmTYjn7GKhwYVaxXxhJcCgJrEn2baaTfZVj6TaJuz9s8AQS",
     "snapshot": "12cd5d67d9e10366451f3bac4a6f6f31afe7615a328813f8687110e163394bde",
-    "ticket": "HXecaPauRxqaHrU65aG8XHDqgmzBxe6Kc1XqsKJi6D7B",
+    "ticket": "9zeQkhM9o6Ux4D7hc7tZMSbtYRE9BVjybBfacgfumo4T",
     "timeout": "87",
     "weights": [
       80,
@@ -41,29 +41,29 @@
   },
   "candidates": [
     {
-      "asset": "6udAaYyPgmuFVWhvRSBp3V7UnpMKqdG4dUCq5eyWfTzE",
+      "asset": "av62tWENrVYLrpdYB4G8PvY584e4SgJm1CBuoZcYcXE",
       "position": 0,
       "prize": "FmVGyd1S3tSeqLfYiu2tyxtgBBvN43eQ338j94dbac5X",
       "tier": 0
     },
     {
-      "asset": "3KjrCL3TVJFAEcQhZ1oxfonGYwcguAxWPLLFdkBeDgNZ",
+      "asset": "HDKHN98hQJJ4XxuqDwLij2UBeHcuBJENaQ8ZJBKsHwBG",
       "position": 1,
       "prize": "CixutazWHFVpeHnRwnrBMBW5Yx6JHxncMT14SF4KFcKS",
       "tier": 1
     }
   ],
   "settlement": {
-    "asset": "6udAaYyPgmuFVWhvRSBp3V7UnpMKqdG4dUCq5eyWfTzE",
-    "commitment": "8d04c4f80d232df23036ca3dc97fdf92065557bea180336220d4b1017dc58b51",
-    "output": "d2f1d62aeae0e2a200cdea901fff91c50835c8d226a7a719f8b1816d5926fabab7557f0abe7dd3a256a376df0124e25fd3d03e8e14fafbffba4cb94ddebe549f",
-    "position": 0,
-    "prize": "FmVGyd1S3tSeqLfYiu2tyxtgBBvN43eQ338j94dbac5X",
-    "proof": "6f9142e9683cac3c49a6486d6c7b49be0fbfc739344851139c151f5bf7edcb1260347209f7d0a9535c81f5ed7247ff8cd03dff717cfab170d8346d8fcbd32aedcfb07624cef2f0ef0584306425e1e90d",
-    "record": "2bv8qGSWuTVY94X6ow6MmJxNaWqsbf2QN4F9mnyBDLca",
-    "signature": "4DgrohssGdTggWCmJmwKEhj42tHYVpPLNRDftn11rJPDGR9j7zm6aXgfLjsaENmcJqe7uRUsZjahPAHyGxLbbb3x",
-    "slot": 190,
-    "slotHash": "4facce9ff5962c4ed44c5189eb300d014007ebfd1007fcd0b753760438a33c82",
-    "tier": 0
+    "asset": "HDKHN98hQJJ4XxuqDwLij2UBeHcuBJENaQ8ZJBKsHwBG",
+    "commitment": "f41b79cc6ad5310552f9fec20aa0388840c3d6f1e57f99c4c0bf9b98966c7f6a",
+    "output": "5f2ff1c0cb36eab9d97107ecddf84169495971c494b4a1e97d1bff6a20a4987b02c445f3a8d5b242e552ccabd7e46fbc146449c1daaf56328323a8a59199f17e",
+    "position": 1,
+    "prize": "CixutazWHFVpeHnRwnrBMBW5Yx6JHxncMT14SF4KFcKS",
+    "proof": "803112769cadbc712b3fc4894d7a381546be65ea626c64eee2576347a8a68ea747d233da36e500a094b57084f1eb21fb0b4914069da177543a1e22c173f2cb986e95f5888f152e402e3483b7b9e0d502",
+    "record": "7tdAsyif2757vYHjYAizfP68iLWC3B7atNpww9bdU3ov",
+    "signature": "4GUAN2fdmX9DTsW5nw4EtL2suVAf93tmRvCRNoaEYik8FKwygP6bc3vMPHCZwnHccreY1FxKHJ5kBQWHvgrLQJNv",
+    "slot": 300,
+    "slotHash": "3859c30d0b7b19dba547970c7de95e7f9970a9eca9c54841e3a700ec24932787",
+    "tier": 1
   }
 }

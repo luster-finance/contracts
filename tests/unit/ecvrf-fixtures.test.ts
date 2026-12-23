@@ -10,6 +10,7 @@ import {
   type EcvrfAdmission,
 } from '../../client/gacha.mjs';
 import tickets from '../fixtures/ecvrf-contract.json';
+import inventory from '../fixtures/ecvrf-localnet-fixed-proof.json';
 import weighted from '../fixtures/ecvrf-localnet-proof.json';
 import vectors from '../fixtures/ecvrf-probe/rfc9381-appendix-b3.json';
 
@@ -177,9 +178,10 @@ for (const draw of tickets) {
   });
 }
 
-for (const [kind, { admission, candidates, settlement }] of Object.entries({ weighted })) {
+for (const [kind, { admission, candidates, settlement }] of Object.entries({ inventory, weighted })) {
   const draw: EcvrfAdmission = { ...admission, kind: kind as EcvrfAdmission['kind'] };
   const { acceptedSlot, deadlineSlot } = admission;
+  assert.equal(admission.kind, kind);
 
   test(`the recorded ${kind} wire payload replays independently of its local validator`, () => {
     assert.equal(verifyEcvrfDelivery(draw, settlement, candidates).asset, settlement.asset);

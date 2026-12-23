@@ -231,8 +231,11 @@ pub fn run(net: &Localnet) {
     );
     // The admission slot has no hash while its own transactions run, whatever the proof is.
     let selected = (asset, Some(registry), Some(net.admin()));
+    // The buyer pays for both instructions. A second signer would exceed the transaction size limit.
+    let mut settle = competitor.deliver_ix(net, KEY.prove(&[0; 32]).0, selected);
+    settle.accounts[0].pubkey = net.buyer();
     let mut same_slot = competitor.request.clone();
-    same_slot.push(competitor.deliver_ix(net, KEY.prove(&[0; 32]).0, selected));
+    same_slot.push(settle);
     net.reject(
         &net.buyer,
         &[],

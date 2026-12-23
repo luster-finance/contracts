@@ -17,7 +17,7 @@ The slot hash tests write chosen SlotHashes rows into LiteSVM and settle a weigh
 | --- | --- |
 | The admission slot is missing, newer than every row, or older than 512 full rows | `EntropyUnavailable` (7020). Accounts are unchanged. |
 | Slots around the admission slot were skipped | The proof for the admission slot's own row settles. |
-| The same slot has another hash | The first proof returns `WrongProof`. The proof for the new hash settles with another output. |
+| The same slot has another hash | The first proof returns `WrongProof`. The proof for the new hash settles with another commitment. |
 | A 256-slot deadline, at its last slot | The row is still present and the proof settles. |
 | A 257-slot deadline | `create_machine` and `update_machine` return `InvalidPolicy`. So does `request_ecvrf` on a machine whose stored policy is over the limit. |
 
