@@ -16,7 +16,7 @@ Values marked "estimate" were not measured on Devnet for this build. Stop and as
 
 | Value | Estimate | Limit |
 | --- | --- | --- |
-| `gacha.so` | 555,576 bytes, before the ID change | 764,599 bytes |
+| `gacha.so` | 555,576 bytes | 764,599 bytes |
 | Deployment fees | 6,504,893 lamports with the handover | 10,000,000 lamports |
 | Stage 1 | 1,666,981,293 lamports | 2,348,640,400 lamports |
 | Stage 2 | 51,359,600 lamports | 51,359,600 lamports |
@@ -249,6 +249,89 @@ After the last claim, return the rest of the trial wallet to the payer. Record t
 
 ## Open points
 
-- The final size and SHA-256 of `gacha.so`. The ID change alters the bytes.
 - The provider of the authenticated RPC.
 - Whether two machines build the same bytes, and whether `solana-verify` supports this toolchain.
+
+## Values to publish after each stage
+
+Docs and Web take these public values from one list. Fill it from finalized reads, not from notes, and leave a value empty if a read fails. Write no key path into it.
+
+### After stage 1
+
+`bun scripts/deploy-gacha.ts verify <approved SHA-256>` compares the finalized authority and program bytes with the approved build. Its output gives the program ID, the deployment slot, the upgrade authority and the SHA-256. `bun scripts/gacha-devnet.ts verify` compares the pool and the 100 coins with the live metadata. Both must pass. The signatures are in the output of the deployment and pool commands. Read the addresses and the root from the chain:
+
+```sh
+bun --env-file=/dev/null -e "
+import { Connection, PublicKey } from '@solana/web3.js';
+import clusters from './client/clusters.json';
+import { collectionAddress, ecvrfConfigAddress, gachaProgram, poolAddress, readPool } from './client/gacha.mjs';
+import { paidConfigAddress } from './client/payments.mjs';
+const connection = new Connection(clusters.devnet.rpc, 'finalized');
+const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
+const pool = await readPool(connection);
+if (!pool) throw new Error('The pool is not finalized');
+console.log({
+  genesisHash: await connection.getGenesisHash(),
+  program: gachaProgram.toBase58(),
+  programData: PublicKey.findProgramAddressSync([gachaProgram.toBuffer()], loader)[0].toBase58(),
+  pool: poolAddress.toBase58(),
+  collection: collectionAddress.toBase58(),
+  paymentsConfig: paidConfigAddress.toBase58(),
+  ecvrfConfig: ecvrfConfigAddress(poolAddress).toBase58(),
+  inventoryRoot: Buffer.from(pool.root).toString('hex'),
+  coins: pool.seeded,
+});
+"
+```
+
+`inventoryRoot` must equal the inventory hash of step 2 of stage 1. `ecvrfConfig` is only an address until stage 2 creates the account.
+
+| Value | Result |
+| --- | --- |
+| Program ID | |
+| Program data address | |
+| Deployment transaction and slot | |
+| Handover transaction | |
+| Pool creation transaction | |
+| Pool address | |
+| Collection address | |
+| Payments configuration address | |
+| ECVRF configuration address | |
+| Inventory root (`inventoryRoot`) | |
+| Source commit | |
+| SHA-256 of `gacha.so` | |
+| Comparison with the source: commands, time and result | |
+
+To compare with the source, build the recorded commit as in step 1 of stage 1 and run `shasum -a 256 target/deploy/gacha.so`. Then run the `verify` command above with that hash. It reads the deployed bytes from the chain. State which machine type built it, because a second machine has not been checked.
+
+### After stage 2
+
+The output of the registration gives its transaction. Pass the ticket address of one settled trial purchase:
+
+```sh
+bun --env-file=/dev/null -e "
+import { Connection, PublicKey } from '@solana/web3.js';
+import clusters from './client/clusters.json';
+import { ecvrfConfigAddress, poolAddress, readEcvrfDraw } from './client/gacha.mjs';
+import { readEnrollment } from './scripts/enroll-ecvrf.ts';
+const connection = new Connection(clusters.devnet.rpc, 'finalized');
+const enrollment = await readEnrollment(connection);
+if (!enrollment) throw new Error('The registration is not finalized');
+console.log({ ...enrollment, ecvrfConfig: ecvrfConfigAddress(poolAddress).toBase58() });
+const { data } = await readEcvrfDraw(connection, { ticket: new PublicKey(process.argv[1]) });
+if (data.status !== 'settled') throw new Error('The purchase is ' + data.status);
+const { position, slot, signature, record } = data.ecvrf.settlement;
+console.log({ ticket: data.id, record, coin: position, settledSlot: slot, settlement: signature });
+" <ticket address>
+```
+
+| Value | Result |
+| --- | --- |
+| Public key of the proofs | |
+| Deployment ID | |
+| Registration account (`ecvrfConfig`) | |
+| Registration transaction | |
+| Settled purchase: ticket address | |
+| Settled purchase: record address | |
+| Settled purchase: coin number | |
+| Settled purchase: slot and settlement transaction | |
