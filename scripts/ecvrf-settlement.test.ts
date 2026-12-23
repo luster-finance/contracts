@@ -801,7 +801,7 @@ test('a second RPC that fails or never answers changes neither the transactions 
     let next: number | null = null;
     const watch = createEcvrfWatch({
       clock: { now: () => w.now },
-      intervalMs: 3_000,
+      intervalMs: () => 3_000,
       alarm: {
         next: async () => next,
         set: async (at) => void (next = at),

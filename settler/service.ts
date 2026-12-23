@@ -8,6 +8,7 @@ import {
 } from '../scripts/ecvrf-settler';
 import { createEcvrfWatch, type Alarm } from '../scripts/ecvrf-watch';
 import type { SettlerApi, Stop } from './api';
+import type { PoolFeed } from './feed';
 import {
   admissionAge,
   BALANCE_WARNING,
@@ -16,24 +17,37 @@ import {
   PASS_SECONDS,
   requiredBalance,
   RESERVATIONS_PER_MINUTE,
+  UNWATCHED_GAP_MS,
   validReservation,
+  WATCHED_GAP_MS,
+  watchOnSchedule,
 } from './guard';
 import type { PoolStore, StopIncident } from './store';
 
 const INTERVAL_MS = PASS_SECONDS * 1_000;
+/**
+ * The same while the feed watches the pool. It is below ten seconds, so the Durable Object keeps its memory.
+ * The longer interval makes up for the messages of the feed, which Cloudflare counts as requests too.
+ */
+const WATCHED_INTERVAL_MS = 7_500;
+/** After the feed is connected, another node can still answer with an older pool for this long. */
+const FEED_LAG_MS = 6_000;
+/** The feed outlives the last reservation by this long. Otherwise short pauses would cost a connection each. */
+const FEED_KEPT_MS = 5 * 60_000;
+/** Reads without the purchase that the feed names, before the feed counts as wrong. */
+const FEED_DENIALS = 5;
 /** While only stopped or unsupported tickets remain, a pass every three seconds would use up the RPC quota. */
 const SLOW_INTERVAL_MS = 60_000;
 /** Seconds between two scans for refunds that no saved state knows about. */
 const SCAN_INTERVAL = 50 * 60;
 /**
- * A status is public, so its reads must not depend on how often web asks. An idle Durable Object loses its
- * memory after about ten seconds, so a status uses saved reads. A reservation uses only those of its process.
+ * Everyone can ask for a status or a quote, so their reads must not depend on how often. Only this worker
+ * spends from the wallet, and it counts its fees. An idle Durable Object loses its memory after about ten
+ * seconds, so a status uses saved reads. A reservation uses only those of its process.
  */
-const STATUS_BALANCE_AGE_MS = 5 * 60_000;
+const BALANCE_AGE_MS = 5 * 60_000;
 /** The cluster and the pool stay the same, but an RPC can stop serving history. Also for reservations. */
 const TARGET_AGE_MS = 10 * 60_000;
-/** Reservations share a balance this long. Only this worker spends from the wallet, and it counts its fees. */
-const RESERVATION_BALANCE_AGE_MS = 10_000;
 /** After a failed read, nothing is read again for new calls this long. For a status it doubles every time. */
 const PAUSE_MS = 3_000;
 const LONGEST_PAUSE_MS = 60_000;
@@ -52,9 +66,16 @@ export type ServiceEvent =
   | { code: 'low-balance'; balance: number; required: number }
   | { code: 'balance-warning'; balance: number }
   | { code: 'reservation-limit'; limit: number }
+  /** From now on, unused reservations cause fewer reads, and the feed watches the pool. Once a day. */
+  | { code: 'watch-saving'; reads: number }
   | { code: 'wrong-cluster' | 'wrong-pool-config' | 'no-history' }
   | {
-      code: 'pass-failed' | 'admission-unavailable' | 'state-file-unavailable' | 'outcome-unavailable';
+      code:
+        | 'pass-failed'
+        | 'queue-unavailable'
+        | 'admission-unavailable'
+        | 'state-file-unavailable'
+        | 'outcome-unavailable';
       reason: string;
     };
 
@@ -94,6 +115,7 @@ type Ports = {
     readOutcome(ticket: string): Promise<{ outcome: DrawOutcome }>;
     feePayerBalance(): Promise<number>;
   };
+  feed: PoolFeed;
   /** Names of the RPC sources. The first one settles. */
   sources: readonly string[];
   /** Whether the settling RPC answered with 429 a moment ago. A reservation then fails instead of waiting. */
@@ -132,7 +154,7 @@ export function drillOf(store: PoolStore, drill: Ports['config']['drill'], purch
 
 /** Reservations, automatic stops and passes of one pool, without any Cloudflare API. */
 export function createPoolService(ports: Ports) {
-  const { pool, store, clock, settler, chain, config, report } = ports;
+  const { pool, store, clock, settler, chain, feed, config, report } = ports;
   const seconds = () => Math.floor(clock.now() / 1_000);
   let targetAt = 0;
   let writing = false;
@@ -141,6 +163,9 @@ export function createPoolService(ports: Ports) {
   let judgeAgainAt = 0;
   let fullMinute = 0;
   let warned: number | null = null;
+  /** When the pool was last read for unused reservations alone. */
+  let poolReadAt = 0;
+  let denials = 0;
   /** `at` is the time before the read, so its age is never too low. */
   let slot: { value: number; at: number } | null = null;
   /** `finished` is the number of finished tickets before the read. */
@@ -154,7 +179,7 @@ export function createPoolService(ports: Ports) {
 
   const watch = createEcvrfWatch({
     clock,
-    intervalMs: INTERVAL_MS,
+    intervalMs: () => (watchGap() === WATCHED_GAP_MS ? WATCHED_INTERVAL_MS : INTERVAL_MS),
     slowIntervalMs: SLOW_INTERVAL_MS,
     alarm: ports.alarm,
     store: {
@@ -166,6 +191,12 @@ export function createPoolService(ports: Ports) {
     settler: {
       async advanceAll() {
         await applyConfig();
+        if (!store.countReservations(seconds())) {
+          if (clock.now() >= store.number('watchUntil') + FEED_KEPT_MS) feed.close();
+        } else if (!store.countUnfinished() && !store.unjudged().length && !(await findPurchase())) {
+          flushState();
+          return false;
+        }
         const progress = await settler.advanceAll();
         await trackUnsaved(progress);
         await judge();
@@ -195,6 +226,43 @@ export function createPoolService(ports: Ports) {
     queueHead: () => chain.queueHead(),
     background: ports.background,
   });
+
+  /** Milliseconds between two reads of the pool while nothing but unused reservations is open. */
+  function watchGap() {
+    const now = clock.now();
+    if (watchOnSchedule(store.watchReads(utcDay(now)), now)) return 0;
+    const seen = feed.state();
+    if (!seen) return UNWATCHED_GAP_MS;
+    return seen.purchase || poolReadAt < seen.since + FEED_LAG_MS ? 0 : WATCHED_GAP_MS;
+  }
+
+  /** Whether a purchase waits, as far as unused reservations justify a read. A wrong feed only delays it. */
+  async function findPurchase() {
+    const now = clock.now();
+    const day = utcDay(now);
+    const reads = store.watchReads(day);
+    if (!watchOnSchedule(reads, now)) {
+      feed.open();
+      if (store.number('savingDay') !== day) {
+        store.setNumber('savingDay', day);
+        report({ code: 'watch-saving', reads });
+      }
+    }
+    if (now - poolReadAt < watchGap()) return false;
+    store.countWatchRead(day);
+    let found: boolean;
+    try {
+      found = (await chain.queueHead()) !== null;
+    } catch (error) {
+      report({ code: 'queue-unavailable', reason: failureReason(error) });
+      return false;
+    }
+    poolReadAt = now;
+    const seen = feed.state();
+    denials = seen?.purchase && !found ? denials + 1 : 0;
+    if ((found && seen && !seen.purchase) || denials >= FEED_DENIALS) feed.distrust();
+    return found;
+  }
 
   function stop(incident: Omit<StopIncident, 'number' | 'since'>) {
     report({ code: 'stopped', ...store.addStop({ ...incident, now: seconds() }) });
@@ -450,11 +518,7 @@ export function createPoolService(ports: Ports) {
       if (age === null) await readSlot();
       // While no ticket has finished since the read, the fees paid since then belong to tickets that still
       // count with their whole reserve.
-      else if (
-        !funds ||
-        clock.now() - funds.at >= (forStatus ? STATUS_BALANCE_AGE_MS : RESERVATION_BALANCE_AGE_MS) ||
-        funds.finished !== store.countFinished()
-      )
+      else if (!funds || clock.now() - funds.at >= BALANCE_AGE_MS || funds.finished !== store.countFinished())
         await readBalance();
       else {
         if (store.number('statusFailures')) store.setNumber('statusFailures', 0);

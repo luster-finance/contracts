@@ -189,7 +189,7 @@ function startHost(database: string, chain: RelayerChain) {
   });
   const watch = createEcvrfWatch({
     clock,
-    intervalMs: INTERVAL_MS,
+    intervalMs: () => INTERVAL_MS,
     slowIntervalMs: INTERVAL_MS,
     alarm: {
       next: async () => next,

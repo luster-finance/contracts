@@ -13,7 +13,8 @@ export interface Alarm {
 
 type Ports = {
   clock: Clock;
-  intervalMs: number;
+  /** Milliseconds until the next pass. It can change from pass to pass. */
+  intervalMs(): number;
   /** Used while no ticket can move without an operator. */
   slowIntervalMs: number;
   alarm: Alarm;
@@ -65,7 +66,7 @@ export function createEcvrfWatch(ports: Ports) {
 
   /** Never postpone a pass, because reservations can arrive faster than the interval. */
   async function setWithin() {
-    const at = clock.now() + intervalMs;
+    const at = clock.now() + intervalMs();
     const next = await alarm.next();
     if (next === null || next > at) await alarm.set(at);
   }
@@ -89,13 +90,13 @@ export function createEcvrfWatch(ports: Ports) {
     },
 
     async wake() {
-      await alarm.set(clock.now() + intervalMs);
+      await alarm.set(clock.now() + intervalMs());
       check();
       const [settled] = await Promise.allSettled([settler.advanceAll(), recover()]);
       if (settled.status === 'rejected') return;
       const over = await idle().catch(() => false);
       if (over && recoverAt === null) await alarm.clear();
-      else if (over) await alarm.set(Math.max(recoverAt!, clock.now() + intervalMs));
+      else if (over) await alarm.set(Math.max(recoverAt!, clock.now() + intervalMs()));
       else if (!settled.value) await alarm.set(clock.now() + slowIntervalMs);
       // A reservation can arrive after `idle` read the time and before the alarm was changed.
       if (await reserved()) await setWithin();
