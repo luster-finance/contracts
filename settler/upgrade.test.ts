@@ -94,7 +94,14 @@ function start(host: ReturnType<typeof previous>, balance: number) {
     sources: ['settle'],
     limited: () => false,
     writeState: async () => {},
-    config: { issues: [], resumeStop: '', manualStop: false, drill: null, dailyRequests: 10_000 },
+    config: {
+      fingerprint: 1,
+      issues: [],
+      resumeStop: '',
+      manualStop: false,
+      drill: null,
+      dailyRequests: 10_000,
+    },
     report() {},
     background: () => {},
   });

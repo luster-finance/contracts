@@ -19,7 +19,14 @@ const purchaseOf = (ticket: string, buyer = fixed.buyer): Purchase => ({
   deadlineSlot: accepted + 96,
 });
 type Config = Parameters<typeof createPoolService>[0]['config'];
-const normal: Config = { issues: [], resumeStop: '', manualStop: false, drill: null, dailyRequests: 5_000 };
+const normal: Config = {
+  fingerprint: 1,
+  issues: [],
+  resumeStop: '',
+  manualStop: false,
+  drill: null,
+  dailyRequests: 5_000,
+};
 const id = (n: number) => n.toString(16).padStart(32, '0');
 
 function fixture() {
@@ -40,6 +47,8 @@ function fixture() {
     resumed: [] as string[],
     alarm: null as number | null,
     reads: { balance: 0, slot: 0, target: 0, head: 0, outcome: 0 },
+    /** RPC requests of the calls below. The history takes two. */
+    requests: 0,
     recoveries: 0,
     recovered: true,
     duringBalance: null as null | (() => void | Promise<void>),
@@ -50,6 +59,7 @@ function fixture() {
   const read =
     <T>(value: () => T) =>
     async () => {
+      s.requests++;
       if (s.failure) throw s.failure;
       return value();
     };
@@ -86,7 +96,10 @@ function fixture() {
           return true;
         }),
         rightPool: read(() => s.rightPool),
-        servesHistory: read(() => s.history),
+        servesHistory: read(() => {
+          s.requests++;
+          return s.history;
+        }),
         async readPurchase(ticket) {
           if (s.failure) throw s.failure;
           return s.tickets.get(ticket)!;
@@ -105,6 +118,7 @@ function fixture() {
           return { outcome: s.outcomes.get(ticket)! };
         },
         async feePayerBalance() {
+          s.requests++;
           await s.duringBalance?.();
           if (s.failure) throw s.failure;
           s.reads.balance++;
@@ -836,7 +850,7 @@ test('a low balance is logged before it stops the pool, once for each value', as
   const { s, boot, request } = fixture();
   const service = boot();
   const warnings = () => s.events.filter(({ code }) => code === 'balance-warning');
-  s.balance = 479_600;
+  s.balance = 644_600;
   await service.reserve(request(1));
   expect(warnings()).toEqual([]);
   s.balance--;
@@ -844,5 +858,115 @@ test('a low balance is logged before it stops the pool, once for each value', as
     s.now += 10_000;
     expect((await service.reserve(request(n))).state).toBe('reserved');
   }
-  expect(warnings()).toEqual([{ code: 'balance-warning', balance: 479_599 }]);
+  expect(warnings()).toEqual([{ code: 'balance-warning', balance: 644_599 }]);
+});
+
+const DAY = 86_400;
+
+test('a page left open costs few requests, although the worker forgets its memory before every call', async () => {
+  for (const seconds of [11, 30, 60]) {
+    const { s, boot } = fixture();
+    for (let at = 0; at < DAY; at += seconds, s.now += seconds * 1_000)
+      expect((await boot().status(pool)).state).toBe('open');
+    expect(s.requests).toBeLessThan(1_000);
+  }
+});
+
+test('a page left open costs few requests while the RPC fails or a purchase stays open', async () => {
+  const failing = fixture();
+  failing.s.failure = new RpcFailure('transport');
+  const { s, boot, store } = fixture();
+  store.addUnsaved('stuck', accepted);
+  s.slot = accepted + 80;
+  for (let at = 0; at < DAY; at += 11, s.now += 11_000, failing.s.now += 11_000) {
+    expect((await failing.boot().status(pool)).state).toBe('unavailable');
+    expect((await boot().status(pool)).state).toBe('unavailable');
+  }
+  expect(failing.s.requests).toBeLessThan(1_500);
+  expect(s.requests).toBeLessThan(1_000);
+});
+
+test('a status recovers soon after a failed check, and later after a long outage', async () => {
+  const { s, boot } = fixture();
+  s.failure = new RpcFailure('transport');
+  // Callers of the same moment are one failure.
+  const service = boot();
+  await Promise.all(Array.from({ length: 20 }, () => service.status(pool)));
+  s.failure = null;
+  s.now += 3_000;
+  expect((await boot().status(pool)).state).toBe('open');
+  s.now += 11 * 60_000;
+  s.history = false;
+  for (let i = 0; i < 60; i++, s.now += 11_000) expect((await boot().status(pool)).state).toBe('unavailable');
+  s.history = true;
+  s.now += 60_000;
+  expect((await boot().status(pool)).state).toBe('open');
+});
+
+test('a deployment with another setting or RPC uses no saved check', async () => {
+  const { s, boot } = fixture();
+  expect((await boot().status(pool)).state).toBe('open');
+  s.rightPool = false;
+  s.now += 1_000;
+  expect((await boot().status(pool)).state).toBe('open');
+  expect((await boot({ fingerprint: 2 }).status(pool)).state).toBe('unavailable');
+  // The next deployment repairs it, and nothing waits for the pause of the failed check.
+  s.rightPool = true;
+  expect((await boot({ fingerprint: 3 }).status(pool)).state).toBe('open');
+});
+
+test('a reservation in a new process relies on no saved check or balance', async () => {
+  const { s, boot, request, store } = fixture();
+  expect((await boot().status(pool)).state).toBe('open');
+  s.now += 1_000;
+  s.balance = 329_600 + 29_999;
+  expect((await boot().status(pool)).state).toBe('open');
+  expect(await boot().reserve(request(1))).toMatchObject({ state: 'stopped', reason: 'funds' });
+  // What the reservation read is also what the next status shows.
+  expect(await boot().status(pool)).toMatchObject({ state: 'stopped', reason: 'funds' });
+  s.balance = 10_000_000;
+  for (const broken of ['rightPool', 'history'] as const) {
+    s[broken] = false;
+    expect(await boot().reserve(request(1))).toEqual({ state: 'unavailable' });
+    s[broken] = true;
+  }
+  expect(store.countReservations(start)).toBe(0);
+});
+
+test('a ticket that finished makes the saved balance unusable for the status too', async () => {
+  const { s, boot, save, settle } = fixture();
+  await save('ticket');
+  s.balance = 329_600 + 60_000;
+  expect((await boot().status(pool)).state).toBe('open');
+  s.balance -= 30_001;
+  await settle('ticket', 10);
+  expect(await boot().status(pool)).toMatchObject({ state: 'stopped', reason: 'funds' });
+});
+
+test('stops, limits and wrong settings are never answered from saved reads', async () => {
+  const { s, boot, settle, store, request } = fixture();
+  let calls = 0;
+  /** The first two calls of a new version, a second after the last one. */
+  async function first(config: Partial<Config> = {}) {
+    s.now += 1_000;
+    const status = await boot(config).status(pool);
+    const reserve = await boot(config).reserve(request(++calls));
+    return [status.state, reserve.state, 'reason' in status ? status.reason : null] as (string | null)[];
+  }
+  const open = ['open', 'reserved', null];
+  expect(await first()).toEqual(open);
+  const before = { ...s.reads };
+  expect(await first({ manualStop: true })).toEqual(['stopped', 'stopped', 'limit']);
+  // A stop needs no read, also while everything that was read before is still valid.
+  expect(s.reads).toEqual(before);
+  expect(await first()).toEqual(open);
+  expect(await first({ issues: ['RPC_NAMES'] })).toEqual(['unavailable', 'unavailable', null]);
+  expect(await first({ dailyRequests: 100 })).toEqual(['stopped', 'stopped', 'limit']);
+  expect(await first()).toEqual(open);
+  await settle('late', 80);
+  await boot().wake();
+  expect(await first()).toEqual(['stopped', 'stopped', 'late']);
+  expect(await first({ resumeStop: '1' })).toEqual(['stopped', 'stopped', 'late']);
+  const { number } = store.activeStops()[0];
+  expect(await first({ resumeStop: String(number) })).toEqual(open);
 });

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { publicKeyFromSeed } from '@collectorcrypt/ecvrf';
 import { Keypair } from '@solana/web3.js';
 import bs58 from 'bs58';
@@ -166,7 +167,16 @@ export function readConfig(env: Settings) {
         return list;
       }),
   );
+  // The first 48 bits fit into a safe integer. They reveal nothing about a key in the URL.
+  const reads = [
+    genesisHash,
+    feePayer.publicKey.toBase58(),
+    deployment,
+    proverSeed && Buffer.from(publicKeyFromSeed(proverSeed)).toString('hex'),
+    settling[0],
+  ];
   return {
+    fingerprint: createHash('sha256').update(JSON.stringify(reads)).digest().readUIntBE(0, 6),
     feePayer,
     genesisHash,
     issues,

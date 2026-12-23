@@ -27,6 +27,8 @@ The limit of 30 counts all buyers together from the start of each minute, and a 
 
 After a failed read, calls answer `unavailable` for three seconds without another one. Reservations share one balance for ten seconds. The slot is read only when the last reading cannot show whether a purchase is older than 72 slots.
 
+`status` can be called by everyone, and an idle Durable Object loses its memory. It therefore uses saved reads: the balance for five minutes, and the check of the cluster, the pool and the history for ten. An RPC that fails can thus still show as `open` for that time. A reservation never relies on them and answers `unavailable`. After repeated failures the pause of `status` doubles up to one minute. A deployment with another RPC, fee payer, cluster, deployment ID or prover key discards the saved reads.
+
 The 30,000 lamports cover two transactions each for settlement, refund and claim at 5,000 lamports. If you raise the priority fee, change `PURCHASE_RESERVE` in [settler/guard.ts](../settler/guard.ts) to 6 × (5,000 + `PRIORITY_FEE_MAX_LAMPORTS`). With a unit price above 0 and a smaller reserve, reservations are refused and nothing is settled. Refunds and claims continue.
 
 ## What reservations hold back
@@ -56,7 +58,8 @@ One settled purchase makes 49 requests, counted in [settlement.harness.ts](../se
 | Refunded without a landed settlement | 10,000, for the refund and the claim |
 | Most expensive | 30,000, for two transactions each |
 
-A settlement that expires without a readable status counts as paid. After two, only the refund follows. A refund or claim that expires is always repeated, because lost sends alone must not hold back the buyer's money. Its fees stay limited: the contract allows a refund while the ticket is pending and a claim while it is unclaimed. One that passed its preflight therefore fails on chain only after another one succeeded, and then nothing is repeated. In case the RPC reports a false preflight, the wait between them doubles from 10 seconds to 10 minutes.
+A settlement that expires without a readable status counts as paid. After two, only the refund follows. A refund or claim that expires is always repeated, because lost sends alone must not hold back the buyer's money. Its fees stay limited: the contract allows a refund while the ticket is pending and a claim while it is unclaimed. One that passed its preflight therefore fails on chain only after another one succeeded, and then nothing is repeated. 
+**Remaining risk.** If the RPC keeps reporting a false preflight, the transactions fail on chain and their status stays unreadable, each repeat costs a fee. The wait between them doubles from 10 seconds to 10 minutes, so this costs up to 65,000 lamports in the first hour and 710,000 in 24 hours, by calculation. The 500,000 lamports above the minimum would last about 17 hours. This is accepted on Devnet: nothing is paid twice, new purchases are refused meanwhile, and anyone can send the refund and the claim. Decide again before another cluster.
 
 ### Purchases from a full balance
 
@@ -72,13 +75,13 @@ A refund without a landed settlement costs as much as two settlements, and the m
 
 ### Balance
 
-Below 479,600 lamports, the log shows `balance-warning` with the balance whenever a new value is read. `low-balance` appears only when the pool stops. Neither reaches anyone by itself, so look at the log or read the balance: `solana balance <SETTLER_FEE_PAYER_ADDRESS> -u devnet`. With one purchase at a time, (balance − 359,600) ÷ 5,000 + 1 more purchases are accepted, rounded down.
+Below 644,600 lamports, the log shows `balance-warning` with the balance whenever a new value is read. From a full balance, that is after 38 settlements. With many open reservations and one unfinished purchase, the pool stops at the same value. With one purchase at a time, 57 more are accepted. `low-balance` appears only when the pool stops. Neither reaches anyone by itself, so look at the log or read the balance: `solana balance <SETTLER_FEE_PAYER_ADDRESS> -u devnet`. With one purchase at a time, (balance − 359,600) ÷ 5,000 + 1 more purchases are accepted, rounded down.
 
 To top up on Devnet, up to 829,600 lamports. **Do not repeat it without the owner's approval.**
 
 1. Request only the missing amount for the fee payer from the RPC: `solana airdrop <missing SOL> <address> -u devnet`. Whether Devnet still accepts this is not confirmed.
 2. If it is refused, a person requests SOL at [faucet.solana.com](https://faucet.solana.com/) for a wallet of their own and sends only the missing amount. The page allows two requests every eight hours. Its amount for one request and any daily limit are not confirmed.
-3. Read the balance again, and confirm that `status` answers `open`. No deployment or resume is needed.
+3. Read the balance again, and confirm that `status` answers `open`. This can take five minutes. No deployment or resume is needed.
 
 Do not send the faucet's full amount to the fee payer. A leaked key could then lose more than approved.
 
@@ -140,7 +143,7 @@ To change the limit, edit `RPC_DAILY_REQUESTS` and run `W deploy`. Below 2,750 t
 | Use | Requests to the settling RPC |
 | --- | --- |
 | No buyers | about 375 a day, from the cron run every ten minutes and the scan for refunds every 50 minutes |
-| `status` | one balance every five minutes, and about five requests after the worker's memory was cleared |
+| `status` alone, called all day at any interval, such as by a page left open | at most about 870 more: a balance every five minutes, and four requests every ten minutes for the check. While the RPC fails all day, at most about 1,450. |
 | One quote that is not used | about 45, because the pool is read every three seconds for 150 seconds |
 | One purchase with its reservation | about 95. A refund needs about 75 instead of 50, counted in [refund.harness.ts](../settler/refund.harness.ts). |
 | Reservations without a gap | 1,230 to 1,560 an hour |
@@ -177,7 +180,7 @@ Run every command from the repository root with a Wrangler login for the right a
 | 10. Register them with the pool | `bun scripts/enroll-ecvrf.ts <deployment ID> <public key> <number> <proof>`, as in [the deployment guide](LUS-97-devnet-deployment.md) | The transaction is final. **It cannot be repeated or undone.** |
 | 11. Fill in the rest and fund the fee payer | Set `SETTLER_FEE_PAYER_ADDRESS` and the remaining variables, send the approved amount to that address, and run `W deploy` | `invalid-setting` no longer appears, and `status` answers `open`. |
 | 12. Check the reads of the RPC | Run `bun <path to this repository>/scripts/verify-rpc-history.ts` in the web checkout of step 7. It tries every RPC method that the worker reads with, and finds the transaction that created the pool in the history. | It prints `yes` for all 13 methods. Run it before step 10 and again before step 13, and stop at a `no`. It never calls `sendTransaction`, so the first test purchase is the first proof that the RPC sends. |
-| 13. Make five test purchases | Buy one draw at a time. For each, subtract the slot of the purchase from the slot of its settlement. Subtract nothing for the finality wait. | All five are settled, and each total is at most 48. If one is 49 to 72, do not open reservations to buyers, and decide with the owner first. From 73, or after a refund at the deadline, the worker stops by itself. This checks what the local measurement under load could not show. |
+| 13. Make five test purchases | Buy one draw at a time. For each, subtract the slot of the purchase from the slot of its settlement. Subtract nothing for the finality wait. | All five are settled, and each total is at most 48. If one is 49 to 72, do not open reservations to buyers, and decide with the owner first. From 73, or after a refund at the deadline, the worker stops by itself. The local measurement cannot show how Devnet behaves. |
 | 14. Measure the CPU time | See below | Both values stay well below the limit. |
 
 A cron change reaches every location within 15 minutes, and the cron runs every ten minutes. Wait up to 25 minutes for a log line of step 4, 6 or 8 before you look for a fault.
@@ -190,8 +193,8 @@ This version replaces the one of `caef77b` on the same storage. Secrets, the reg
 
 1. Keep a copy of the state file, with the command in [Lost storage](#automatic-stop-and-resume), and note that `status` answers `open`.
 2. Run `W deploy`. After the next cron run, the log shows no `invalid-setting`, the state file has the same stops as the copy, and `status` answers `open`.
-3. Make two test purchases, one at a time. Both are settled within 48 slots, as in step 13 above, and their records are published.
-4. Rehearse one refund with a new number in [`REFUND_DRILL`](#refund-drill), because the repeats of refunds and claims have changed. The ticket is refunded and claimed once each, and the pool stops with `refunded`. Then empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and run `W deploy`. `status` answers `open`.
+3. Make two test purchases, the second one within 150 seconds of the first, while its reservation still counts. Both are settled within 48 slots, as in step 13 above, and their records are published.
+4. As the last step, rehearse one refund with a new number in [`REFUND_DRILL`](#refund-drill), because the repeats of refunds and claims have changed. The ticket is refunded and claimed once each, and the pool stops with `refunded`. Then empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and run `W deploy`. `status` answers `open`.
 
 ## Automatic stop and resume
 
@@ -262,11 +265,11 @@ The settlement of a purchase must happen within 96 slots, so a purchase that is 
 Ten conditions were measured on local validators on 2026-12-23. [Conditions and limits](../scripts/settlement-slots.ts)
 
 - **Eight conditions passed.** The largest adjusted value was 19 slots normally, with a limit of 48, and 47 after one or two lost sends, with a limit of 72. The five conditions without a limit ended every purchase with a settlement or a claimed refund.
-- **Under load, a settlement within 48 slots is not shown.** All three attempts of `load` were not valid, because the validator's slots were too long. The third one had one purchase at 241.1 ms per slot, with 240 allowed. None of its 90 purchases exceeded 48 or stayed open, but attempts that are not valid prove nothing. A fourth and last attempt was decided at 12:49 JST, after these results. It lets the load run for 60 seconds before the first purchase, and it has not been made.
+- **Under load, all 30 purchases settled within the limit.** The fourth and last attempt of `load` was valid: the largest adjusted value was 21 slots, with a limit of 48, at 179.9 ms per slot on average. The first three attempts were not valid, because the validator's slots were too long. None of their 90 purchases exceeded 48 or stayed open. [Fourth run](https://github.com/luster-finance/contracts/actions/runs/51247895995)
 - `idle-devnet` is informative.
 
-The first deployment therefore checks five test purchases on Devnet.
+Local slots are not Devnet's, so the first deployment still checks five test purchases there.
 
-The measured commits are `e25c183`, `7c849e6` and `0d29553`. Since then, fixes changed when reservations are refused, how expired or unreadable transactions are followed up, and when lost refunds are searched for. A settlement that is on time takes the same steps, and the pool is still read every three seconds. In the files of `client/` that the settler uses, only the program ID has changed, from `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` to `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6`, and in the program itself. The measurement was not repeated with the new ID.
+The measured commits are `e25c183`, `7c849e6`, `0d29553`, and `524026f` for the fourth attempt of `load`. Since then, fixes changed when reservations are refused, how expired or unreadable transactions are followed up, and when lost refunds are searched for. A settlement that is on time takes the same steps, and the pool is still read every three seconds. In the files of `client/` that the settler uses, only the program ID has changed, from `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` to `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6`, and in the program itself. Only the fourth attempt ran with the new ID.
 
-The results are in `docs/settlement-slots/`, `second-run/` and `third-run/` as they were uploaded. An `archive.json` in each names the run, artifacts and SHA-256. The report lists every purchase, the reasons for each later run and the times of all decisions: `bun scripts/measure-settlement.ts report docs/settlement-slots docs/settlement-slots/second-run docs/settlement-slots/third-run <output directory>`. The label `measure-settlement` on a pull request makes that last attempt. Do not rerun its job. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally. `load` needs Linux and four cores.
+The results are in `docs/settlement-slots/`, `second-run/` and `third-run/` as they were uploaded. An `archive.json` in each names the run, artifacts and SHA-256. The report lists every purchase, the reasons for each later run and the times of all decisions: `bun scripts/measure-settlement.ts report docs/settlement-slots docs/settlement-slots/second-run docs/settlement-slots/third-run <output directory>`. The fourth run is not among these files. Its attempt was the last one, so do not add the label `measure-settlement` again or rerun its job. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally. `load` needs Linux and four cores.

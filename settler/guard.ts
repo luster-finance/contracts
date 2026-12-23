@@ -19,8 +19,6 @@ export const RESERVATION_GRACE = 30;
 export const PASS_SECONDS = 3;
 /** The shortest slot for which the reserves below hold. Devnet has about 250 ms. */
 export const SHORTEST_SLOT_MS = 188;
-/** Below this balance each new value is logged. 24 more settlements leave what one new purchase needs. */
-export const BALANCE_WARNING = MINIMUM_BALANCE + PURCHASE_RESERVE + 24 * BASE_FEE;
 /** New reservations in one minute, from all buyers together. */
 export const RESERVATIONS_PER_MINUTE = 30;
 
@@ -32,6 +30,8 @@ export const RESERVATIONS_PER_MINUTE = 30;
 const PASSES = (LONGEST_QUOTE + RESERVATION_GRACE) / PASS_SECONDS + 1;
 /** The most that any number of reservations can cost. The last purchase can still need all its transactions. */
 export const RESERVATIONS_FEE_LIMIT = ((PASSES + TRANSACTIONS) * PURCHASE_RESERVE) / TRANSACTIONS;
+/** Below this balance each new value is logged. A pool with many reservations and a purchase stops there. */
+export const BALANCE_WARNING = MINIMUM_BALANCE + RESERVATIONS_FEE_LIMIT + PURCHASE_RESERVE;
 
 /** Compare a finalized draw with the conditions that stop new reservations. */
 export function judgeOutcome(outcome: DrawOutcome, acceptedSlot: number) {

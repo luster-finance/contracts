@@ -51,6 +51,16 @@ type Named =
   | 'requestLimitSince'
   | 'stateVersion'
   | 'stateWritten'
+  // What the last status calls read. Times are in milliseconds.
+  | 'readsFingerprint'
+  | 'targetAt'
+  | 'balanceValue'
+  | 'balanceAt'
+  | 'balanceFinished'
+  | 'slotValue'
+  | 'slotAt'
+  | 'statusFailures'
+  | 'statusRetryAt'
   | `proverCheck:${string}`;
 
 export function createPoolStore(storage: SqlStorageHost) {

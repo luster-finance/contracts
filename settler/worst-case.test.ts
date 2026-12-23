@@ -142,7 +142,14 @@ async function run(slotMs: number, fates: Fate[], balance: number) {
     sources: ['settle'],
     limited: () => false,
     writeState: async () => {},
-    config: { issues: [], resumeStop: '', manualStop: false, drill: null, dailyRequests: 1_000_000 },
+    config: {
+      fingerprint: 1,
+      issues: [],
+      resumeStop: '',
+      manualStop: false,
+      drill: null,
+      dailyRequests: 1_000_000,
+    },
     report() {},
     background: () => {},
   });

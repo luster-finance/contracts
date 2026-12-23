@@ -40,9 +40,11 @@ export async function testLogs(configured: string, sentTo: string, header: strin
       mode = next;
       // A new instance must not depend on what the previous mode left in memory.
       if (next !== modes[0]) await harness.evict();
-      const { state } = await harness.call('status', pool);
-      assert.equal(state, next === 'ok' ? 'open' : 'unavailable');
-      await harness.call('reserve', reservation(1));
+      // A status may use what the previous mode saved. A reservation reads everything again.
+      const status = await harness.call('status', pool);
+      if (next === 'ok') assert.equal(status.state, 'open');
+      const { state } = await harness.call('reserve', reservation(1));
+      assert.equal(state, next === 'ok' ? 'reserved' : 'unavailable');
       await harness.kick();
       const sent = calls.length;
       assert.ok(await until(() => calls.length > sent, 9_000), 'the alarm still runs');
