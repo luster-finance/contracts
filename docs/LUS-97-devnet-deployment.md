@@ -39,7 +39,7 @@ The size limit assumes 0.370 SOL for the pool and coins, the highest estimate. W
 | Accounts and fees of six tickets | 17,763,900 |
 | Price of six purchases at 120,000 | 720,000 |
 
-Stage 1 sends 668 transactions: 646 for the deployment, 1 handover, 1 for the pool and 20 for the coins. Stage 2 sends about 20: the registration, the top-up, and a purchase, a settlement or refund, and a claim for each of six tickets. Funding a separate buyer adds one.
+Stage 1 sends 668 transactions: 646 for the deployment, 1 handover, 1 for the pool and 20 for the coins. Stage 2 sends about 20: the registration, the top-up, and a purchase, a settlement or refund, and a claim for each of six tickets. The trial wallet already holds enough for its purchases.
 
 ## Stage 1: program, pool and coins
 
@@ -207,9 +207,16 @@ The guide of the settlement worker (`docs/SETTLER.md`, added with the worker) de
 3. Store the RPC URL as a secret.
 4. Fund the fee payer from the official faucet with at most 829,600 lamports. If the faucet is unavailable, ask before using the admin's balance.
 5. Run the prover check and verify its proof against the recorded public key.
-6. Compare the public key and the deployment ID once more, then register them with `configure_ecvrf`, signed by the pool admin. This cannot be undone or repeated.
-7. Read `ecvrf-config` at finalized and compare both values. Repeat the read in step 5 of stage 1. `open` must now be `true`.
-8. Fill in the remaining settings and deploy the worker again.
+6. Create the deployment ID, which is public: `openssl rand -hex 32`. Record it, and write it and the public key into `ECVRF_DEPLOYMENT_ID` and `ECVRF_PUBLIC_KEY` in `settler/wrangler.jsonc`.
+7. Register both. This cannot be undone or repeated:
+
+   ```sh
+   bun scripts/enroll-ecvrf.ts <deployment ID> <public key> <prover check number> <proof>
+   ```
+
+   [The script](../scripts/enroll-ecvrf.ts) verifies the proof of step 5 and compares the values with the settings of the worker before it uses the network. Then it checks the genesis hash, the payer and the pool admin, reads the signed transaction back, sends it, and compares the finalized account. If the same values are already registered, it sends nothing and succeeds. If others are, it stops.
+8. Repeat the read in step 5 of stage 1. `open` must now be `true`.
+9. Fill in the remaining settings and deploy the worker again from the same file.
 
 Start the trial only after the Web quote service is live and issues quotes to nobody but the trial wallet and the owner's wallet. Buy five coins and confirm that each settles within the slot limit. For the sixth, set `REFUND_DRILL`, confirm the refund after the deadline and the claim, and then resume the worker as its guide describes. On 2026-12-23 one Devnet slot took about 0.24 seconds, so 96 slots are about 23 seconds.
 
@@ -222,7 +229,5 @@ Start the trial only after the Web quote service is live and issues quotes to no
 ## Open points
 
 - The final size and SHA-256 of `gacha.so`. The ID change alters the bytes.
-- No script in this repository sends `configure_ecvrf` to Devnet. It needs one that takes the pool admin from `devnetPayer()`, before stage 2.
 - The provider of the authenticated RPC.
-- Whether the trial buyer needs funding.
 - Whether two machines build the same bytes, and whether `solana-verify` supports this toolchain.
