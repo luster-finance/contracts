@@ -7,6 +7,7 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 | `programs/payments/` | Signed quote validation, SOL and SPL transfer, and configuration authority. |
 | `programs/gacha/` | Anchor crate `gacha`. Sealed inventory and FIFO settlement, plus weighted machines, registered Core prizes, ticket escrow and buyback. |
 | `programs/marketplace/` | Anchor Core marketplace. Fixed-price listings, funded item and collection offers, settlement and royalties. |
+| `settler/` | Cloudflare Worker that settles fixed-pool purchases. [Operation and settings](SETTLER.md) |
 | `client/` | Public interfaces, generated ESM clients, IDLs, Anchor-generated Web types and cluster records. |
 | `scripts/` | TypeScript operator commands, client generation, and the local validator lifecycle. |
 | `tests/unit/`, `tests/integration/`, `tests/e2e/` | Offline SDK tests, Rust LiteSVM and gacha localnet transactions, live SDK builder checks, and TypeScript marketplace localnet transactions. [Commands and coverage by instruction](CONTRACT-TESTS.md) |
@@ -23,7 +24,7 @@ Fixed and weighted draws both use the [ECVRF purchase route](LUS-97-design.md) i
 
 ## Fixed pool settlement off chain
 
-These modules carry a fixed purchase paid in SOL to its delivery, or to its refund and claim. No worker hosts them yet. The host supplies storage, a clock and an alarm.
+These modules carry a fixed purchase paid in SOL to its delivery, or to its refund and claim. The [settlement worker](SETTLER.md) in `settler/` hosts them and supplies storage, a clock and an alarm.
 
 | File | Responsibility |
 | --- | --- |
@@ -32,6 +33,12 @@ These modules carry a fixed purchase paid in SOL to its delivery, or to its refu
 | [ecvrf-relayer.ts](../scripts/ecvrf-relayer.ts) | web3.js, SDK, prover and fee payer behind those interfaces. Replaces RPC errors with fixed words, because they can contain the RPC URL. |
 | [ecvrf-check.ts](../scripts/ecvrf-check.ts) | One public record per draw with the slot hash from each RPC. A failed or different second RPC never delays a settlement. |
 | [ecvrf-watch.ts](../scripts/ecvrf-watch.ts) | When to run a pass, and when a pool can stop being watched. |
+| [ecvrf-draw.ts](../scripts/ecvrf-draw.ts) | Reads a finalized purchase through the SDK. |
+| [settler/api.ts](../settler/api.ts) | Types of the Service Binding. Web copies this file. |
+| [settler/service.ts](../settler/service.ts), [guard.ts](../settler/guard.ts) | Reservations, automatic stops and resuming, without a Cloudflare API. |
+| [settler/store.ts](../settler/store.ts), [checks.ts](../settler/checks.ts) | SQLite state of the Durable Object, and the public files in R2. |
+| [settler/pool.ts](../settler/pool.ts), [worker.ts](../settler/worker.ts) | Durable Object and Worker entry points. |
+| [measure-settlement.ts](../scripts/measure-settlement.ts) | Slots from purchase to settlement under faults on a local validator. |
 
 A new transaction is built only after preflight explicitly fails, after a landed failure, or after the previous transaction expires, and only while the finalized ticket still needs it. A timeout or a lost reply repeats the saved transaction. From a finalized block at the deadline on, `refund_ecvrf` and then `claim_payment` are sent as separate transactions.
 
