@@ -169,9 +169,9 @@ Everyone can reserve and never buy. Until LUS-190, one such buyer used up the da
 - **The logs of transactions that name the pool.** Only the event `DrawRequested` that the program itself wrote counts, so another program cannot cause a read. Everyone can send transactions that name the pool. After 20 MB of logs in a UTC day, which cost as much as 100 requests, the feed connects again without them.
 - **Slots,** which show that the node still follows the chain.
 
-The feed counts as lost when it closes, sends nothing readable, sends no new slot for three seconds, or contradicts what is read over HTTP. A timer notices the silence, so this does not wait for the next pass. The pool is then read once at once, and every 15 seconds until the feed is back. The next attempt follows after 30 seconds, and later after up to ten minutes. One read that finds a purchase before the feed names it is no contradiction. The feed is dropped only if it still has not named the purchase 12 seconds later, or after five reads without a purchase that it names.
+The feed counts as lost when it closes, sends nothing readable, sends no new slot for three seconds, or contradicts what is read over HTTP. A timer notices the silence, so this does not wait for the next pass. The pool is then read once at once, and every 15 seconds until the feed is back. The next attempt follows after 30 seconds, and later after up to ten minutes. One read that finds a purchase before the feed names it is no contradiction. The feed is dropped only if it still has not named the purchase 12 seconds later, or after five reads without a purchase that it named more than 30 seconds before.
 
-When the feed names a purchase, every pass reads the pool until the purchase is found. If only the logs name it, this ends after 12 seconds.
+When the feed names a purchase, every pass reads the pool until the purchase is found. If only the logs name it, this ends after 30 seconds, when the deadline has passed.
 
 QuickNode bills a WebSocket by its size, [15 credits for 0.1 MB](https://www.quicknode.com/docs/solana/websocket-billing). A day of slots is about 50 MB or 250 requests, and the worker adds them to its count. Somebody who writes to the account in every slot, and fills the logs, adds about 700 more. QuickNode's page does not say whether the same price applies to Devnet.
 
@@ -189,27 +189,27 @@ All Durable Objects of the account share this amount. The feed is open only on d
 | Case | Requests | New purchases stop | Buyers refused | Most slots |
 | --- | --- | --- | --- | --- |
 | one | 4206 | no | 0 | - |
-| one, 48 purchases | 6706 | no | 0 | 19 |
+| one, 48 purchases | 6686 | no | 0 | 19 |
 | ten | 4206 | no | 0 | - |
-| ten, 48 purchases | 6765 | no | 0 | 19 |
-| ten, 72 purchases | 7664 | after 21.2 hours | 7 | 19 |
-| pauses, 48 purchases | 6999 | no | 0 | 19 |
-| bursts, 48 purchases | 6999 | no | 0 | 19 |
+| ten, 48 purchases | 6735 | no | 0 | 19 |
+| ten, 72 purchases | 7625 | after 21.2 hours | 7 | 19 |
+| pauses, 48 purchases | 7000 | no | 0 | 19 |
+| bursts, 48 purchases | 7000 | no | 0 | 19 |
 | bursts every 124 seconds, 48 purchases | 6673 | no | 0 | 19 |
-| bursts every 600 seconds, 48 purchases | 6614 | no | 0 | 25 |
-| one, 48 purchases, from 6:00 | 5795 | no | 0 | 19 |
-| one, 48 purchases, from 18:00 | 5082 | no | 0 | 19 |
-| 48 purchases | 5368 | no | 0 | 19 |
-| one, 48 purchases, transfers | 7427 | no | 0 | 19 |
-| ten, 48 purchases, transfers | 7430 | after 22.7 hours | 1 | 19 |
-| one, 48 purchases, feed late | 6757 | no | 0 | 50 |
+| bursts every 600 seconds, 48 purchases | 6616 | no | 0 | 22 |
+| one, 48 purchases, from 6:00 | 5779 | no | 0 | 19 |
+| one, 48 purchases, from 18:00 | 5068 | no | 0 | 19 |
+| 48 purchases | 5373 | no | 0 | 19 |
+| one, 48 purchases, transfers | 7406 | no | 0 | 19 |
+| ten, 48 purchases, transfers | 7399 | after 22.7 hours | 1 | 19 |
+| one, 48 purchases, feed late | 6881 | no | 0 | 50 |
 | one, feed refused | 6978 | no | 0 | - |
-| one, 48 purchases, feed refused | 9458 | after 23.7 hours | 0 | 66 |
-| one, 48 purchases, feed drops | 9695 | after 22.7 hours | 1 | 65 |
-| one, 48 purchases, feed stalls | 9672 | after 22.7 hours | 1 | 60 |
-| ten, 48 purchases, feed refused | 8901 | after 17.7 hours | 11 | 66 |
-| pauses, 48 purchases, feed refused | 9848 | after 16.7 hours | 13 | 65 |
-| one, 48 purchases, feed silent | 740 | after 1.2 hours | 45 | 94 |
+| one, 48 purchases, feed refused | 9459 | after 23.2 hours | 0 | 65 |
+| one, 48 purchases, feed drops | 9696 | after 22.7 hours | 1 | 66 |
+| one, 48 purchases, feed stalls | 9672 | after 22.7 hours | 1 | 63 |
+| ten, 48 purchases, feed refused | 8896 | after 17.7 hours | 11 | 65 |
+| pauses, 48 purchases, feed refused | 9848 | after 16.7 hours | 13 | 62 |
+| one, 48 purchases, feed silent | 601 | after 0.7 hours | 46 | 75 |
 
 "One" reserves every 100 seconds and never buys. "Ten" stands for ten wallets behind three IP addresses, which is one reservation every four seconds with web's limits. "Pauses" is one reservation every 135 seconds, so that every reservation has ended in between. "Bursts" are 13 reservations at once every 135 seconds, from three wallets behind three IP addresses. Every 600 seconds they are 15, and the worker forgets its memory in between. The purchases are those of other buyers. In "transfers", somebody writes to the account of the pool in every slot and names the pool in 20 KB of logs a second.
 
@@ -225,18 +225,21 @@ The same test buys once at 15 different times after the last read, with the shar
 | the connection begins | 15 | 0 | 19 |
 | HTTP is 10 seconds behind | 15 | 0 | 57 |
 | the message of the account, and HTTP is 10 seconds behind | 15 | 0 | 57 |
+| HTTP is 15 seconds behind | 15 | 0 | 69 |
+| the message of the account, and HTTP is 15 seconds behind | 15 | 0 | 69 |
 | both messages | 11 | 4 | 93 |
-| the message of the account, and HTTP is 15 seconds behind | 0 | 15 | - |
+| HTTP is 20 seconds behind | 15 | 0 | 93 |
+| the message of the account, and HTTP is 20 seconds behind | 15 | 0 | 93 |
 
 "The connection begins" means that the next connection starts shortly before, during or after the purchase.
 
 **What remains:**
 
 - **More than about 55 purchases a day together with many unused reservations.** With 72 purchases, new ones stop after 21.2 hours, until midnight UTC.
-- **A feed that fails all day.** With 48 purchases, new ones stop after 22.7 to 23.7 hours with one buyer who never buys, and after 17.7 hours with ten. If the reservations have pauses as well, it is 16.7 hours, because each restart of the worker reads the chain again. Purchases still settle, after up to 66 slots.
+- **A feed that fails all day.** With 48 purchases, new ones stop after 22.7 to 23.2 hours with one buyer who never buys, and after 17.7 hours with ten. If the reservations have pauses as well, it is 16.7 hours, because each restart of the worker reads the chain again. Purchases still settle, after up to 66 slots.
 - **Transfers and logs from others in every slot** together with ten wallets and 48 purchases: new ones stop after 22.7 hours.
 - **A purchase that both the account and the logs leave out,** while the feed stays connected. The deadline is 96 slots, or 24 seconds, and the pool is read every 30. In the test, 11 of 15 settled, after up to 93 slots, and 4 were refunded. A refund, and a settlement after 73 slots or more, stops the pool until [an operator resumes it](#automatic-stop-and-resume). This needs a spent share, so it cannot happen in the usual state. Reading every 15 seconds would settle all 15, after up to 65 slots. But it takes 2,880 reads more a day, so with ten wallets and 48 purchases, new ones would stop after 17.7 hours instead of not at all.
-- **A purchase that only the logs name, while the node that answers over HTTP is more than 12 seconds behind.** The reads of every pass have then ended. In the test with 15 seconds, all 15 purchases were refunded.
+- **A node that answers over HTTP far behind the feed.** At 20 seconds, all 15 purchases settled, but after up to 93 slots, which stops the pool. Further behind, they are refunded, because the deadline is 24 seconds after the purchase.
 - Anyone who uses all 30 reservations of a minute keeps others from getting a quote. This limit does not depend on the requests.
 - **Not confirmed:** the connection from the deployed worker. On 2026-12-23 at 19:26 JST, QuickNode accepted the key in the header and all three subscriptions, but from [a script](#check-the-feed) and not from Cloudflare. [Its documentation](https://www.quicknode.com/docs/solana/endpoint-security) recommends the header over the URL, and does not say whether a WebSocket accepts it. If it fails, the log shows `feed-lost` with `transport`, and the rows without a feed apply. Do not put the key into the URL instead, because Cloudflare records it.
 
@@ -309,13 +312,13 @@ A stop refuses new reservations and survives restarts. Purchases that were alrea
 
 **To stop reservations now:**
 
-1. Ask the person who deploys web to send all traffic to the version that gives no quotes. It is uploaded in advance without the setting [`QUOTE_BUYERS`](https://github.com/luster-finance/web/blob/cef4c9f7f77b5cce8a1266352267d96f7dc3cf31/docs/TECHNOLOGY.md), and each public version of web needs its own. The switch took 8.9 seconds in one measurement on 2026-12-23. If no such version is uploaded, a build and an upload come on top. The open quotes stay valid until they expire. Do not wait for it, and continue with step 2.
+1. Stop the quotes of web first, as in [web's guide](https://github.com/luster-finance/web/blob/40123c1fa9b8d04da57bd2c09fcb2770d2e5d2a9/docs/DEPLOYMENT.md#見積もりを急いで止める). It switches all traffic to a version without quotes that was uploaded in advance, which took 8.9 seconds in one measurement on 2026-12-23. If that version is missing, do not build one, and continue with step 2 at once. Open quotes stay valid for up to 90 seconds. Do not wait for them.
 2. Set `MANUAL_STOP` to `1` and run `D`, which is `bunx wrangler --config settler/wrangler.jsonc deploy --durable-objects-code-update-mode immediate`. The old version accepts reservations until [the new one answers](#first-deployment), which took up to 27.9 seconds. Without the option, this can take up to 300 seconds.
 3. Do not consider the pool stopped until `status` answers `stopped`. Read it with `curl https://testnet.luster.finance/api/gacha/status`. If the pool was already stopped for another reason, this answer does not show that the manual stop arrived. Look for `manual-stop` in the log or for `manualStopSince` in the state file instead.
 
 During a manual stop, deploy only from a file in which `MANUAL_STOP` is `1`. It is empty in `main`, so a deployment from there opens reservations again.
 
-**To end the manual stop:** first empty `MANUAL_STOP` and run `D`. When `status` answers `open`, ask for web's version that gives quotes again.
+**To end the manual stop:** first empty `MANUAL_STOP` and run `D`. When `status` answers `open`, return web to its version with quotes, as in the same guide.
 
 Each incident has a number, a reason, a time and a ticket. All four appear in the log line `stopped` and in the state file.
 
