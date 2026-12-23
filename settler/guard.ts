@@ -37,7 +37,7 @@ export const BALANCE_WARNING = MINIMUM_BALANCE + RESERVATIONS_FEE_LIMIT + PURCHA
  * Reads of the pool in one UTC day that unused reservations may cause at full speed. The first ones can
  * follow each other, and the others are spread over the day.
  */
-const WATCH_READS = { first: 400, day: 2_880 };
+const WATCH_READS = { first: 200, day: 2_880 };
 export const watchOnSchedule = (reads: number, now: number) =>
   reads <= WATCH_READS.first + (WATCH_READS.day * (now % 86_400_000)) / 86_400_000;
 /** Between two reads behind that schedule, while the feed says that nobody bought. */

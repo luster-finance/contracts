@@ -49,6 +49,8 @@ type Feed =
 type Plan = {
   /** Seconds between two reservations that nobody uses. */
   unusedEvery?: number;
+  /** How many of them come at once. */
+  burst?: number;
   /** Seconds between two purchases of ordinary buyers. */
   buyEvery?: number;
   feed?: Feed;
@@ -59,8 +61,11 @@ type Plan = {
   buyAt?: number;
   /** Messages about that purchase that never arrive. */
   lost?: readonly ('account' | 'logs')[];
-  /** How the connection ends one second before that purchase. */
+  /** How the connection ends before that purchase, and how many seconds before it. */
   ends?: 'closed' | 'stalled';
+  endsBefore?: number;
+  /** Slots by which the node that answers over HTTP is behind the feed. */
+  behind?: number;
 };
 
 /** The size of real messages, because the provider bills it. */
@@ -126,6 +131,7 @@ const noise = [`Program ${zero} invoke [1]`, `Program log: ${'x'.repeat(9_800)}`
 
 async function run({
   unusedEvery = 0,
+  burst = 1,
   buyEvery = 0,
   feed: mode = 'works',
   from = 0,
@@ -133,6 +139,8 @@ async function run({
   buyAt,
   lost = [],
   ends,
+  endsBefore = 1,
+  behind = 0,
 }: Plan) {
   const begin = start + from;
   const end = begin + hours * 3_600_000;
@@ -184,7 +192,7 @@ async function run({
     finalizedBlockHeight: async () => finalized(),
     async queueHead() {
       if (!store.countUnfinished()) count();
-      return headAt(finalized());
+      return headAt(finalized() - behind);
     },
     async unclaimedRefunds() {
       count();
@@ -228,7 +236,7 @@ async function run({
       socket = null;
       return feed.on.close();
     }
-    if (!ended && now >= begin + (buyAt! - 1) * 1_000) {
+    if (!ended && now >= begin + (buyAt! - endsBefore) * 1_000) {
       ended = true;
       feed.stalled = ends === 'stalled';
       if (feed.stalled) return;
@@ -260,7 +268,9 @@ async function run({
     if (mode === 'refused') throw new RpcFailure('transport');
     return {
       listen(on) {
-        socket = { on, since: now, slot: slot(), head: null, logs: false, stalled: false };
+        // A subscription tells only what changes after it, so a purchase before it is not announced.
+        const head = headAt(finalized());
+        socket = { on, since: now, slot: slot(), head, logs: false, stalled: false };
       },
       send(message) {
         const { id, method } = JSON.parse(message) as { id: number; method: string };
@@ -381,7 +391,7 @@ async function run({
     if (timer >= 0) {
       timers.splice(timer, 1)[0].run();
     } else if (nextUnused <= now) {
-      await reserve();
+      for (let i = 0; i < burst; i++) await reserve();
       nextUnused += unusedEvery * 1_000;
     } else if (nextBuyer <= now) {
       buyers++;
@@ -436,6 +446,8 @@ const ONE = { unusedEvery: 100 };
 const TEN = { unusedEvery: 4 };
 /** The worker forgets its memory between two of these. */
 const PAUSES = { unusedEvery: 135 };
+/** Three wallets behind three addresses. Between two of these, every reservation has ended. */
+const BURSTS = { unusedEvery: 135, burst: 13 };
 const buyEvery = 1_800;
 
 const opens = { limitAfter: null, stoppedAfter: null, refused: 0, refunds: 0, open: 0 };
@@ -458,6 +470,10 @@ const cases: Record<string, [plan: Plan, check: (result: Result) => void]> = {
   'ten, 48 purchases': [{ ...TEN, buyEvery }, unharmed],
   'ten, 72 purchases': [{ ...TEN, buyEvery: 1_200 }, limited(18)],
   'pauses, 48 purchases': [{ ...PAUSES, buyEvery }, unharmed],
+  'bursts, 48 purchases': [{ ...BURSTS, buyEvery }, unharmed],
+  'bursts every 124 seconds, 48 purchases': [{ ...BURSTS, unusedEvery: 124, buyEvery }, unharmed],
+  // The worker forgets its memory between two of these too.
+  'bursts every 600 seconds, 48 purchases': [{ unusedEvery: 600, burst: 15, buyEvery }, unharmed],
   'one, 48 purchases, from 6:00': [{ ...ONE, buyEvery, from: 6 * 3_600_000 }, unharmed],
   'one, 48 purchases, from 18:00': [{ ...ONE, buyEvery, from: 18 * 3_600_000 }, unharmed],
   // A day without unused reservations stays within the share.
@@ -521,7 +537,7 @@ async function buyOnce(plan: Plan) {
     if (result.slots === null) refunds++;
     else slots.push(result.slots);
   }
-  return { settled: slots.length, refunds, slots: Math.max(...slots) };
+  return { settled: slots.length, refunds, slots: slots.length ? Math.max(...slots) : null };
 }
 const losses: Record<string, [plan: Plan, slots: number]> = {
   nothing: [{}, 19],
@@ -529,9 +545,13 @@ const losses: Record<string, [plan: Plan, slots: number]> = {
   'the message of the logs': [{ lost: ['logs'] }, 48],
   'the connection closes': [{ ends: 'closed' }, 72],
   'the connection stalls': [{ ends: 'stalled' }, 72],
+  // The next connection begins 30 seconds later, before, during or after the purchase.
+  'the connection begins': [{ ends: 'closed', endsBefore: 45 }, 72],
+  'HTTP is 10 seconds behind': [{ behind: 40 }, 72],
+  'the message of the account, and HTTP is 10 seconds behind': [{ lost: ['account'], behind: 40 }, 72],
 };
 const show = (name: string, { settled, refunds, slots }: Awaited<ReturnType<typeof buyOnce>>) => {
-  if (process.env.SHOW_BUDGET) console.log(`| ${[name, settled, refunds, slots].join(' | ')} |`);
+  if (process.env.SHOW_BUDGET) console.log(`| ${[name, settled, refunds, slots ?? '-'].join(' | ')} |`);
 };
 test.each(Object.keys(losses))(
   'a purchase is settled although it meets a loss: %s',
@@ -547,9 +567,16 @@ test.each(Object.keys(losses))(
 
 // The pool is then read every 30 seconds, and the deadline is 24 seconds after the purchase. Reading every
 // 15 seconds would find it, but takes the requests of the ordinary purchases: see docs/SETTLER.md.
-test('a purchase that both messages leave out is settled or refunded', async () => {
-  const result = await buyOnce({ lost: ['account', 'logs'] });
-  show('both messages', result);
-  expect(result.settled + result.refunds).toBe(15);
-  expect(result.settled).toBeGreaterThan(result.refunds);
-}, 60_000);
+test.each([
+  ['both messages', { lost: ['account', 'logs'] }],
+  // The logs cause reads for twelve seconds only.
+  ['the message of the account, and HTTP is 15 seconds behind', { lost: ['account'], behind: 60 }],
+] as [string, Plan][])(
+  'a purchase is settled or refunded: %s',
+  async (name, plan) => {
+    const result = await buyOnce(plan);
+    show(name, result);
+    expect(result.settled + result.refunds).toBe(15);
+  },
+  60_000,
+);

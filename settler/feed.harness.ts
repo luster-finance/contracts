@@ -83,7 +83,7 @@ test('the feed connects with its key in a header and replaces the reads', async 
   assert.deepEqual(upgrades, [{ url: 'https://feed.quiknode.pro/', token: key }]);
   assert.ok(!harness.logged().includes(key));
   // The reads of the first seconds show that the RPC and the feed agree.
-  await sleep(10_000);
+  await sleep(15_000);
   calls.length = 0;
   await sleep(10_000);
   assert.deepEqual(calls, []);

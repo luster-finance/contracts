@@ -353,3 +353,24 @@ test('logs that others cause end at 20 MB a day, and the account stays', async (
   await new Promise((resolve) => setTimeout(resolve));
   expect(s.sent.map(({ method }) => method)).toEqual(['accountSubscribe', 'slotSubscribe']);
 });
+
+test('a connection that nobody waits for any more can fail to close', async () => {
+  const { s, feed, settle } = fixture();
+  let arrive: (socket: FeedSocket) => void = () => {};
+  s.connect = () => new Promise((resolve) => (arrive = resolve));
+  feed.open();
+  s.now += 3_001;
+  expect(feed.state()).toBeNull();
+  // A socket that was never accepted refuses to be closed.
+  arrive({
+    listen: () => {},
+    send: () => {},
+    close() {
+      s.closed++;
+      throw new TypeError('Not accepted');
+    },
+  });
+  await settle();
+  expect(s.closed).toBe(1);
+  expect(s.events).toEqual([{ code: 'feed-lost', reason: 'silent' }]);
+});

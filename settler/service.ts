@@ -8,7 +8,7 @@ import {
 } from '../scripts/ecvrf-settler';
 import { createEcvrfWatch, type Alarm } from '../scripts/ecvrf-watch';
 import type { SettlerApi, Stop } from './api';
-import type { PoolFeed } from './feed';
+import type { FeedState, PoolFeed } from './feed';
 import {
   admissionAge,
   BALANCE_WARNING,
@@ -31,7 +31,9 @@ const INTERVAL_MS = PASS_SECONDS * 1_000;
  */
 const WATCHED_INTERVAL_MS = 7_500;
 /** After the feed connects or names a purchase, another node can still answer with an older pool this long. */
-const FEED_LAG_MS = 6_000;
+const FEED_LAG_MS = 12_000;
+/** After the last quote expires, a failed read of the pool is repeated with every pass for this long. */
+const LAST_PURCHASE_MS = 90_000;
 /** Reads without the purchase that the feed names, before the feed counts as wrong. */
 const FEED_DENIALS = 5;
 /** While only stopped or unsupported tickets remain, a pass every three seconds would use up the RPC quota. */
@@ -164,6 +166,10 @@ export function createPoolService(ports: Ports) {
   /** When the pool was last read for unused reservations alone. */
   let poolReadAt = 0;
   let denials = 0;
+  /** `since` of the news of the feed that led to a purchase. */
+  let answered = 0;
+  /** What the pass in progress read for reservations alone, `unsure`, or null when it did not read for them. */
+  let found: 'purchase' | 'nothing' | 'unsure' | null = null;
   /** When a purchase was found that the feed had not named, or 0. */
   let missedAt = 0;
   /** `at` is the time before the read, so its age is never too low. */
@@ -192,11 +198,16 @@ export function createPoolService(ports: Ports) {
       async advanceAll() {
         await applyConfig();
         checkFeed();
-        const unused =
-          store.countReservations(seconds()) && !store.countUnfinished() && !store.unjudged().length;
-        if (unused && !(await findPurchase())) {
-          flushState();
-          return false;
+        found = null;
+        if (!store.countUnfinished() && !store.unjudged().length) {
+          found = await findPurchase();
+          if (found !== 'purchase') {
+            flushState();
+            // After the last reservation a purchase can still wait, and its deadline is seconds away.
+            const ended = !store.countReservations(seconds());
+            return found === 'unsure' && ended && clock.now() < store.number('watchUntil') + LAST_PURCHASE_MS;
+          }
+          found = null;
         }
         const progress = await settler.advanceAll();
         await trackUnsaved(progress);
@@ -224,7 +235,11 @@ export function createPoolService(ports: Ports) {
       (await store.checks.unpublished()).length > 0 ||
       store.unjudged().length > 0 ||
       store.number('stateVersion') !== store.number('stateWritten'),
-    queueHead: () => chain.queueHead(),
+    // The last reservation has just ended when this is called, so the read of the same pass answers it.
+    async queueHead() {
+      if (found === 'unsure') throw new Error('The pool was not read');
+      return found === 'nothing' ? null : chain.queueHead();
+    },
     background: ports.background,
   });
 
@@ -235,36 +250,47 @@ export function createPoolService(ports: Ports) {
     const seen = feed.state();
     // Something may have happened just before the feed was lost.
     if (!seen) return feed.lostAt() >= poolReadAt ? 0 : UNWATCHED_GAP_MS;
-    return seen.purchase || poolReadAt < seen.since + FEED_LAG_MS ? 0 : WATCHED_GAP_MS;
+    return hasNews(seen, poolReadAt) ? 0 : WATCHED_GAP_MS;
   }
 
-  /** Whether a purchase waits, as far as unused reservations justify a read. A wrong feed only delays it. */
+  /** Whether a read at this time could still miss what the feed knows. */
+  const hasNews = (seen: NonNullable<FeedState>, readAt: number) =>
+    seen.purchase || (seen.since !== answered && readAt < seen.since + FEED_LAG_MS);
+
+  /**
+   * Look for a purchase, as far as reservations alone justify a read. A wrong feed only delays it. The pool
+   * is always read once after the last reservation, and that read counts like the others.
+   */
   async function findPurchase() {
     const now = clock.now();
     const day = utcDay(now);
     const reads = store.watchReads(day);
-    if (!watchOnSchedule(reads, now)) {
+    const reserved = store.countReservations(seconds()) > 0;
+    if (reserved && !watchOnSchedule(reads, now)) {
       feed.open();
       if (store.number('savingDay') !== day) {
         store.setNumber('savingDay', day);
         report({ code: 'watch-saving', reads });
       }
     }
-    if (now - poolReadAt < watchGap()) return false;
+    if (reserved && now - poolReadAt < watchGap()) return 'unsure';
     store.countWatchRead(day);
-    let found: boolean;
+    let head: string | null;
     try {
-      found = (await chain.queueHead()) !== null;
+      head = await chain.queueHead();
     } catch (error) {
       report({ code: 'queue-unavailable', reason: failureReason(error) });
-      return false;
+      return 'unsure';
     }
     poolReadAt = now;
     const seen = feed.state();
-    denials = seen?.purchase && !found ? denials + 1 : 0;
+    denials = seen?.purchase && !head ? denials + 1 : 0;
     if (denials >= FEED_DENIALS) feed.distrust();
-    if (found && seen && !seen.purchase && now >= seen.since + FEED_LAG_MS) missedAt = now;
-    return found;
+    const news = seen !== null && hasNews(seen, now);
+    if (!head) return news ? 'unsure' : 'nothing';
+    if (news) answered = seen.since;
+    else if (seen) missedAt = now;
+    return 'purchase';
   }
 
   /** The message about a purchase can arrive a moment after the read that found it. */

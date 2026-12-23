@@ -677,6 +677,7 @@ test('a pending ticket without a job closes the pool after 72 slots, and its ref
   ] as const) {
     const { s, boot, request, store } = fixture();
     s.progress.set('head', status);
+    s.head = 'head';
     const service = boot();
     await service.wake();
     s.slot = first + 72;
@@ -703,6 +704,7 @@ test('a pending ticket without a job closes the pool after 72 slots, and its ref
 test('a ticket that gets its job is no longer followed on its own', async () => {
   const { s, boot, save, store } = fixture();
   s.progress.set('head', { status: 'unavailable', reason: 'transport' });
+  s.head = 'head';
   const service = boot();
   await service.wake();
   expect(store.countUnfinished()).toBe(1);
@@ -1156,7 +1158,7 @@ test('a feed counts only after the pool was read since its connection', async ()
   const { s, wake } = await saving();
   s.feed = { since: s.now, purchase: false };
   const since = s.now;
-  while (s.now < since + 6_000) {
+  while (s.now < since + 12_000) {
     const before = s.reads.head;
     await wake();
     expect(s.reads.head).toBe(before + 1);
@@ -1223,7 +1225,7 @@ test('a feed that contradicts the settling RPC is dropped', async () => {
     expect(missed.s.feed).not.toBeNull();
     // The message can also arrive a moment after the read.
     if (late) missed.s.feed = { since: missed.s.now + 100, purchase: true };
-    missed.s.alarm = missed.s.now + 6_000;
+    missed.s.alarm = missed.s.now + 12_000;
     await missed.wake();
     if (late) expect(missed.s.feed).not.toBeNull();
     else expect(missed.s.feed).toBeNull();
@@ -1243,4 +1245,50 @@ test('the feed opens only behind the schedule, and it is logged once a day', asy
   expect(s.events.filter(({ code }) => code === 'watch-saving')).toEqual([
     { code: 'watch-saving', reads: 3_300 },
   ]);
+});
+
+test('the read after the last reservation counts for the day, and answers the pass alone', async () => {
+  const f = fixture();
+  const { s, store } = f;
+  const service = f.boot();
+  await service.reserve(f.request(1));
+  s.now += 151_000;
+  const day = Math.floor(s.now / 86_400_000);
+  const [head, counted] = [s.reads.head, store.watchReads(day)];
+  await service.wake();
+  expect(s.reads.head).toBe(head + 1);
+  expect(store.watchReads(day)).toBe(counted + 1);
+  // Nothing more to do until the next scan.
+  expect(s.alarm! - s.now).toBeGreaterThan(600_000);
+});
+
+test('a failed read after the last reservation is repeated until it shows no purchase', async () => {
+  const f = fixture();
+  const { s } = f;
+  const service = f.boot();
+  await service.reserve(f.request(1));
+  await service.wake();
+  s.now += 121_000;
+  s.failure = new RpcFailure('transport');
+  await service.wake();
+  expect(s.alarm! - s.now).toBe(3_000);
+  s.failure = null;
+  s.head = 'ticket';
+  const { passes } = s;
+  s.now = s.alarm!;
+  await service.wake();
+  expect(s.passes).toBe(passes + 1);
+});
+
+test('an answer that contradicts fresh news of the feed does not end the watch', async () => {
+  for (const purchase of [true, false]) {
+    const f = fixture();
+    const { s } = f;
+    const service = f.boot();
+    await service.reserve(f.request(1));
+    s.now += 151_000;
+    s.feed = { since: s.now - 1_000, purchase };
+    await service.wake();
+    expect(s.alarm! - s.now).toBeLessThanOrEqual(3_000);
+  }
 });

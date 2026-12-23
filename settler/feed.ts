@@ -128,10 +128,18 @@ export function createPoolFeed(ports: {
   let logBytes = 0;
   const logsFit = () => logTraffic.today() < LOG_REQUESTS;
 
+  function end(socket?: FeedSocket | null) {
+    try {
+      socket?.close();
+    } catch {
+      // It never began, or it has already ended.
+    }
+  }
+
   function drop() {
     const socket = current?.socket;
     current = null;
-    socket?.close();
+    end(socket);
   }
 
   function lose(reason: string) {
@@ -214,7 +222,7 @@ export function createPoolFeed(ports: {
       if (current === connection) lose(failureReason(error));
       return;
     }
-    if (current !== connection) return socket.close();
+    if (current !== connection) return end(socket);
     connection.socket = socket;
     connection.heardAt = clock.now();
     guarded('closed', () => {
