@@ -82,9 +82,12 @@ test('the report lists every purchase and fails an incomplete or empty run', () 
   const paragraph = (text: string) => complete.markdown.split('\n').find((line) => line.includes(text))!;
   for (const decided of ['2026-12-23 10:10 JST', '2026-12-23 10:34 JST', '2026-12-23 10:48 JST'])
     expect(paragraph(decided)).toContain('before any measurement');
-  expect(paragraph('2026-12-23 11:15 JST')).toContain('not used for it');
-  expect(paragraph('2026-12-23 11:15 JST')).not.toContain('before any measurement');
-  expect(paragraph('2026-12-23 11:18 JST')).toContain('during the measurement');
+  expect(paragraph('Added at 2026-12-23 11:15 JST')).toContain('not used for it');
+  expect(paragraph('Added at 2026-12-23 11:15 JST')).not.toContain('before any measurement');
+  expect(paragraph('Added at 2026-12-23 11:18 JST')).toContain('during the measurement');
+  expect(paragraph('Added at 2026-12-23 11:18 JST')).not.toContain('refund');
+  expect(paragraph('Added at 2026-12-23 11:24 JST')).toContain('a refund that never reaches the buyer');
+  expect(paragraph('Added at 2026-12-23 11:24 JST')).toContain('a purchase whose outcome is unknown');
   expect(paragraph('the first attempts used 32 ticks')).toContain('after its first results');
   expect(paragraph('the first attempts used 32 ticks')).not.toContain('before any measurement');
   expect(complete.markdown).toContain('one new run is allowed');

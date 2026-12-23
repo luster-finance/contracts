@@ -26,6 +26,9 @@ export const later = { decidedAt: '2026-12-23 11:15 JST', measuredCommit: 'e25c1
 /** Added after the first results, as a stricter rule. */
 export const pending = { decidedAt: '2026-12-23 11:18 JST' } as const;
 
+/** Added after the first results, as two more stricter rules. No attempt of the first run is affected. */
+export const unproven = { decidedAt: '2026-12-23 11:24 JST' } as const;
+
 /** Decided after the first results. The validator does not make up for a late tick, so every slot runs long. */
 export const slotLength = {
   decidedAt: '2026-12-23 11:17 JST',
@@ -422,15 +425,17 @@ export function report(results: Result[], complete = false) {
       '',
       `Validity fixed at ${validity.decidedAt}, before any measurement: a condition counts only if its slots last ${validity.averageSlotMs / 1_000} seconds or less on average, and no purchase saw slots longer than ${validity.purchaseSlotMs / 1_000} seconds. A condition that is not valid is measured again at most twice. The first valid attempt decides, and every attempt stays listed.`,
       '',
-      `Decided at ${running.decidedAt}, before any measurement: only the first workflow run counts, a repeated attempt belongs to the same run, and an attempt without a result counts as one of the three. The second of these rules changed at ${slotLength.decidedAt}.`,
+      `Decided at ${running.decidedAt}, before any measurement: only the first workflow run counts, a repeated attempt belongs to the same run, and an attempt without a result counts as one of the three. The first two of these rules changed at ${slotLength.decidedAt}.`,
       '',
-      `Added at ${later.decidedAt}, while the measurement of ${later.measuredCommit} was running, and not used for it: an attempt that stops after the slot of a purchase was saved has failed, whether it broke or was cancelled. One that stops before that is not valid, also if its first purchase was already sent.`,
+      `Added at ${later.decidedAt}, while the measurement of ${later.measuredCommit} was running, and not used for it: an attempt that stops after the slot of a purchase was saved has failed, whether it broke or was cancelled. One that stops before that is not valid, also if its first purchase was already sent. The last part changed at ${unproven.decidedAt}.`,
       '',
-      `Added at ${pending.decidedAt}, during the measurement: a purchase that never settles, or a refund that never reaches the buyer, fails its condition, however long the slots were. This also applies to the first run. A purchase without a row cannot be found in a result, so the logs of the attempts that stopped were read for it.`,
+      `Added at ${pending.decidedAt}, during the measurement: a purchase that never ends fails its condition, however long the slots were. This also applies to the first run. A purchase without a row cannot be found in a result, so the logs of the attempts that stopped were read for it.`,
       '',
-      `Decided at ${slotLength.decidedAt}, during the measurement and after its first results: the first attempts used ${slotLength.firstTicksPerSlot} ticks per slot. Their slots lasted about 7 percent longer than the intended 0.2 seconds, so the same setting would have been invalid again. Repeated attempts use ${slotLength.ticksPerSlot}. \`idle-devnet\` keeps ${conditions['idle-devnet'].ticksPerSlot}. The rule, the limits and the validity stay unchanged. In a condition with a limit, one purchase above it now fails the condition even if its slots were too long, because long slots only make the counts smaller. This also applies to the first attempts.`,
+      `Added at ${unproven.decidedAt}, during the measurement and after its first results: a refund that never reaches the buyer fails its condition, however long the slots were. So does a purchase whose outcome is unknown, also when no slot was saved for it. Neither rule changes a result of the first run. It had no such refund, and the purchases at which it stopped were never accepted.`,
       '',
-      `Changed at ${slotLength.decidedAt} as well, after the first results: the rule of ${running.decidedAt} that repetitions stay in the first run. The setting cannot change inside a run, so one new run is allowed, and the label is added again once for it. Its attempts are numbered from 2, with three in total. It does not start if a condition has failed. If one fails in the new run, the operator repeats nothing.`,
+      `Decided at ${slotLength.decidedAt}, during the measurement and after its first results, when only \`slow\` had ended: the first attempts used ${slotLength.firstTicksPerSlot} ticks per slot. Their slots lasted about 7 percent longer than the intended 0.2 seconds, so the same setting would have been invalid again. Repeated attempts use ${slotLength.ticksPerSlot}. \`idle-devnet\` keeps ${conditions['idle-devnet'].ticksPerSlot}. The rule, the limits and the validity stay unchanged. In a condition with a limit, one purchase above it now fails the condition even if its slots were too long, because long slots only make the counts smaller. This also applies to the first attempts.`,
+      '',
+      `Changed at ${slotLength.decidedAt} as well, after the first results: two rules of ${running.decidedAt}, that only the first run counts and that repetitions stay in it. The setting cannot change inside a run, so one new run is allowed, and the label is added again once for it. Its attempts are numbered from 2, with three in total. It does not start if a condition has failed. If one fails in the new run, the operator repeats nothing.`,
       '',
       `Changed at ${separateCores.decidedAt}, after the first results: in the first attempt of \`load\`, the spinning processes shared all cores with the validator, and its slots lasted about 369 ms. The validator now has its own cores. The settler, the transfers and the same number of spinning processes share the others. The attempt counts only if those cores were at least ${separateCores.leastUsage * 100}% busy on average. The other conditions are not bound to cores.`,
       '',
