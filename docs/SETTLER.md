@@ -144,17 +144,17 @@ To change the limit, edit `RPC_DAILY_REQUESTS` and run `W deploy`. Below 2,750 t
 
 | Use                                                                         | Requests to the settling RPC                                                                                                                                                                                                                                                                                                  |
 | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No buyers                                                                   | about 375 a day, from the cron run every ten minutes and the scan for refunds every 50 minutes                                                                                                                                                                                                                                |
+| No buyers                                                                   | about 230 a day, from the cron run every ten minutes and the scan for refunds every 50 minutes                                                                                                                                                                                                                                |
 | `status` alone, called all day at any interval, such as by a page left open | at most about 870 more: a balance every five minutes, and four requests every ten minutes for the check. If the first read of the check fails all day, about 1,450. If only the history is unreadable, each repeat takes four requests: about 5,800 with a call every five seconds, as web makes them, or 6,150 a day together with the row above. With one every 11 seconds, it is about 5,250. |
 | One quote that is not used | about 45, because the pool is read every three seconds for 150 seconds. Fewer once [the share of the day](#unused-reservations) is spent |
 | One purchase with its reservation                                           | about 95. A refund needs about 75 instead of 50, counted in [refund.harness.ts](../settler/refund.harness.ts).                                                                                                                                                                                                                |
-| Reservations without a gap, all day | about 4,400 a day together with the first two rows, for any number of buyers. About 7,150 if the feed never connects |
+| Reservations without a gap, all day | about 4,200 a day together with the first two rows. Up to about 300 more if they come in groups with pauses. About 7,000 if the feed never connects |
 
-These are calculated, except for the counts of one settlement and one refund. On the deployed worker, an hour with one unused reservation every 100 seconds took 1,262 requests, and one purchase 76 to 84. Both were measured on 2026-12-23 with the version before LUS-184. The limit is therefore reached by about (limit − 575) ÷ 95 separate purchases.
+These are calculated, except for the counts of one settlement and one refund. On the deployed worker, an hour with one unused reservation every 100 seconds took 1,262 requests, and one purchase 76 to 84. Both were measured on 2026-12-23 with the version before LUS-184. The limit is therefore reached by about (limit − 430) ÷ 95 separate purchases.
 
 #### Unused reservations
 
-Everyone can reserve and never buy. Until LUS-190, one such buyer used up the day in 7.5 hours. Reads of the pool for unused reservations alone now have their own share of the day: 400 at once, and 2,880 more spread evenly over 24 hours. The worker refuses nobody for this, so more wallets or IP addresses gain nothing. The values are `WATCH_READS` and the two gaps in [settler/guard.ts](../settler/guard.ts).
+Everyone can reserve and never buy. Until LUS-190, one such buyer used up the day in 7.5 hours. Reads of the pool for unused reservations alone now have their own share of the day: 200 at once, and 2,880 more spread evenly over 24 hours. The read after the last reservation counts there too. The worker refuses nobody for this. More wallets or IP addresses cause no more reads, but [the requests that open reservations hold back](#what-reservations-hold-back) grow from 400 to 2,750 with 13 of them. New purchases then stop at 7,250 requests instead of 9,600. The values are `WATCH_READS` and the two gaps in [settler/guard.ts](../settler/guard.ts).
 
 | State | The pool is read | A purchase is found after |
 | --- | --- | --- |
@@ -163,41 +163,55 @@ Everyone can reserve and never buy. Until LUS-190, one such buyer used up the da
 | Share spent, no feed | every 15 seconds | at most 15 seconds, or about 67 slots until the settlement |
 | A purchase is open | every 3 seconds, outside the share | |
 
-**The feed** is a WebSocket to the first URL in `SOLANA_RPC_URLS`, with the same key in the same header. It opens only after the share is spent, and closes five minutes after the last reservation. The feed settles nothing. Every purchase is read again over HTTP first. It has three subscriptions, all of finalized data:
+**The feed** is a WebSocket to the first URL in `SOLANA_RPC_URLS`, with the same key in the same header. It opens only after the share is spent, and a timer closes it five minutes after the last pass that needed it, without waiting for the cron. The feed settles nothing. Every purchase is read again over HTTP first. It has three subscriptions, all of finalized data:
 
 - **The account of the pool.** A purchase counts only when the queue is longer than the number of settled tickets, so a transfer to the account causes no read.
 - **The logs of transactions that name the pool.** Only the event `DrawRequested` that the program itself wrote counts, so another program cannot cause a read. Everyone can send transactions that name the pool. After 20 MB of logs in a UTC day, which cost as much as 100 requests, the feed connects again without them.
 - **Slots,** which show that the node still follows the chain.
 
-The feed counts as lost when it closes, sends nothing readable, sends no new slot for three seconds, or contradicts what is read over HTTP. A timer notices the silence, so this does not wait for the next pass. The pool is then read once at once, and every 15 seconds until the feed is back. The next attempt follows after 30 seconds, and later after up to ten minutes.
+The feed counts as lost when it closes, sends nothing readable, sends no new slot for three seconds, or contradicts what is read over HTTP. A timer notices the silence, so this does not wait for the next pass. The pool is then read once at once, and every 15 seconds until the feed is back. The next attempt follows after 30 seconds, and later after up to ten minutes. One read that finds a purchase before the feed names it is no contradiction. The feed is dropped only if it still has not named the purchase 12 seconds later, or after five reads without a purchase that it names.
 
-QuickNode bills a WebSocket by its size, [15 credits for 0.1 MB](https://www.quicknode.com/docs/solana/websocket-billing). A day of slots is about 50 MB or 250 requests, and the worker adds them to its count. Somebody who writes to the account in every slot, and fills the logs, adds about 700 more.
+When the feed names a purchase, every pass reads the pool until the purchase is found. If only the logs name it, this ends after 12 seconds.
+
+QuickNode bills a WebSocket by its size, [15 credits for 0.1 MB](https://www.quicknode.com/docs/solana/websocket-billing). A day of slots is about 50 MB or 250 requests, and the worker adds them to its count. Somebody who writes to the account in every slot, and fills the logs, adds about 700 more. QuickNode's page does not say whether the same price applies to Devnet.
+
+**Cloudflare.** A Durable Object [cannot hibernate](https://developers.cloudflare.com/durable-objects/best-practices/websockets/) while it holds an outgoing WebSocket, so the time counts as duration. A whole day is 128 MB × 86,400 seconds = 10,800 GB-s. [Cloudflare's prices](https://developers.cloudflare.com/durable-objects/platform/pricing/):
+
+| Plan | Included duration | A feed that stays open all the time |
+| --- | --- | --- |
+| Workers Free | 13,000 GB-s a day | 10,800 a day, or 83% |
+| Workers Paid, which this account uses | 400,000 GB-s a month, then $12.50 for a million | 324,000 in 30 days, or 81% |
+
+All Durable Objects of the account share this amount. The feed is open only on days with many unused reservations, and only after the share is spent.
 
 [reservation-budget.test.ts](../settler/reservation-budget.test.ts) runs 24 hours on a model clock, with 250 ms per slot and the limit of 10,000. `SHOW_BUDGET=1 bun test settler/reservation-budget.test.ts` prints the table.
 
 | Case | Requests | New purchases stop | Buyers refused | Most slots |
 | --- | --- | --- | --- | --- |
-| one | 4402 | no | 0 | - |
-| one, 48 purchases | 6940 | no | 0 | 19 |
-| ten | 4402 | no | 0 | - |
-| ten, 48 purchases | 6999 | no | 0 | 19 |
-| ten, 72 purchases | 7803 | after 20.2 hours | 9 | 19 |
-| pauses, 48 purchases | 8089 | no | 0 | 19 |
-| one, 48 purchases, from 6:00 | 6017 | no | 0 | 19 |
-| one, 48 purchases, from 18:00 | 5308 | no | 0 | 19 |
-| 48 purchases | 5512 | no | 0 | 19 |
-| one, 48 purchases, transfers | 7655 | no | 0 | 19 |
-| ten, 48 purchases, transfers | 7547 | after 21.7 hours | 3 | 19 |
-| one, 48 purchases, feed late | 6952 | no | 0 | 50 |
-| one, feed refused | 7154 | no | 0 | - |
-| one, 48 purchases, feed refused | 9564 | after 22.7 hours | 1 | 65 |
-| one, 48 purchases, feed drops | 9576 | after 22.7 hours | 1 | 65 |
-| one, 48 purchases, feed stalls | 9561 | after 23.2 hours | 1 | 66 |
-| ten, 48 purchases, feed refused | 9030 | after 17.2 hours | 12 | 65 |
-| pauses, 48 purchases, feed refused | 9904 | after 15.7 hours | 15 | 65 |
-| one, 48 purchases, feed silent | 1330 | after 2.2 hours | 43 | 85 |
+| one | 4206 | no | 0 | - |
+| one, 48 purchases | 6706 | no | 0 | 19 |
+| ten | 4206 | no | 0 | - |
+| ten, 48 purchases | 6765 | no | 0 | 19 |
+| ten, 72 purchases | 7664 | after 21.2 hours | 7 | 19 |
+| pauses, 48 purchases | 6999 | no | 0 | 19 |
+| bursts, 48 purchases | 6999 | no | 0 | 19 |
+| bursts every 124 seconds, 48 purchases | 6673 | no | 0 | 19 |
+| bursts every 600 seconds, 48 purchases | 6614 | no | 0 | 25 |
+| one, 48 purchases, from 6:00 | 5795 | no | 0 | 19 |
+| one, 48 purchases, from 18:00 | 5082 | no | 0 | 19 |
+| 48 purchases | 5368 | no | 0 | 19 |
+| one, 48 purchases, transfers | 7427 | no | 0 | 19 |
+| ten, 48 purchases, transfers | 7430 | after 22.7 hours | 1 | 19 |
+| one, 48 purchases, feed late | 6757 | no | 0 | 50 |
+| one, feed refused | 6978 | no | 0 | - |
+| one, 48 purchases, feed refused | 9458 | after 23.7 hours | 0 | 66 |
+| one, 48 purchases, feed drops | 9695 | after 22.7 hours | 1 | 65 |
+| one, 48 purchases, feed stalls | 9672 | after 22.7 hours | 1 | 60 |
+| ten, 48 purchases, feed refused | 8901 | after 17.7 hours | 11 | 66 |
+| pauses, 48 purchases, feed refused | 9848 | after 16.7 hours | 13 | 65 |
+| one, 48 purchases, feed silent | 740 | after 1.2 hours | 45 | 94 |
 
-"One" reserves every 100 seconds and never buys. "Ten" stands for ten wallets behind three IP addresses, which is one reservation every four seconds with web's limits. "Pauses" is one reservation every 135 seconds, so that the worker forgets its memory in between. The purchases are those of other buyers. In "transfers", somebody writes to the account of the pool in every slot and names the pool in 20 KB of logs a second.
+"One" reserves every 100 seconds and never buys. "Ten" stands for ten wallets behind three IP addresses, which is one reservation every four seconds with web's limits. "Pauses" is one reservation every 135 seconds, so that every reservation has ended in between. "Bursts" are 13 reservations at once every 135 seconds, from three wallets behind three IP addresses. Every 600 seconds they are 15, and the worker forgets its memory in between. The purchases are those of other buyers. In "transfers", somebody writes to the account of the pool in every slot and names the pool in 20 KB of logs a second.
 
 The same test buys once at 15 different times after the last read, with the share spent, and something about this purchase is lost:
 
@@ -208,16 +222,23 @@ The same test buys once at 15 different times after the last read, with the shar
 | the message of the logs | 15 | 0 | 19 |
 | the connection closes | 15 | 0 | 11 |
 | the connection stalls | 15 | 0 | 19 |
+| the connection begins | 15 | 0 | 19 |
+| HTTP is 10 seconds behind | 15 | 0 | 57 |
+| the message of the account, and HTTP is 10 seconds behind | 15 | 0 | 57 |
 | both messages | 11 | 4 | 93 |
+| the message of the account, and HTTP is 15 seconds behind | 0 | 15 | - |
+
+"The connection begins" means that the next connection starts shortly before, during or after the purchase.
 
 **What remains:**
 
-- **More than about 50 purchases a day together with many unused reservations.** With 72 purchases, new ones stop after 20.2 hours, until midnight UTC.
-- **A feed that fails all day.** With 48 purchases, new ones stop after 22.7 hours with one buyer who never buys, and after 17.2 hours with ten. If the reservations have pauses as well, it is 15.7 hours, because each restart of the worker reads the chain again. Purchases still settle, after up to 66 slots.
-- **Transfers and logs from others in every slot** together with ten wallets and 48 purchases: new ones stop after 21.7 hours.
-- **A purchase that both the account and the logs leave out,** while the feed stays connected. The deadline is 96 slots, or 24 seconds, and the pool is read every 30. In the test, 11 of 15 settled, after up to 93 slots, and 4 were refunded. A refund, and a settlement after 73 slots or more, stops the pool until [an operator resumes it](#automatic-stop-and-resume). This needs a spent share, so it cannot happen in the usual state. Reading every 15 seconds would settle all 15, after up to 65 slots. But it takes 2,880 reads more a day, so with ten wallets and 48 purchases, new ones would stop after 17.2 hours instead of not at all.
+- **More than about 55 purchases a day together with many unused reservations.** With 72 purchases, new ones stop after 21.2 hours, until midnight UTC.
+- **A feed that fails all day.** With 48 purchases, new ones stop after 22.7 to 23.7 hours with one buyer who never buys, and after 17.7 hours with ten. If the reservations have pauses as well, it is 16.7 hours, because each restart of the worker reads the chain again. Purchases still settle, after up to 66 slots.
+- **Transfers and logs from others in every slot** together with ten wallets and 48 purchases: new ones stop after 22.7 hours.
+- **A purchase that both the account and the logs leave out,** while the feed stays connected. The deadline is 96 slots, or 24 seconds, and the pool is read every 30. In the test, 11 of 15 settled, after up to 93 slots, and 4 were refunded. A refund, and a settlement after 73 slots or more, stops the pool until [an operator resumes it](#automatic-stop-and-resume). This needs a spent share, so it cannot happen in the usual state. Reading every 15 seconds would settle all 15, after up to 65 slots. But it takes 2,880 reads more a day, so with ten wallets and 48 purchases, new ones would stop after 17.7 hours instead of not at all.
+- **A purchase that only the logs name, while the node that answers over HTTP is more than 12 seconds behind.** The reads of every pass have then ended. In the test with 15 seconds, all 15 purchases were refunded.
 - Anyone who uses all 30 reservations of a minute keeps others from getting a quote. This limit does not depend on the requests.
-- **Not confirmed:** the connection from the deployed worker. QuickNode accepted the key in the header and all three subscriptions on 2026-12-23, but from [a script](#check-the-feed) and not from Cloudflare. If it fails there, the log shows `feed-lost` with `transport`, and the rows without a feed apply. Do not put the key into the URL instead, because Cloudflare records it.
+- **Not confirmed:** the connection from the deployed worker. On 2026-12-23 at 19:26 JST, QuickNode accepted the key in the header and all three subscriptions, but from [a script](#check-the-feed) and not from Cloudflare. [Its documentation](https://www.quicknode.com/docs/solana/endpoint-security) recommends the header over the URL, and does not say whether a WebSocket accepts it. If it fails, the log shows `feed-lost` with `transport`, and the rows without a feed apply. Do not put the key into the URL instead, because Cloudflare records it.
 
 The RPC account is a QuickNode trial with 10 million credits a month and 30 credits for each Solana request. That is about 11,000 requests a day, shared with web. When they run out, web's stock display stops too.
 
@@ -228,7 +249,7 @@ The RPC account is a QuickNode trial with 10 million credits a month and 30 cred
 | `request-limit` with `requests` and `limit`                                              | The worker's own daily limit. `status` answers `stopped`, `limit`, and the state file shows `requestLimitSince`. Requests still succeed. `request-limit-ended` follows after midnight UTC. |
 | `queue-unavailable` and `admission-unavailable` with a `reason`, without `request-limit` | The RPC refuses or fails. `status` answers `unavailable`.                                                                                                                                  |
 | `reservation-limit` | 30 new reservations in one minute. |
-| `watch-saving` with `reads` | [The share for unused reservations](#unused-reservations) is spent. It appears once a day. New purchases continue. Every day with this line has had at least 20 minutes of reservations. |
+| `watch-saving` with `reads` | [The share for unused reservations](#unused-reservations) is spent. It appears once a day. New purchases continue. Every day with this line has had at least 10 minutes of reservations. |
 | `feed-open` | The feed watches the pool. |
 | `feed-lost` with a `reason` | The feed ended, and the pool is read every 15 seconds. `closed` and `silent` are normal now and then. `logs` means that others caused 20 MB of logs, and the feed continues without them. `rateLimit` and `transport` mean that the RPC refused the connection, `format` that its answer was unreadable, and `contradicted` that it was wrong. |
 
@@ -272,7 +293,7 @@ This version replaces the one of `caef77b` or `dfed09c` on the same storage. Sec
 3. Run `D`, which [took up to 27.9 seconds to reach the running worker](#first-deployment). After the next cron run, the log shows no `invalid-setting`, the state file has the same stops as the copy, and `status` answers `open`.
 4. Make two test purchases, the second one within 120 seconds of the first, while its reservation still counts. A quote of web lasts 90 seconds, and its reservation 30 seconds longer. Both are settled within 48 slots, as in step 13 above, and their records are published.
 5. As the last step, rehearse one refund with a new number in [`REFUND_DRILL`](#refund-drill) and `D`, because the repeats of refunds and claims have changed. The ticket is refunded and claimed once each, and the pool stops with `refunded`. Then empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and run `D`. `status` answers `open`.
-6. Check the feed once. Keep one reservation open without buying, with a new quote every 100 seconds. With `h` hours since midnight UTC, `watch-saving` appears after about (400 + 120 × `h`) ÷ 18 minutes, so shortly after midnight UTC it is about 22 minutes. `feed-open` follows within ten seconds. If `feed-lost` with `transport` follows instead, the pool still works, with the limits of [the rows without a feed](#unused-reservations). Then make one purchase. It is settled within 48 slots.
+6. Check the feed once. Keep one reservation open without buying, with a new quote every 100 seconds. With `h` hours since midnight UTC, `watch-saving` appears after about (200 + 120 × `h`) ÷ 18 minutes, so shortly after midnight UTC it is about 11 minutes. `feed-open` follows within ten seconds. If `feed-lost` with `transport` follows instead, the pool still works, with the limits of [the rows without a feed](#unused-reservations). Then make one purchase. It is settled within 48 slots.
 
 **To go back,** run `D` from the checkout of the version before, with its own `settler/wrangler.jsonc` and the present values. The tables are the same. The new version only adds the entries `watchReads:<day>`, `logTraffic:<day>` and `savingDay` to `numbers`, which the older ones ignore. Open purchases, reservations, stops and the count of the day continue.
 
