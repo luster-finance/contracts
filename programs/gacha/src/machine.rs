@@ -2,6 +2,9 @@ use anchor_lang::prelude::*;
 
 pub const TIERS: usize = 4;
 pub const POSITIONS: u8 = 128;
+/// The runtime keeps 512 slot hashes. Half of them leaves 256 slots after the latest settlement
+/// for anyone to compare the recorded hash with the chain.
+pub const MAX_TIMEOUT_SLOTS: u64 = 256;
 
 #[derive(AnchorSerialize, AnchorDeserialize, InitSpace, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
@@ -15,7 +18,7 @@ impl Policy {
         require!(
             self.weights.iter().all(|w| *w > 0)
                 && self.buyback_bps <= 10_000
-                && (10..=216_000).contains(&self.timeout_slots),
+                && (10..=MAX_TIMEOUT_SLOTS).contains(&self.timeout_slots),
             MachineError::InvalidPolicy
         );
         Ok(())
@@ -147,6 +150,20 @@ mod tests {
             timeout_slots: 35,
         };
         p
+    }
+
+    #[test]
+    fn the_deadline_stays_within_10_to_256_slots() {
+        let mut policy = machine().policy;
+        for (timeout_slots, valid) in [(9, false), (10, true), (256, true), (257, false)] {
+            policy.timeout_slots = timeout_slots;
+            let expected = if valid {
+                Ok(())
+            } else {
+                err!(MachineError::InvalidPolicy)
+            };
+            assert_eq!(policy.validate(), expected, "{timeout_slots} slots");
+        }
     }
 
     #[test]

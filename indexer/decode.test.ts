@@ -113,3 +113,10 @@ test('DrawFulfilled carries the four pre-draw availability bitmaps', () => {
     '0',
   ]);
 });
+
+test('an EcvrfDelivered event without the slot hash is rejected', () => {
+  const event = gacha.events.find((e) => e.name === 'EcvrfDelivered')!;
+  const beforeSlotHash = 3 * 32 + 2 + 80 + 64 + 32;
+  const bytes = Buffer.concat([Buffer.from(event.discriminator), Buffer.alloc(beforeSlotHash)]);
+  expect(() => decodeEvent(bytes)).toThrow(new Error('Short event'));
+});

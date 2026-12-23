@@ -17,11 +17,11 @@ The server prices the draw from CoinGecko rates and signs exactly these 168 byte
 | 144 | 8 | `expires_at` i64 unix seconds. Rejected when the cluster clock is later |
 | 152 | 16 | Request binding. For a draw this is the first 16 bytes of `quoteBinding` |
 
-`encodeQuote` and `decodeQuote` in [`payments.mjs`](payments.mjs) implement this layout. `encodeEcvrfQuote` in [`gacha.mjs`](gacha.mjs) reads the pool and fills in the destination and the binding. [Quote binding fields](../docs/LUS-97-design.md#proof-wire-format-version-1)
+`encodeQuote` and `decodeQuote` in [`payments.mjs`](payments.mjs) implement this layout. `encodeEcvrfQuote` in [`gacha.mjs`](gacha.mjs) reads the pool and fills in the destination and the binding. [Quote binding fields](../docs/LUS-97-design.md#proof-wire-format-version-2)
 
 ## Transaction
 
-`requestEcvrfInstructions` returns an Ed25519 signature check immediately followed by the purchase. The program verifies the message, moves SOL or SPL tokens into the ticket escrow and records the draw input atomically. Reusing the request ID fails before another payment can complete. The configured treasury receives the payment through `claim_payment` after the prize is delivered. A refund returns it to the buyer. See the [inventory guide](INVENTORY-DRAW.md) and [machine guide](MACHINES.md) for the two pool kinds.
+`requestEcvrfInstructions` returns an Ed25519 signature check immediately followed by the purchase. The program verifies the message, moves SOL or SPL tokens into the ticket escrow and records the draw seed atomically. Reusing the request ID fails before another payment can complete. The configured treasury receives the payment through `claim_payment` after the prize is delivered. A refund returns it to the buyer. See the [inventory guide](INVENTORY-DRAW.md) and [machine guide](MACHINES.md) for the two pool kinds.
 
 ## Operator
 

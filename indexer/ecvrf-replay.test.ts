@@ -3,6 +3,7 @@ import { PublicKey } from '@solana/web3.js';
 import { afterEach, expect, test } from 'bun:test';
 import {
   assetAddress,
+  ecvrfReplayRule,
   ecvrfRecordAddress,
   type EcvrfAdmission,
   type EcvrfDelivery,
@@ -36,7 +37,7 @@ function purchase(draw: EcvrfAdmission): Fact[] {
       receipt: draw.ticket,
       buyer: draw.buyer,
       request_id: draw.nonce,
-      seed: draw.input,
+      seed: draw.seed,
       randomness: ecvrfRecordAddress(new PublicKey(draw.ticket)).toBase58(),
       version: draw.oddsVersion,
       payment_mint: draw.currency,
@@ -71,7 +72,7 @@ function purchase(draw: EcvrfAdmission): Fact[] {
 }
 
 function delivery(draw: EcvrfAdmission, won: Omit<EcvrfDelivery, 'record' | 'signature' | 'slot'>): Fact {
-  const { tier, position, prize, asset, proof, output, commitment } = won;
+  const { tier, position, prize, asset, proof, output, commitment, slotHash } = won;
   return machine({
     kind: 'EcvrfDelivered',
     receipt: draw.ticket,
@@ -82,6 +83,7 @@ function delivery(draw: EcvrfAdmission, won: Omit<EcvrfDelivery, 'record' | 'sig
     proof,
     output,
     commitment,
+    slotHash,
   });
 }
 
@@ -92,7 +94,7 @@ function refund(draw: EcvrfAdmission): Fact {
     receipt: draw.ticket,
     buyer: draw.buyer,
     randomness: ecvrfRecordAddress(new PublicKey(draw.ticket)).toBase58(),
-    seed: draw.input,
+    seed: draw.seed,
     payment_mint: draw.currency,
     amount: draw.amount,
     deadline_slot: draw.deadlineSlot,
@@ -152,6 +154,7 @@ test('a fixed ECVRF draw replays delivery and the proceeds claim', () => {
   const { apply, draw, fixture, live } = fixedPurchase();
   expect(db.require('draw', draw.ticket)).toMatchObject({
     provider: 'ecvrf',
+    replayRule: ecvrfReplayRule,
     status: 'pending',
     asset: null,
   });
@@ -159,6 +162,9 @@ test('a fixed ECVRF draw replays delivery and the proceeds claim', () => {
   expect(() => apply(slot, 'forged', delivery(draw, { ...fixture, output: fixture.invalid.output }))).toThrow(
     'ECVRF result does not match delivered prize',
   );
+  expect(() =>
+    apply(slot, 'forged', delivery(draw, { ...fixture, slotHash: fixture.invalid.slotHash })),
+  ).toThrow('Invalid RFC 9381 proof');
   apply(slot, 'delivery', delivery(draw, fixture));
   const uniform = draw.pool + ':uniform';
   expect(db.require('prize', fixture.asset)).toMatchObject({ owner: draw.buyer, available: false });
@@ -171,7 +177,14 @@ test('a fixed ECVRF draw replays delivery and the proceeds claim', () => {
     output: fixture.output,
     signature: 'delivery',
     updatedSlot: slot,
-    ecvrf: { settlement: { signature: 'delivery', slot, commitment: fixture.commitment } },
+    ecvrf: {
+      settlement: {
+        signature: 'delivery',
+        slot,
+        slotHash: fixture.slotHash,
+        commitment: fixture.commitment,
+      },
+    },
     claim: { recipient: draw.proceeds, refunded: false, signature: 'claim', slot: slot + 1 },
   });
 });
@@ -255,7 +268,7 @@ test('a weighted ECVRF draw replays delivery, the proceeds claim and buyback', (
     machine({
       ...award,
       kind: 'DrawFulfilled',
-      seed: draw.input,
+      seed: draw.seed,
       randomness: settlement.record,
       odds_version: draw.oddsVersion,
       version: '5',

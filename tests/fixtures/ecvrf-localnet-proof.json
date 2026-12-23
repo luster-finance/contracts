@@ -6,7 +6,6 @@
     "currency": "CrnqesJ2To1g77BsCyKpv7W6VvxDWtpPHHzxZfkCnPQq",
     "deadlineSlot": "242",
     "deployment": "6161616161616161616161616161616161616161616161616161616161616161",
-    "input": "9b2e9e116a7ea7dd70144fb18d38b4fca9bf298c18dd45ee99e84e3a83b988e8",
     "kind": "weighted",
     "masks": [
       "1",
@@ -28,6 +27,7 @@
     "quoteSignature": "438dcc71fb38b297bb7771d4918ff5a17fcca2e54051dd55cb3dcf90225f1dfc1ce29e31faa036719baf535e48a6ddc8730ef7fd5b0c73a29161142cce29fd04",
     "quoteSigner": "GXw8o4Erhur67ZTXDh8eELnrPhoAkLJkW9kz7Rvzg9R3",
     "root": "0000000000000000000000000000000000000000000000000000000000000000",
+    "seed": "2352902de1bfc13c542f73ad41bbec659b7d296d94a2f9f7f607e68c974f7ac4",
     "signature": "2krbfS9ZntRWt65P2TWctjjSzq4xb84DUQh2EGgV8xtYySiqj6fnPDF5asCoSgVRXh2fnwPKh5uF2fLSDvPcji7g",
     "snapshot": "12cd5d67d9e10366451f3bac4a6f6f31afe7615a328813f8687110e163394bde",
     "ticket": "HXecaPauRxqaHrU65aG8XHDqgmzBxe6Kc1XqsKJi6D7B",
@@ -55,14 +55,15 @@
   ],
   "settlement": {
     "asset": "6udAaYyPgmuFVWhvRSBp3V7UnpMKqdG4dUCq5eyWfTzE",
-    "commitment": "8238d91934d1a4f9cfa7d16cadee3a0ff2b99f4607e6d0250f7ce4c78768f6bf",
-    "output": "fc790c659b45671d9ce2f415e6f1db1a6a09b887df11d91906a6679bdfee77fff9122f1ca1ffa298ec66fb3de4449cccf5f02f5f13dd20d7fa7f1f3c3cc71790",
+    "commitment": "8d04c4f80d232df23036ca3dc97fdf92065557bea180336220d4b1017dc58b51",
+    "output": "d2f1d62aeae0e2a200cdea901fff91c50835c8d226a7a719f8b1816d5926fabab7557f0abe7dd3a256a376df0124e25fd3d03e8e14fafbffba4cb94ddebe549f",
     "position": 0,
     "prize": "FmVGyd1S3tSeqLfYiu2tyxtgBBvN43eQ338j94dbac5X",
-    "proof": "60b878192728f979f6403a943af6d5c2a033726bfde6d2520cb138b2ff76b01bc40c6a65bb8965716bce7df78dccddd2599025ba23c6a715d4fe72605f387ee7c59105f599eca28480860d4a27edbe0a",
+    "proof": "6f9142e9683cac3c49a6486d6c7b49be0fbfc739344851139c151f5bf7edcb1260347209f7d0a9535c81f5ed7247ff8cd03dff717cfab170d8346d8fcbd32aedcfb07624cef2f0ef0584306425e1e90d",
     "record": "2bv8qGSWuTVY94X6ow6MmJxNaWqsbf2QN4F9mnyBDLca",
     "signature": "4DgrohssGdTggWCmJmwKEhj42tHYVpPLNRDftn11rJPDGR9j7zm6aXgfLjsaENmcJqe7uRUsZjahPAHyGxLbbb3x",
     "slot": 190,
+    "slotHash": "4facce9ff5962c4ed44c5189eb300d014007ebfd1007fcd0b753760438a33c82",
     "tier": 0
   }
 }
