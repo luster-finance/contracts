@@ -15,9 +15,10 @@ The inventory pool owns unsold Core assets and signs issuance and transfer. Weig
 
 Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt and Clippy, Bun 1.4.4, Node 24+ and just. `just quality` checks naming, formatting, lint, TypeScript, generated SDKs, the indexer and Rust. `just check` builds the three programs, compares their IDLs and types byte for byte, and runs the host, LiteSVM, Rust gacha localnet and marketplace localnet tests. `just verify` runs both. The GitHub Actions job publishes the verification log with local transaction signatures and slots. See the [test commands and instruction matrix](CONTRACT-TESTS.md) to run each layer independently. The harness verifies the hash of the Metaplex Core binary and uses ephemeral local wallets.
 
-Anchor writes binaries to `target/deploy`, IDLs to `target/idl` and TypeScript types to `target/types`. Commit the generated IDLs and types under `client/` after an ABI change. Run `bun run generate:clients` to refresh the distributed JavaScript, `client/idl/inventory_draw.json` and the standalone `client/types/inventory_draw.ts`.
+Anchor writes binaries to `target/deploy`, IDLs to `target/idl` and TypeScript types to `target/types`. Commit the generated IDLs and types under `client/` after an ABI change. Run `bun run generate:clients` to refresh the distributed JavaScript.
+The Gacha build emits `gacha.so`, `gacha.json` and `gacha.ts` under those directories. Reproduce the IDL and address comparison with `bun test tests/unit/gacha-abi.test.ts`.
 
-The Gacha build emits `gacha.so`, `gacha.json` and `gacha.ts` under those directories. The rename retains program `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` and program data `kPhuD7dnhfyWMHMxzdhdo325XcwxcFtvrrXmwxV2MhY`. Reproduce the IDL and address comparison with `bun test tests/unit/gacha-abi.test.ts`.
+To build Gacha for another program ID, run `bun scripts/set-gacha-program.ts <program ID>`. It changes `declare_id!`, `Anchor.toml`, the IDL, the types, the table above and the synthetic proofs. The [deployment runbook](LUS-97-devnet-deployment.md#1-build-for-the-new-program-id) lists the recordings to repeat after it.
 
 The Gacha ABI check, also run by `just test-unit` and `just verify`, loads the IDL from commit `43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25`, the last version with the ORAO and MagicBlock routes. Every instruction, account, event and error code that remains must match it. CI checks out the full history. In a shallow clone, run `git fetch --unshallow origin` before rerunning the check.
 
@@ -25,7 +26,7 @@ For [ECVRF](LUS-97-design.md), the pool admin fixes one public key and deploymen
 
 ## Cluster cutover
 
-The recorded Devnet deployment has 100 pre-minted Core assets and a sealed root. Its first confirmed transfer awarded serial 10. Those draws used ORAO. Its recorded metadata URLs, names, root, signatures and randomness are immutable evidence. [Deployment, mint manifest and proofs](https://github.com/luster-finance/contracts/tree/b8907b97675587d2180729f8c69209019826a218/client)
+The recorded Devnet deployment is program `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` with program data `kPhuD7dnhfyWMHMxzdhdo325XcwxcFtvrrXmwxV2MhY`. It has 100 pre-minted Core assets and a sealed root. Its first confirmed transfer awarded serial 10. Those draws used ORAO. Its recorded metadata URLs, names, root, signatures and randomness are immutable evidence. [Deployment, mint manifest and proofs](https://github.com/luster-finance/contracts/tree/b8907b97675587d2180729f8c69209019826a218/client)
 
 This version draws only through ECVRF and is meant for a new Gacha program ID. Do not install it over the recorded program. It has no instruction that settles an ORAO receipt or a MagicBlock ticket, so an in-place upgrade would strand any that are pending. Commit `43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25` is the last version that can finish them.
 

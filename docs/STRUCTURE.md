@@ -29,6 +29,7 @@ Fixed and weighted draws both use the [ECVRF purchase route](LUS-97-design.md) i
 - [Fixed inventory purchases, proofs and escrow transfers](../client/INVENTORY-DRAW.md).
 - [Weighted machine instructions, signed quotes, odds and event contract](../client/MACHINES.md).
 - [ECVRF wire format, evidence sources and purchase builders](LUS-97-design.md#proof-wire-format-version-1).
+- [Devnet deployment, costs, limits and recovery for the ECVRF program](LUS-97-devnet-deployment.md). [deploy-gacha.ts](../scripts/deploy-gacha.ts) deploys the program and hands over its upgrade authority. `just test-deploy` exercises it on a local validator.
 
 `client/payments.mts` and `client/gacha.mts` are the SDK sources. The checked-in `.mjs` files serve JavaScript consumers. Web uses TypeScript copies with local imports and vendors the IDLs. `scripts/test-validator.sh` owns local validator startup and cleanup.
 
@@ -55,7 +56,7 @@ A failed read throws `EcvrfReadError` with one of these `code` values. It never 
 
 ### Gacha client migration
 
-Use `client/gacha.mts` or `client/gacha.mjs`, `client/idl/gacha.json`, `client/types/gacha.ts` and the `gachaProgram` SDK export. The previous SDK entry points `client/inventory-draw.mts` and `client/inventory-draw.mjs` re-export Gacha and retain `inventoryProgram`. The IDL at `client/idl/inventory_draw.json` and the `InventoryDraw` type at `client/types/inventory_draw.ts` retain the previous metadata names. `just build` also links the previous local Web artifact `target/deploy/inventory_draw.so` to `gacha.so`.
+Use `client/gacha.mts` or `client/gacha.mjs`, `client/idl/gacha.json`, `client/types/gacha.ts` and the `gachaProgram` SDK export. The client files under the previous name were removed. The recorded ORAO demo keeps its [client and IDL at `b8907b9`](https://github.com/luster-finance/contracts/tree/b8907b97675587d2180729f8c69209019826a218/client). `just build` still links the previous local Web artifact `target/deploy/inventory_draw.so` to `gacha.so`.
 
 Use `scripts/gacha-devnet.ts` for the Devnet utility formerly at `scripts/inventory-devnet.ts`. The inventory seeding and verification recipes in `justfile` still operate on prize stock.
 
