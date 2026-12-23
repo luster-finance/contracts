@@ -3,6 +3,7 @@ import type { DrawOutcome } from '../scripts/ecvrf-check';
 import { newJob, type Purchase, type SettlementJob } from '../scripts/ecvrf-settlement';
 import { RpcFailure, type PurchaseView, type SettlementProgress } from '../scripts/ecvrf-settler';
 import fixtures from '../tests/fixtures/ecvrf-contract.json';
+import type { FeedState } from './feed';
 import { createPoolService, drillOf, utcDay, type ServiceEvent, type StateFile } from './service';
 import { openSqliteHost } from './sqlite-host';
 import { createPoolStore } from './store';
@@ -46,15 +47,22 @@ function fixture() {
     progress: new Map<string, SettlementProgress>(),
     resumed: [] as string[],
     alarm: null as number | null,
+    head: null as string | null,
     reads: { balance: 0, slot: 0, target: 0, head: 0, outcome: 0 },
     /** RPC requests of the calls below. The history takes two. */
     requests: 0,
     recoveries: 0,
     passes: 0,
+    /** The queue head that each pass handed over. */
+    heads: [] as (string | null | undefined)[],
     recovered: true,
     duringBalance: null as null | (() => void | Promise<void>),
     duringAlarm: null as null | (() => void),
+    duringRecover: null as null | (() => Promise<void>),
     background: [] as Promise<void>[],
+    feed: null as null | (Omit<NonNullable<FeedState>, 'until'> & { until?: number }),
+    feedLostAt: 0,
+    feedOpens: 0,
   };
   const store = createPoolStore(openSqliteHost());
   const read =
@@ -79,12 +87,14 @@ function fixture() {
         clear: async () => void (s.alarm = null),
       },
       settler: {
-        async advanceAll() {
+        async advanceAll(head) {
           s.passes++;
+          s.heads.push(head);
           return s.progress;
         },
         async recover() {
           s.recoveries++;
+          await s.duringRecover?.();
           return s.recovered;
         },
         async resume(ticket) {
@@ -110,7 +120,7 @@ function fixture() {
         },
         queueHead: read(() => {
           s.reads.head++;
-          return null;
+          return s.head;
         }),
         finalizedSlot: read(() => {
           s.reads.slot++;
@@ -128,6 +138,12 @@ function fixture() {
           s.reads.balance++;
           return s.balance;
         },
+      },
+      feed: {
+        open: () => void s.feedOpens++,
+        state: () => s.feed && { until: s.feed.since + 12_000, ...s.feed },
+        lostAt: () => s.feedLostAt,
+        distrust: () => void (s.feed = null),
       },
       sources: ['settle', 'check'],
       limited: () => s.limited,
@@ -320,18 +336,18 @@ test('expired, distant, foreign and malformed reservations are refused without a
 
 test('each open reservation and unsettled ticket needs 30,000 lamports more', async () => {
   const { s, boot, save, request } = fixture();
-  const service = boot();
+  let service = boot();
   await save('accepted');
   s.balance = 329_600 + 30_000 * 2 - 1;
   expect(await service.reserve(request(1))).toEqual({ state: 'stopped', since: start, reason: 'funds' });
   expect(s.events).toContainEqual({ code: 'low-balance', balance: 389_599, required: 389_600 });
   s.balance++;
-  s.now += 10_000;
+  // Another process reads the balance itself.
+  service = boot();
   expect((await service.reserve(request(1))).state).toBe('reserved');
   expect((await service.reserve(request(2))).state).toBe('stopped');
   s.balance += 30_000;
-  s.now += 10_000;
-  expect((await service.reserve(request(2))).state).toBe('reserved');
+  expect((await boot().reserve(request(2))).state).toBe('reserved');
   // Low funds are no incident, so nothing has to be resumed.
   expect(stops(s.events)).toEqual([]);
 });
@@ -666,6 +682,7 @@ test('a pending ticket without a job closes the pool after 72 slots, and its ref
   ] as const) {
     const { s, boot, request, store } = fixture();
     s.progress.set('head', status);
+    s.head = 'head';
     const service = boot();
     await service.wake();
     s.slot = first + 72;
@@ -692,6 +709,7 @@ test('a pending ticket without a job closes the pool after 72 slots, and its ref
 test('a ticket that gets its job is no longer followed on its own', async () => {
   const { s, boot, save, store } = fixture();
   s.progress.set('head', { status: 'unavailable', reason: 'transport' });
+  s.head = 'head';
   const service = boot();
   await service.wake();
   expect(store.countUnfinished()).toBe(1);
@@ -745,16 +763,31 @@ test('1,000 unused reservations never stop a pool that can pay for the purchases
     if (n && n % 30 === 0) s.now += 60_000;
     expect((await service.reserve(request(n, 120))).state).toBe('reserved');
   }
-  // 34 minutes, and one balance for every ten seconds at most.
-  expect(s.reads.balance).toBeLessThanOrEqual(34);
+  // 34 minutes, and one balance for every five minutes at most.
+  expect(s.reads.balance).toBeLessThanOrEqual(7);
   expect(s.reads.slot).toBe(0);
   // All of them at once, as if there were no limit per minute.
   for (let n = 0; n < 1_000; n++) store.reserve(id(n), Math.floor(s.now / 1_000) + 120);
   s.now += 60_000;
   expect((await service.reserve(request(2_000))).state).toBe('reserved');
   s.balance--;
-  s.now += 10_000;
-  expect(await service.reserve(request(2_001))).toMatchObject({ state: 'stopped', reason: 'funds' });
+  expect(await boot().reserve(request(2_001))).toMatchObject({ state: 'stopped', reason: 'funds' });
+});
+
+test('a reservation reads the balance every five minutes, however many arrive', async () => {
+  const { s, boot, request } = fixture();
+  s.balance = 329_600 + 29_999;
+  const service = boot();
+  expect((await service.reserve(request(1))).state).toBe('stopped');
+  s.balance++;
+  for (let n = 2; n < 76; n++) {
+    s.now += 4_000;
+    expect((await service.reserve(request(n))).state).toBe('stopped');
+  }
+  expect(s.reads.balance).toBe(1);
+  s.now += 4_000;
+  expect((await service.reserve(request(100))).state).toBe('reserved');
+  expect(s.reads.balance).toBe(2);
 });
 
 test('an accepted purchase needs its own fees next to the full reserve', async () => {
@@ -765,8 +798,7 @@ test('an accepted purchase needs its own fees next to the full reserve', async (
   const service = boot();
   expect((await service.reserve(request(2_000))).state).toBe('stopped');
   s.balance++;
-  s.now += 10_000;
-  expect((await service.reserve(request(2_000))).state).toBe('reserved');
+  expect((await boot().reserve(request(2_000))).state).toBe('reserved');
 });
 
 test('the requests kept for reservations have a limit, also when the day allows fewer', async () => {
@@ -907,7 +939,7 @@ test('a low balance is logged before it stops the pool, once for each value', as
   expect(warnings()).toEqual([]);
   s.balance--;
   for (let n = 2; n < 5; n++) {
-    s.now += 10_000;
+    s.now += 300_000;
     expect((await service.reserve(request(n))).state).toBe('reserved');
   }
   expect(warnings()).toEqual([{ code: 'balance-warning', balance: 644_599 }]);
@@ -1081,5 +1113,257 @@ test('ten open pages cost no more requests than one', async () => {
     expect(ten).toBe(one);
     // 24 balances and 12 checks of four requests: 864 in a day.
     expect(one).toBe(72);
+  }
+});
+
+/** A pool whose reads for unused reservations are used up for the next hours. */
+async function saving() {
+  const f = fixture();
+  const day = utcDay(f.s.now);
+  for (let i = 0; i < 3_300; i++) f.store.countWatchRead(day);
+  const service = f.boot();
+  await service.reserve(f.request(1, 120));
+  const wake = async () => {
+    f.s.now = f.s.alarm!;
+    await service.wake();
+  };
+  // The first pass has no earlier reading.
+  await wake();
+  expect(f.s.reads.head).toBe(1);
+  return { ...f, service, wake };
+}
+
+test('behind the schedule, the pool is read every 15 seconds without a feed and every 30 with one', async () => {
+  for (const [feed, gap, interval] of [
+    [null, 15_000, 3_000],
+    [{ since: 1, purchase: false }, 30_000, 7_500],
+    // A purchase that the feed names is read at once, and then with every pass.
+    [{ since: 1, purchase: true }, 3_000, 3_000],
+  ] as const) {
+    const { s, wake } = await saving();
+    s.feed = feed;
+    await wake();
+    const { head } = s.reads;
+    const from = s.now;
+    // Continue until the pool is read twice, because the first reading can follow the change at once.
+    const at: number[] = [];
+    while (at.length < 2) {
+      const before = s.reads.head;
+      await wake();
+      if (s.reads.head > before) at.push(s.now);
+      expect(s.now - from).toBeLessThan(90_000);
+    }
+    expect(s.reads.head).toBe(head + 2);
+    expect(at[1] - at[0]).toBe(gap);
+    expect(s.alarm! - s.now).toBe(interval);
+  }
+});
+
+test('a feed counts only after the pool was read since its connection', async () => {
+  const { s, wake } = await saving();
+  s.feed = { since: s.now, purchase: false };
+  const since = s.now;
+  while (s.now < since + 12_000) {
+    const before = s.reads.head;
+    await wake();
+    expect(s.reads.head).toBe(before + 1);
+  }
+  const before = s.reads.head;
+  await wake();
+  expect(s.reads.head).toBe(before);
+});
+
+test('a lost feed is followed by one read at once', async () => {
+  const { s, wake } = await saving();
+  s.feed = { since: 1, purchase: false };
+  await wake();
+  const before = s.reads.head;
+  s.feed = null;
+  s.feedLostAt = s.now;
+  s.alarm = s.now + 1;
+  await wake();
+  expect(s.reads.head).toBe(before + 1);
+  const readAt = s.now;
+  while (s.reads.head === before + 1) await wake();
+  expect(s.now - readAt).toBe(15_000);
+});
+
+test('a purchase that only the logs name does not end the feed', async () => {
+  const { s, wake } = await saving();
+  s.feed = { since: s.now, purchase: false };
+  s.head = 'ticket';
+  const { passes } = s;
+  await wake();
+  expect(s.passes).toBe(passes + 1);
+  expect(s.feed).not.toBeNull();
+});
+
+test('an accepted purchase gets a pass every three seconds, also while the feed watches', async () => {
+  const { s, save, wake } = await saving();
+  s.feed = { since: 1, purchase: false };
+  await wake();
+  await wake();
+  expect(s.alarm! - s.now).toBe(7_500);
+  await save('ticket');
+  await wake();
+  expect(s.alarm! - s.now).toBe(3_000);
+  await wake();
+  expect(s.alarm! - s.now).toBe(3_000);
+});
+
+test('a purchase that was found but not saved is read again with the next pass', async () => {
+  for (const feed of [null, { since: 1, purchase: false }, { since: start * 1_000, purchase: true }]) {
+    const { s, save, wake } = await saving();
+    s.feed = feed;
+    s.head = 'ticket';
+    s.alarm = s.now + 30_000;
+    const { head } = s.reads;
+    await wake();
+    // The pass uses the head that was read, because a second read could fail.
+    expect(s.heads).toEqual(['ticket']);
+    expect(s.reads.head).toBe(head + 1);
+    expect(s.alarm! - s.now).toBe(3_000);
+    await wake();
+    expect(s.heads).toEqual(['ticket', 'ticket']);
+    expect(s.reads.head).toBe(head + 2);
+    await save('ticket');
+    await wake();
+    expect(s.reads.head).toBe(head + 2);
+  }
+});
+
+test('a failed read of the pool is repeated with the next pass', async () => {
+  const { s, wake } = await saving();
+  s.alarm = s.now + 15_000;
+  s.failure = new RpcFailure('rateLimit');
+  await wake();
+  await wake();
+  expect(s.reads.head).toBe(1);
+  expect(s.events).toContainEqual({ code: 'queue-unavailable', reason: 'rateLimit' });
+  s.failure = null;
+  const { passes } = s;
+  s.head = 'ticket';
+  await wake();
+  expect(s.passes).toBe(passes + 1);
+});
+
+test('a feed that contradicts the settling RPC is dropped', async () => {
+  const wrong = await saving();
+  wrong.s.feed = { since: 1, purchase: true };
+  for (let i = 0; i < 4; i++) await wrong.wake();
+  expect(wrong.s.feed).not.toBeNull();
+  await wrong.wake();
+  expect(wrong.s.feed).toBeNull();
+
+  for (const late of [null, 'logs', 'account']) {
+    const missed = await saving();
+    missed.s.feed = { since: 1, purchase: false };
+    missed.s.head = 'ticket';
+    missed.s.alarm = missed.s.now + 30_000;
+    await missed.wake();
+    expect(missed.s.feed).not.toBeNull();
+    // The message can also arrive a moment after the read.
+    const at = missed.s.now + 100;
+    if (late === 'logs') missed.s.feed = { since: at, until: at + 30_000, purchase: false };
+    if (late === 'account') missed.s.feed = { since: 1, until: at + 30_000, purchase: true };
+    missed.s.alarm = missed.s.now + 12_000;
+    await missed.wake();
+    if (late) expect(missed.s.feed).not.toBeNull();
+    else expect(missed.s.feed).toBeNull();
+  }
+});
+
+test('the feed opens only behind the schedule, and it is logged once a day', async () => {
+  const early = fixture();
+  await early.boot().reserve(early.request(1));
+  early.s.now = early.s.alarm!;
+  await early.boot().wake();
+  expect(early.s.feedOpens).toBe(0);
+
+  const { s, wake } = await saving();
+  for (let i = 0; i < 10; i++) await wake();
+  expect(s.feedOpens).toBe(11);
+  expect(s.events.filter(({ code }) => code === 'watch-saving')).toEqual([
+    { code: 'watch-saving', reads: 3_300 },
+  ]);
+});
+
+test('the read after the last reservation counts for the day, and answers the pass alone', async () => {
+  const f = fixture();
+  const { s, store } = f;
+  const service = f.boot();
+  await service.reserve(f.request(1));
+  s.now += 151_000;
+  const day = Math.floor(s.now / 86_400_000);
+  const [head, counted] = [s.reads.head, store.watchReads(day)];
+  await service.wake();
+  expect(s.reads.head).toBe(head + 1);
+  expect(store.watchReads(day)).toBe(counted + 1);
+  // Nothing more to do until the next scan.
+  expect(s.alarm! - s.now).toBeGreaterThan(600_000);
+});
+
+test('a failed read after the last reservation is repeated until it shows no purchase', async () => {
+  const f = fixture();
+  const { s } = f;
+  const service = f.boot();
+  await service.reserve(f.request(1));
+  await service.wake();
+  s.now += 121_000;
+  s.failure = new RpcFailure('transport');
+  await service.wake();
+  expect(s.alarm! - s.now).toBe(3_000);
+  s.failure = null;
+  s.head = 'ticket';
+  const { passes } = s;
+  s.now = s.alarm!;
+  await service.wake();
+  expect(s.passes).toBe(passes + 1);
+});
+
+test('a failed read is repeated soon, although the last reservation ends during its pass', async () => {
+  const f = fixture();
+  const { s } = f;
+  const service = f.boot();
+  await service.reserve(f.request(1));
+  s.now += 119_000;
+  s.failure = new RpcFailure('transport');
+  s.duringRecover = async () => {
+    // The scan ends after the failed read.
+    await Bun.sleep(1);
+    s.now += 2_000;
+  };
+  await service.wake();
+  expect(s.alarm! - s.now).toBeLessThanOrEqual(3_000);
+});
+
+test('news of the feed that arrives after the last read of a pass keeps its own alarm', async () => {
+  const f = fixture();
+  const { s } = f;
+  const service = f.boot();
+  await service.reserve(f.request(1));
+  s.now += 151_000;
+  s.duringRecover = async () => {
+    // The scan runs next to the read of the pool and ends after it.
+    await Bun.sleep(1);
+    expect(s.reads.head).toBe(1);
+    s.feed = { since: s.now, purchase: true };
+    s.alarm = s.now;
+  };
+  await service.wake();
+  expect(s.recoveries).toBe(1);
+  expect(s.alarm! - s.now).toBeLessThanOrEqual(3_000);
+});
+
+test('an answer that contradicts fresh news of the feed does not end the watch', async () => {
+  for (const purchase of [true, false]) {
+    const f = fixture();
+    const { s } = f;
+    const service = f.boot();
+    await service.reserve(f.request(1));
+    s.now += 151_000;
+    s.feed = { since: s.now - 1_000, purchase };
+    await service.wake();
+    expect(s.alarm! - s.now).toBeLessThanOrEqual(3_000);
   }
 });

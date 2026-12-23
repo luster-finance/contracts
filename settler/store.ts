@@ -61,6 +61,7 @@ type Named =
   | 'slotAt'
   | 'statusFailures'
   | 'statusRetryAt'
+  | 'savingDay'
   | `proverCheck:${string}`;
 
 export function createPoolStore(storage: SqlStorageHost) {
@@ -76,6 +77,12 @@ export function createPoolStore(storage: SqlStorageHost) {
       name,
       value,
     );
+  /** Add one to a count of the day, and drop those of other days. */
+  function countToday(prefix: string, day: number) {
+    const name = `${prefix}:${day}`;
+    all('INSERT INTO numbers VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET value = value + 1', name);
+    all('DELETE FROM numbers WHERE name GLOB ? AND name <> ?', `${prefix}:*`, name);
+  }
   const tickets = (where: string) =>
     all<{ ticket: string }>(`SELECT ticket FROM jobs WHERE ${where} ORDER BY rowid`).map(
       ({ ticket }) => ticket,
@@ -281,12 +288,14 @@ export function createPoolStore(storage: SqlStorageHost) {
     },
 
     /** Count one request before it is sent. The write is on disk before the request leaves the object. */
-    countRequest(source: string, day: number) {
-      const name = `requests:${source}:${day}`;
-      all('INSERT INTO numbers VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET value = value + 1', name);
-      all('DELETE FROM numbers WHERE name GLOB ? AND name <> ?', `requests:${source}:*`, name);
-    },
+    countRequest: (source: string, day: number) => countToday(`requests:${source}`, day),
     requests: (source: string, day: number) => read(`requests:${source}:${day}`),
+    /** Reads of the pool that only unused reservations caused. */
+    countWatchRead: (day: number) => countToday('watchReads', day),
+    watchReads: (day: number) => read(`watchReads:${day}`),
+    /** Logs that the feed received, in requests. */
+    countLogTraffic: (day: number) => countToday('logTraffic', day),
+    logTraffic: (day: number) => read(`logTraffic:${day}`),
 
     /** Save when the request limit was reached or passed. Returns whether it changed. */
     setRequestLimit(active: boolean, now: number) {

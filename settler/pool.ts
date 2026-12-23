@@ -6,6 +6,8 @@ import { createEcvrfSettler, failureReason } from '../scripts/ecvrf-settler';
 import type { ReserveInput, SettlerApi } from './api';
 import { recordPublisher, stateKey, stateWriter } from './checks';
 import { ConfigError, readConfig, readProverCheck, readProverSeed, type Settings } from './config';
+import { createPoolFeed } from './feed';
+import { connectFeedSocket } from './feed-socket';
 import { createProverCheck } from './prover-check';
 import { createPoolService, drillOf, utcDay } from './service';
 import { createPoolStore } from './store';
@@ -40,13 +42,13 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
     const config = readConfig(this.env as unknown as Settings);
     for (const setting of config.issues) log({ code: 'invalid-setting', setting });
     const clock = { now: () => Date.now() };
-    const sources = config.sources.map(({ name, ...endpoint }) => ({
-      name,
-      ...connectRpc(endpoint, {
+    const sources = config.sources.map(({ name, ...endpoint }) => {
+      const options = {
         timeoutMs: RPC_TIMEOUT_MS,
         onRequest: () => store.countRequest(name, utcDay(clock.now())),
-      }),
-    }));
+      };
+      return { name, endpoint, options, ...connectRpc(endpoint, options) };
+    });
     const { genesisHash, deployment, proverSeed, feePayer, priorityFee, drill } = config;
     const chain = connectEcvrfChain({
       sources,
@@ -95,6 +97,19 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
       settler,
       checkAll: checker.checkAll,
       chain,
+      feed: createPoolFeed({
+        pool,
+        connect: () => connectFeedSocket(sources[0].endpoint, sources[0].options),
+        clock,
+        onChange: () => this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now())),
+        onTraffic: sources[0].options.onRequest,
+        logTraffic: {
+          count: () => store.countLogTraffic(utcDay(clock.now())),
+          today: () => store.logTraffic(utcDay(clock.now())),
+        },
+        later: (run, ms) => void setTimeout(run, ms),
+        report: log,
+      }),
       sources: sources.map(({ name }) => name),
       limited: sources[0].limited,
       writeState: stateWriter(this.env.ECVRF_CHECKS, stateKey(genesisHash, gachaProgram.toBase58(), pool)),
