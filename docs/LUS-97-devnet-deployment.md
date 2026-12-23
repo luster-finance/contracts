@@ -90,11 +90,19 @@ stat -f %z target/deploy/gacha.so
 
 ### 2. Check the keys and the metadata
 
-The scripts read the payer from `.env`. The program key and the buffer key are files outside the checkout, in the same folder with mode 700 and each with mode 600. Create the buffer key once, after stage 1 is approved to start and before the first attempt. The command refuses to overwrite a file:
+The scripts read the payer from `.env`. The program key and the buffer key are files outside the checkout, in the same folder with mode 700 and each with mode 600. In bash or zsh, type the two paths at the prompts, so that they do not enter the shell history, and replace them with placeholders in every record. Repeat this in every new shell:
+
+```sh
+read -r GACHA_PROGRAM_KEY
+read -r GACHA_BUFFER
+export GACHA_PROGRAM_KEY GACHA_BUFFER
+```
+
+Create the buffer key once, after stage 1 is approved to start and before the first attempt. The command refuses to overwrite a file:
 
 ```sh
 umask 077
-solana-keygen new --no-bip39-passphrase --silent --outfile <buffer key>
+solana-keygen new --no-bip39-passphrase --silent --outfile "$GACHA_BUFFER"
 ```
 
 Keep the buffer key until stage 1 is verified. Without it an interrupted deployment cannot be resumed.
@@ -107,12 +115,9 @@ This reads the live collection, 100 names and 11 images. The inventory hash must
 
 ### 3. Deploy and hand the authority over
 
-Type the two paths at the prompts, so that they do not enter the shell history, and replace them with placeholders in every record:
+In the shell that has the two paths:
 
 ```sh
-read -r GACHA_PROGRAM_KEY
-read -r GACHA_BUFFER
-export GACHA_PROGRAM_KEY GACHA_BUFFER
 bun scripts/deploy-gacha.ts deploy <approved SHA-256>
 ```
 
@@ -121,7 +126,7 @@ bun scripts/deploy-gacha.ts deploy <approved SHA-256>
 1. It checks the approved SHA-256, the IDL of the build, the fixed program ID, the CLI version, the payer address, the genesis hash, the balance and the limits above.
 2. It runs the official `solana program deploy` command with the program key as upgrade authority. The payer key goes to that command once, through standard input. It never appears in a file, an argument or the environment of the command.
 3. It gives the upgrade authority to the admin with `SetAuthorityChecked`, which both keys sign. Before sending, it reads the signed transaction back and compares the program, the current authority and the new authority. Here the script itself signs with the key from `scripts/devnet-payer.ts`, not the CLI.
-4. It reads the finalized upgrade authority, compares the SHA-256 of the deployed bytes with the approved one, and confirms that no buffer is left.
+4. If a buffer is left, it prints the address and the lamports of the buffer and fails. Otherwise it reads the finalized upgrade authority and compares the SHA-256 of the deployed bytes with the approved one.
 
 The program key can upgrade the program between steps 2 and 3, normally for a few minutes. After step 3 it cannot. Success is the line `Verified at finalized`. Do not continue without it.
 
@@ -220,7 +225,7 @@ The guide of the settlement worker (`docs/SETTLER.md`, added with the worker) de
    bun scripts/enroll-ecvrf.ts <deployment ID> <public key> <prover check number> <proof>
    ```
 
-   [The script](../scripts/enroll-ecvrf.ts) verifies the proof of step 5 and compares the values with the settings of the worker before it uses the network. Then it checks the genesis hash, the payer and the pool admin, reads the signed transaction back, sends it, and compares the finalized account. If the same values are already registered, it sends nothing and succeeds. If others are, it stops.
+   [The script](../scripts/enroll-ecvrf.ts) verifies the proof of step 5 and compares the values with the settings of the worker before it uses the network. Then it checks the genesis hash, the payer, its balance and the pool admin, reads the signed transaction back, sends it, and compares the finalized account. If the same values are already registered, it sends nothing and succeeds. If others are, it stops.
 8. Repeat the read in step 5 of stage 1. `open` must now be `true`.
 9. Fill in the remaining settings and deploy the worker again from the same file.
 

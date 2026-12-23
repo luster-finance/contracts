@@ -253,6 +253,21 @@ await refused(
 );
 passed('the program key has no authority left', { program: main.program.publicKey.toBase58() });
 
+// A buffer that is left over after the deployment fails the command, which names it instead of a success.
+await createBuffer(main.buffer, main.program.publicKey);
+const leftover = await run('deploy', 'main');
+assert.ok(!leftover.ok);
+assert.match(
+  leftover.output,
+  new RegExp(`${main.buffer.publicKey.toBase58()} is left over with 0\\.\\d+ SOL`),
+);
+assert.ok(!leftover.output.includes('Verified at finalized'));
+const cleared = await run('close-buffer', 'main');
+assert.ok(cleared.ok, cleared.output);
+const verified = await run('deploy', 'main');
+assert.ok(verified.ok, verified.output);
+passed('left-over buffer reported', { buffer: main.buffer.publicKey.toBase58() });
+
 // 5. An abandoned buffer returns its lamports to the admin.
 const abandoned = createKeys('abandoned');
 const cut = await run('deploy', 'abandoned', rpc, (child) => interrupt(child, abandoned.buffer.publicKey));

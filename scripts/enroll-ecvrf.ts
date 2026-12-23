@@ -5,10 +5,12 @@ import { readFileSync } from 'node:fs';
 import clusters from '../client/clusters.json' with { type: 'json' };
 import { configureEcvrfInstruction, gachaProgram, poolAddress, readPool } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json' with { type: 'json' };
+import { DEVNET_ADMIN, DEVNET_PROGRAM, sol } from './deploy-gacha.ts';
 import { devnetPayer } from './devnet-payer.ts';
 
-const DEVNET_ADMIN = new PublicKey('2KTk6hE1Gvp8WEF8bqY74D74Xxdk4N9yAMz2xwLYxjWo');
 const WORKER_SETTINGS = 'settler/wrangler.jsonc';
+const ACCOUNT_BYTES = 72;
+const TRANSACTION_FEE = 5_000;
 
 const configAddress = PublicKey.findProgramAddressSync(
   [Buffer.from('ecvrf-config'), poolAddress.toBuffer()],
@@ -77,7 +79,7 @@ export async function readEnrollment(connection: Connection) {
   const account = await connection.getAccountInfo(configAddress, 'finalized');
   if (!account) return null;
   assert.ok(account.owner.equals(gachaProgram), 'The enrollment account has another owner');
-  assert.equal(account.data.length, 72, 'The enrollment account has another size');
+  assert.equal(account.data.length, ACCOUNT_BYTES, 'The enrollment account has another size');
   assert.ok(account.data.subarray(0, 8).equals(discriminator(idl.accounts, 'EcvrfConfig')));
   return {
     deployment: account.data.subarray(8, 40).toString('hex'),
@@ -87,6 +89,7 @@ export async function readEnrollment(connection: Connection) {
 
 /** Register the public key of the fixed pool once. An equal registration succeeds without a transaction. */
 export async function enroll(target: EnrollmentTarget, payer: Keypair, enrollment: Enrollment) {
+  assert.ok(gachaProgram.equals(DEVNET_PROGRAM), 'The client IDL names another program');
   checkEnrollment(enrollment, target.worker);
   assert.ok(payer.publicKey.equals(target.admin), 'The payer is not the approved admin');
   const connection = new Connection(target.rpc, 'finalized');
@@ -108,6 +111,14 @@ export async function enroll(target: EnrollmentTarget, payer: Keypair, enrollmen
     console.log('Already registered at finalized. Nothing was sent');
     return;
   }
+
+  const [rent, balance] = await Promise.all([
+    connection.getMinimumBalanceForRentExemption(ACCOUNT_BYTES),
+    connection.getBalance(target.admin),
+  ]);
+  const cost = rent + TRANSACTION_FEE;
+  console.log('Expected cost', sol(cost), 'and the payer holds', sol(balance));
+  assert.ok(balance > cost, 'The payer cannot cover the registration. Nothing was sent');
 
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
   const transaction = new Transaction({ feePayer: target.admin, blockhash, lastValidBlockHeight });

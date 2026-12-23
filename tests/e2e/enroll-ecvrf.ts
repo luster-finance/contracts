@@ -1,6 +1,6 @@
 // Local validator check of scripts/enroll-ecvrf.ts with throwaway keys. scripts/test-deploy.sh starts it.
 import { proveVRF, publicKeyFromSeed } from '@collectorcrypt/ecvrf';
-import { Connection, sendAndConfirmTransaction, Transaction } from '@solana/web3.js';
+import { Connection, Keypair, sendAndConfirmTransaction, Transaction } from '@solana/web3.js';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import {
@@ -29,15 +29,15 @@ function enrollment(deployment = hex(randomBytes(32)), checkNumber = '1'): Enrol
   const { proof } = proveVRF(seed, message);
   return { deployment, publicKey: hex(publicKeyFromSeed(seed)), checkNumber, proof: hex(proof) };
 }
-const register = (values: Enrollment, worker = values) =>
+const register = (values: Enrollment, worker = values, cluster = genesisHash, signer = payer) =>
   enroll(
     {
       rpc,
-      genesisHash,
+      genesisHash: cluster,
       admin: payer.publicKey,
       worker: { ECVRF_DEPLOYMENT_ID: worker.deployment, ECVRF_PUBLIC_KEY: worker.publicKey },
     },
-    payer,
+    signer,
     values,
   );
 const registrations = async () => {
@@ -49,12 +49,14 @@ const passed = (step: string) => console.log(JSON.stringify({ case: `enroll: ${s
 const good = enrollment();
 assert.ok(await readPool(finalized), 'Run tests/e2e/gacha-pool.ts first');
 
-// 1. A wrong key, a broken proof and another worker setting stop before a transaction.
+// 1. A wrong key, proof, worker setting, cluster or payer stops before a transaction.
 const other = enrollment(good.deployment);
 await assert.rejects(register({ ...good, publicKey: other.publicKey }), /does not belong/);
 const broken = good.proof.slice(0, -2) + (good.proof.endsWith('00') ? '01' : '00');
 await assert.rejects(register({ ...good, proof: broken }), /does not belong/);
 await assert.rejects(register(good, other), /another public key/);
+await assert.rejects(register(good, good, poolAddress.toBase58()), /another cluster/);
+await assert.rejects(register(good, good, genesisHash, Keypair.generate()), /not the approved admin/);
 assert.equal(await readEnrollment(connection), null);
 assert.equal(await registrations(), 0);
 assert.deepEqual(await readFixedEcvrfAdmission(connection), { open: false, reason: 'unconfigured' });

@@ -8,8 +8,8 @@ import { devnetPayer } from './devnet-payer.ts';
 
 export const LOADER = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
 export const CLI_VERSION = '4.4.2';
-const DEVNET_ADMIN = new PublicKey('2KTk6hE1Gvp8WEF8bqY74D74Xxdk4N9yAMz2xwLYxjWo');
-const DEVNET_PROGRAM = new PublicKey('GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6');
+export const DEVNET_ADMIN = new PublicKey('2KTk6hE1Gvp8WEF8bqY74D74Xxdk4N9yAMz2xwLYxjWo');
+export const DEVNET_PROGRAM = new PublicKey('GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6');
 
 const SET_AUTHORITY_CHECKED = Buffer.from([7, 0, 0, 0]);
 const BUFFER_HEADER = 37;
@@ -201,8 +201,9 @@ const checkpoint = (stop?: AbortSignal) => assert.ok(!stop?.aborted, 'Interrupte
 async function interruptible<T>(work: (stop: AbortSignal) => Promise<T>) {
   const controller = new AbortController();
   const stop = () => {
-    console.log('Stopping. The state on chain follows within two minutes');
+    // Abort first: after a hangup the output can fail.
     controller.abort();
+    console.log('Stopping. The state on chain follows within two minutes');
   };
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
   for (const signal of signals) process.on(signal, stop);
@@ -361,8 +362,12 @@ export async function deploy(target: Target, payer: Keypair) {
       checkpoint(stop);
       // Repeating the CLI command on an existing program would write the whole program again as an upgrade.
       if (deployed?.authority?.equals(program)) await handOver(connection, target, payer);
+      const left = await readBuffer(connection, buffer);
+      assert.ok(
+        !left,
+        `The buffer ${buffer.toBase58()} is left over with ${sol(left?.lamports ?? 0)}. Use close-buffer`,
+      );
       await verify(target, program);
-      assert.equal(await readBuffer(connection, buffer), null, 'The buffer is left over. Use close-buffer');
     });
   } catch (error) {
     await report(connection, program, buffer).catch(() => console.log('The current state is unreadable'));
@@ -384,9 +389,11 @@ export async function closeBuffer(target: Target, payer: Keypair) {
   // Without a recipient the CLI would read the payer from stdin a second time and fail.
   const accounts = ['--authority', target.programKey, '--recipient', target.admin.toBase58()];
   const closing = ['--keypair', '-', 'program', 'close', buffer.toBase58(), ...accounts];
-  const result = await solana(target, payer, closing);
-  console.log(result.output);
-  const closed = await eventually(async () => !(await readBuffer(connection, buffer)));
+  const closed = await interruptible(async (stop) => {
+    const result = await solana(target, payer, closing, stop);
+    console.log(result.output);
+    return eventually(async () => !(await readBuffer(connection, buffer)));
+  });
   if (!closed) await report(connection, program, buffer);
   assert.ok(closed, 'The buffer is still open');
   console.log('Closed', buffer.toBase58(), 'and returned', sol(pending.lamports));
