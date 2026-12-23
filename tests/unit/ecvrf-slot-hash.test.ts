@@ -187,7 +187,10 @@ describe('readEcvrfSlotHash', () => {
     const one = source('one', outcomes.A);
     const two = source('two', outcomes.A);
     const twin = { name: 'twin', connection: one.connection };
-    for (const sources of [[], [one], [one, { ...two, name: 'one' }], [one, twin]])
+    // The same endpoint in two spellings.
+    const bare = { name: 'bare', connection: new Connection('http://127.0.0.1:1') };
+    const slash = { name: 'slash', connection: new Connection('http://127.0.0.1:1/') };
+    for (const sources of [[], [one], [one, { ...two, name: 'one' }], [one, twin], [bare, slash]])
       await expect(readEcvrfSlotHash(sources, String(ACCEPTED), A)).rejects.toThrow(
         'Compare at least two different RPC sources',
       );
