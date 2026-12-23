@@ -982,6 +982,31 @@ fn close_requires_claim_and_returns_both_rents() {
         submit(&mut order.svm, &order.authority, close.clone())
     });
     order.at(ticket.deadline_slot + 257, &[]);
+
+    let watched = [order.receipt, order.record, order.buyer];
+    let before_failed_close = watched.map(|address| order.svm.get_account(&address));
+    let invalid_system_request = Instruction {
+        program_id: system_program::ID,
+        accounts: vec![],
+        data: vec![],
+    };
+    let failure = submit_all(
+        &mut order.svm,
+        &[&order.authority],
+        &[close.clone(), invalid_system_request],
+    )
+    .unwrap_err();
+    assert_eq!(
+        failure.err,
+        TransactionError::InstructionError(1, InstructionError::InvalidInstructionData),
+        "{}",
+        failure.meta.pretty_logs()
+    );
+    assert_eq!(
+        watched.map(|address| order.svm.get_account(&address)),
+        before_failed_close
+    );
+
     submit(&mut order.svm, &order.authority, close.clone()).unwrap();
     assert_eq!(order.svm.get_balance(&order.buyer), Some(before + rent));
     assert_eq!(order.svm.get_account(&order.receipt), None);
