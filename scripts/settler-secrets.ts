@@ -80,7 +80,9 @@ const RPC_SECRET = 'SOLANA_RPC_URLS';
 const RPC_VARIABLES = ['RPC_URL', 'QUICKNODE_API_KEY'] as const;
 
 /** Join QuickNode's host and key into the URL form that the worker accepts. No error shows either value. */
-function quickNodeUrl(env: Record<string, string | undefined>) {
+export function quickNodeUrl(env: Record<string, string | undefined>) {
+  // Bun would print every request with its headers, and one of them carries the key.
+  if (env.BUN_CONFIG_VERBOSE_FETCH) throw new Error('Unset BUN_CONFIG_VERBOSE_FETCH first');
   const [address, key] = RPC_VARIABLES.map((name) => {
     const value = env[name]?.trim();
     if (!value) throw new Error(`${name} is not set`);
@@ -109,8 +111,6 @@ export async function registerRpcUrl(
     print,
   }: Omit<Ports, 'genesisHash'> & { genesisHash(endpoint: RpcEndpoint): Promise<string> },
 ) {
-  // Bun would print every request with its headers, and one of them carries the key.
-  if (env.BUN_CONFIG_VERBOSE_FETCH) throw new Error('Unset BUN_CONFIG_VERBOSE_FETCH first');
   const value = quickNodeUrl(env);
   await requireAbsent([RPC_SECRET], wrangler);
   const genesis = await genesisHash(parseRpcEndpoint(value)).catch(() => null);
