@@ -8,7 +8,7 @@ import {
 } from '../scripts/ecvrf-settler';
 import { createEcvrfWatch, type Alarm } from '../scripts/ecvrf-watch';
 import type { SettlerApi, Stop } from './api';
-import { LAG_MS, type FeedState, type PoolFeed } from './feed';
+import { LAG_MS, PURCHASE_LAG_MS, type FeedState, type PoolFeed } from './feed';
 import {
   admissionAge,
   BALANCE_WARNING,
@@ -205,8 +205,7 @@ export function createPoolService(ports: Ports) {
           if (!head) {
             flushState();
             // After the last reservation a purchase can still wait, and its deadline is seconds away.
-            const ended = !store.countReservations(seconds());
-            return found === 'unsure' && ended && clock.now() < store.number('watchUntil') + LAST_PURCHASE_MS;
+            return found === 'unsure' && clock.now() < store.number('watchUntil') + LAST_PURCHASE_MS;
           }
           found = null;
         }
@@ -303,7 +302,8 @@ export function createPoolService(ports: Ports) {
   function checkFeed() {
     if (!missedAt || clock.now() < missedAt + LAG_MS) return;
     const seen = feed.state();
-    if (seen && seen.since < missedAt) feed.distrust();
+    // The account moves only `until`.
+    if (seen && Math.max(seen.since, seen.until - PURCHASE_LAG_MS) < missedAt) feed.distrust();
     missedAt = 0;
   }
 

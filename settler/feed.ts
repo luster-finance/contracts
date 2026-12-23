@@ -12,9 +12,9 @@ export interface FeedSocket {
 
 /** What the feed last said, or null while it cannot be relied on. */
 export type FeedState = {
-  /** Milliseconds. The feed began or named a purchase, so the pool must be read after this time. */
+  /** Milliseconds. The feed began, or the logs named a purchase, so the pool must be read after this time. */
   since: number;
-  /** Until then, the node that answers over HTTP can still be behind this news. */
+  /** Until then, the node that answers over HTTP can still be behind this news, or behind the account. */
   until: number;
   /** Whether a purchase waits for its settlement, according to the account. */
   purchase: boolean;
@@ -35,7 +35,7 @@ export type PoolFeed = {
 };
 
 /** A slot arrives about every 250 ms. */
-export const SILENCE_MS = 3_000;
+export const SILENCE_MS = 5_000;
 const RETRY_MS = 30_000;
 const LONGEST_RETRY_MS = 10 * 60_000;
 /** The feed outlives the last call of `open` by this long. Otherwise short pauses would cost a connection each. */
@@ -43,7 +43,7 @@ const KEPT_MS = 5 * 60_000;
 /** How long another node can still answer with an older pool. */
 export const LAG_MS = 12_000;
 /** The same after a purchase. Its deadline is 96 slots after it, so a later read finds it too late. */
-const PURCHASE_LAG_MS = 30_000;
+export const PURCHASE_LAG_MS = 30_000;
 /** QuickNode bills 15 credits for 0.1 MB of messages, and 30 for one request. */
 const BYTES_PER_REQUEST = 200_000;
 /**
@@ -176,8 +176,7 @@ export function createPoolFeed(ports: {
   }
 
   function announce(connection: Connection) {
-    connection.since = clock.now();
-    connection.until = connection.since + PURCHASE_LAG_MS;
+    connection.until = clock.now() + PURCHASE_LAG_MS;
     onChange();
   }
 
@@ -200,12 +199,17 @@ export function createPoolFeed(ports: {
     } else if (method === 'accountNotification') {
       const before = connection.purchase;
       connection.purchase = hasPurchase((params!.result.value as { data: [string, string] }).data[0]);
+      // `purchase` alone keeps the reads going, so a purchase that the logs have named stays the same news.
       if (connection.purchase && !before) announce(connection);
     } else if (method === 'logsNotification') {
       logBytes += data.length;
       for (; logBytes >= BYTES_PER_REQUEST; logBytes -= BYTES_PER_REQUEST) logTraffic.count();
-      if (logsPurchase(pool, params!.result.value as Parameters<typeof logsPurchase>[1]))
+      const value = params!.result.value as Parameters<typeof logsPurchase>[1];
+      // The account may have named this purchase already.
+      if (!connection.purchase && logsPurchase(pool, value)) {
+        connection.since = clock.now();
         announce(connection);
+      }
       // The next connection leaves the logs out.
       if (logsFit()) return;
       lose('logs');

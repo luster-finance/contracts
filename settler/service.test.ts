@@ -1255,7 +1255,7 @@ test('a feed that contradicts the settling RPC is dropped', async () => {
   await wrong.wake();
   expect(wrong.s.feed).toBeNull();
 
-  for (const late of [false, true]) {
+  for (const late of [null, 'logs', 'account']) {
     const missed = await saving();
     missed.s.feed = { since: 1, purchase: false };
     missed.s.head = 'ticket';
@@ -1263,7 +1263,9 @@ test('a feed that contradicts the settling RPC is dropped', async () => {
     await missed.wake();
     expect(missed.s.feed).not.toBeNull();
     // The message can also arrive a moment after the read.
-    if (late) missed.s.feed = { since: missed.s.now + 100, purchase: true };
+    const at = missed.s.now + 100;
+    if (late === 'logs') missed.s.feed = { since: at, until: at + 30_000, purchase: false };
+    if (late === 'account') missed.s.feed = { since: 1, until: at + 30_000, purchase: true };
     missed.s.alarm = missed.s.now + 12_000;
     await missed.wake();
     if (late) expect(missed.s.feed).not.toBeNull();
@@ -1317,6 +1319,22 @@ test('a failed read after the last reservation is repeated until it shows no pur
   s.now = s.alarm!;
   await service.wake();
   expect(s.passes).toBe(passes + 1);
+});
+
+test('a failed read is repeated soon, although the last reservation ends during its pass', async () => {
+  const f = fixture();
+  const { s } = f;
+  const service = f.boot();
+  await service.reserve(f.request(1));
+  s.now += 119_000;
+  s.failure = new RpcFailure('transport');
+  s.duringRecover = async () => {
+    // The scan ends after the failed read.
+    await Bun.sleep(1);
+    s.now += 2_000;
+  };
+  await service.wake();
+  expect(s.alarm! - s.now).toBeLessThanOrEqual(3_000);
 });
 
 test('news of the feed that arrives after the last read of a pass keeps its own alarm', async () => {

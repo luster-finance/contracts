@@ -161,7 +161,7 @@ test('it is lost when the slots stop, repeat or never begin', async () => {
     await connected();
     for (let i = 0; i < 10; i++, s.now += 2_000) slot();
     expect(feed.state()).not.toBeNull();
-    s.now += 1_001;
+    s.now += 3_001;
     // A node that has stopped can still send its last slot.
     if (repeat) slot(s.slot);
     expect(feed.state()).toBeNull();
@@ -171,7 +171,7 @@ test('it is lost when the slots stop, repeat or never begin', async () => {
   const { s, feed } = fixture();
   s.connect = () => new Promise(() => {});
   feed.open();
-  s.now += 3_001;
+  s.now += 5_001;
   expect(feed.state()).toBeNull();
   expect(s.events).toEqual([{ code: 'feed-lost', reason: 'silent' }]);
 });
@@ -266,7 +266,7 @@ test('a silent feed is lost without a pass of the worker', async () => {
     pass(1_000);
     slot();
   }
-  pass(3_000);
+  pass(5_000);
   expect([s.changes, s.closed]).toEqual([0, 0]);
   pass(1);
   expect([s.changes, s.closed]).toEqual([1, 1]);
@@ -310,6 +310,37 @@ test('the logs name a purchase without the account', async () => {
   logs({ ...purchased, err: { InstructionError: [0, { Custom: 1 }] } });
   expect(feed.state()).toMatchObject({ since: s.now - 60_000, purchase: false });
   expect(s.changes).toBe(1);
+});
+
+test('the second message about a purchase is no other news', async () => {
+  for (const [first, delay] of [
+    ['account', 250],
+    ['account', 1_000],
+    ['logs', 250],
+    ['logs', 1_000],
+  ] as const) {
+    const { s, feed, account, logs, slot, connected } = fixture();
+    await connected();
+    const opened = s.now;
+    s.now += 60_000;
+    slot();
+    const bought = await pool(1, 0);
+    const messages = [() => account(bought), () => logs(purchased)];
+    if (first === 'logs') messages.reverse();
+    messages[0]();
+    const { since, until } = feed.state()!;
+    // The account says by itself how long the purchase waits.
+    expect(since).toBe(first === 'logs' ? s.now : opened);
+    expect(until).toBe(s.now + 30_000);
+    s.now += delay;
+    messages[1]();
+    expect(feed.state()).toMatchObject({ since, purchase: true });
+    account(await pool(1, 1));
+    expect(feed.state()).toMatchObject({ since, purchase: false });
+    // The logs alone can name the next purchase.
+    logs(purchased);
+    expect(feed.state()).toEqual({ since: s.now, until: s.now + 30_000, purchase: false });
+  }
 });
 
 test('only the program can report a purchase from the pool', () => {
@@ -361,7 +392,7 @@ test('a connection that nobody waits for any more can fail to close', async () =
   let arrive: (socket: FeedSocket) => void = () => {};
   s.connect = () => new Promise((resolve) => (arrive = resolve));
   feed.open();
-  s.now += 3_001;
+  s.now += 5_001;
   expect(feed.state()).toBeNull();
   // A socket that was never accepted refuses to be closed.
   arrive({

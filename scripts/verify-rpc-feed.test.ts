@@ -79,7 +79,7 @@ test('it sends the key in the header and the subscriptions of the settler, and p
     'slotNotification: yes (1)',
     'accountNotification: yes (2)',
     'logsNotification: yes (2)',
-    'a slot at least every 3 seconds: yes',
+    'a slot at least every 5 seconds: yes',
     'connected until the end: yes',
   ]);
 });
@@ -90,7 +90,7 @@ test('a refused connection or subscription, a missing message and an early end a
     [{ refuses: 'accountSubscribe' }, 'accountSubscribe: no'],
     [{ refuses: 'slotSubscribe' }, 'slotSubscribe: no'],
     [{ refuses: 'logsSubscribe' }, 'logsSubscribe: no'],
-    [{ leavesOut: 'slotNotification' }, 'a slot at least every 3 seconds: no'],
+    [{ leavesOut: 'slotNotification' }, 'a slot at least every 5 seconds: no'],
     [{ leavesOut: 'accountNotification' }, 'accountNotification: no (0)'],
     [{ leavesOut: 'logsNotification' }, 'logsNotification: no (0)'],
     [{ closesEarly: true }, 'connected until the end: no'],
@@ -105,7 +105,7 @@ test('a refused connection or subscription, a missing message and an early end a
 test('the first slot can be late too, and a repeated slot is silence', async () => {
   const times = { watchMs: 900, silenceMs: 500 };
   const at = [0, 200, 400, 600, 800];
-  const line = 'a slot at least every 3 seconds: ';
+  const line = 'a slot at least every 5 seconds: ';
   for (const [slots, answer] of [
     [at.map((ms, i) => [ms, i + 1] as const), 'yes'],
     [[[700, 1]], 'no'],

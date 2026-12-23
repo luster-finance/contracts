@@ -72,6 +72,9 @@ type Plan = {
   endsBefore?: number;
   /** Slots by which the node that answers over HTTP is behind the feed. */
   behind?: number;
+  /** Slots by which one of the two messages about each purchase arrives after the other. */
+  accountLate?: number;
+  logsLate?: number;
 };
 
 /** The size of real messages, because the provider bills it. */
@@ -147,6 +150,8 @@ async function run({
   ends,
   endsBefore = 1,
   behind = 0,
+  accountLate = 0,
+  logsLate = 0,
 }: Plan) {
   const begin = start + from;
   const end = begin + hours * 3_600_000;
@@ -234,6 +239,7 @@ async function run({
   } | null = null;
   let ended = !ends;
   let connections = 0;
+  let contradictions = 0;
   const timers: { at: number; run: () => void }[] = [];
   function deliver() {
     if (!socket) return;
@@ -254,11 +260,11 @@ async function run({
     while (socket === feed && feed.slot < slot()) {
       const at = ++feed.slot;
       feed.on.message(slotMessage(at));
-      const bought = tickets.find(({ accepted }) => accepted === at - FINALITY - delay);
+      const bought = tickets.find(({ accepted }) => accepted === at - FINALITY - delay - logsLate);
       const announced = mode !== 'silent' && !lost.includes('logs');
       if (bought && announced && feed.logs) feed.on.message(logsMessage(at, purchaseLogs));
       if (mode === 'noisy' && feed.logs && at % 2 === 0) feed.on.message(logsMessage(at, noise));
-      const head = mode === 'silent' ? null : headAt(at - FINALITY - delay);
+      const head = mode === 'silent' ? null : headAt(at - FINALITY - delay - accountLate);
       if (head === feed.head && mode !== 'noisy') continue;
       feed.head = head;
       if (head !== null && lost.includes('account')) continue;
@@ -323,7 +329,10 @@ async function run({
         pool: poolAddress.toBase58(),
         connect,
         clock,
-        report: ({ code }) => events.push({ at: now, code }),
+        report(event) {
+          events.push({ at: now, code: event.code });
+          if (event.code === 'feed-lost' && event.reason === 'contradicted') contradictions++;
+        },
         onChange: () => void (alarm = now),
         onTraffic: count,
         logTraffic: {
@@ -372,8 +381,8 @@ async function run({
   let alarms = 0;
   let requests = 0;
   while (true) {
-    // While the feed is open, the slots of the provider arrive every second at least.
-    const slots = socket ? now + 1_000 : Infinity;
+    // While the feed is open, every slot of the provider arrives on its own.
+    const slots = socket ? now + SLOT_MS : Infinity;
     const next = Math.min(
       alarm ?? Infinity,
       nextUnused,
@@ -442,6 +451,7 @@ async function run({
     refunds: tickets.filter(({ refunded }) => refunded < Infinity).length,
     open: tickets.filter(({ settled, claimed }) => settled === Infinity && claimed === Infinity).length,
     connections,
+    contradictions,
     alarms,
   };
 }
@@ -469,6 +479,12 @@ const limited = (hours: number) => (result: Result) => {
   expect(result.limitAfter ?? 24).toBeGreaterThan(hours);
 };
 
+/** The feed names purchases after the pool was read. That contradicts nothing, so one connection is enough. */
+const onTime = (result: Result) => {
+  expect(result).toMatchObject({ ...opens, connections: 1, contradictions: 0 });
+  expect(result.slots).toBeLessThan(LATE_SLOTS);
+};
+
 const cases: Record<string, [plan: Plan, check: (result: Result) => void]> = {
   one: [ONE, unharmed],
   'one, 48 purchases': [{ ...ONE, buyEvery }, unharmed],
@@ -493,14 +509,31 @@ const cases: Record<string, [plan: Plan, check: (result: Result) => void]> = {
   ],
   'one, 48 purchases, transfers': [{ ...ONE, buyEvery, feed: 'noisy' }, unharmed],
   'ten, 48 purchases, transfers': [{ ...TEN, buyEvery, feed: 'noisy' }, limited(20)],
-  'one, 48 purchases, feed late': [
-    { ...ONE, buyEvery, feed: 'late' },
-    (result) => {
-      expect(result).toMatchObject(opens);
-      expect(result.slots).toBeLessThan(LATE_SLOTS);
-    },
+  'bursts, 48 purchases, transfers': [{ ...BURSTS, buyEvery, feed: 'noisy' }, limited(20)],
+  // The first settlement is late, and stops the pool.
+  '48 purchases, HTTP is 15 seconds behind': [
+    { buyEvery, behind: 60 },
+    (result) => expect(result).toMatchObject({ limitAfter: null, refunds: 0, open: 0 }),
   ],
+  'one, 48 purchases, feed late': [{ ...ONE, buyEvery, feed: 'late' }, onTime],
   'one, feed refused': [{ ...ONE, feed: 'refused' }, unharmed],
+  // The account and the logs report the same purchase, but not at the same moment.
+  'ten, 48 purchases, logs 1 slot later': [{ ...TEN, buyEvery, logsLate: 1 }, unharmed],
+  'ten, 48 purchases, logs 1 second later': [{ ...TEN, buyEvery, logsLate: 4 }, unharmed],
+  'ten, 48 purchases, account 1 slot later': [{ ...TEN, buyEvery, accountLate: 1 }, unharmed],
+  'ten, 48 purchases, account 1 second later': [{ ...TEN, buyEvery, accountLate: 4 }, unharmed],
+  'bursts, 48 purchases, logs 1 slot later': [{ ...BURSTS, buyEvery, logsLate: 1 }, unharmed],
+  'bursts, 48 purchases, logs 1 second later': [{ ...BURSTS, buyEvery, logsLate: 4 }, unharmed],
+  'bursts, 48 purchases, account 1 slot later': [{ ...BURSTS, buyEvery, accountLate: 1 }, unharmed],
+  'bursts, 48 purchases, account 1 second later': [{ ...BURSTS, buyEvery, accountLate: 4 }, unharmed],
+  'ten, 48 purchases, feed late, logs 1 second later': [
+    { ...TEN, buyEvery, feed: 'late', logsLate: 4 },
+    onTime,
+  ],
+  'ten, 48 purchases, feed late, account 1 second later': [
+    { ...TEN, buyEvery, feed: 'late', accountLate: 4 },
+    onTime,
+  ],
   'one, 48 purchases, feed refused': [{ ...ONE, buyEvery, feed: 'refused' }, limited(20)],
   'one, 48 purchases, feed drops': [{ ...ONE, buyEvery, feed: 'drops' }, limited(20)],
   'one, 48 purchases, feed stalls': [{ ...ONE, buyEvery, feed: 'stalls' }, limited(20)],
