@@ -1,4 +1,4 @@
-// A new version starts on the storage that the version of caef77b wrote, and could be replaced by it again.
+// A new version starts on the storage that caef77b or dfed09c wrote, and could be replaced by them again.
 import { expect, test } from 'bun:test';
 import type { DrawOutcome } from '../scripts/ecvrf-check';
 import { createPoolService, utcDay } from './service';
@@ -61,9 +61,18 @@ const rows = [
      ('stateVersion', 2), ('stateWritten', 2), ('requests:settle:${utcDay(now * 1_000)}', 1234)`,
 ];
 
-function previous() {
+/** What dfed09c adds. */
+const later = [
+  'CREATE TABLE IF NOT EXISTS arrivals (request_id TEXT PRIMARY KEY, minute INTEGER NOT NULL)',
+  `INSERT INTO arrivals VALUES ('${reserved}', ${Math.floor(now / 60)})`,
+  `INSERT INTO numbers VALUES ('balanceValue', 10000000), ('balanceAt', ${now * 1_000 - 9_000}),
+     ('balanceFinished', 0), ('readsFingerprint', 1), ('targetAt', ${now * 1_000 - 9_000})`,
+];
+const versions = { caef77b: [], dfed09c: later };
+
+function previous(version: keyof typeof versions = 'dfed09c') {
   const host = openSqliteHost();
-  for (const statement of [...tables.split(';'), ...rows]) host.sql.exec(statement);
+  for (const statement of [...tables.split(';'), ...rows, ...versions[version]]) host.sql.exec(statement);
   return host;
 }
 
@@ -110,8 +119,8 @@ function start(host: ReturnType<typeof previous>, balance: number) {
 }
 const request = (requestId: string) => ({ pool: 'pool', requestId, expiresAt: now + 60 });
 
-test('purchases, reservations, stops, drills and counts of the previous version continue', async () => {
-  const { store, alarm, service } = start(previous(), 329_600 + 3 * 30_000);
+test.each(['caef77b', 'dfed09c'] as const)('what %s saved continues', async (version) => {
+  const { store, alarm, service } = start(previous(version), 329_600 + 3 * 30_000);
   expect(await store.settlement.unfinished()).toEqual([ticket]);
   expect((await store.settlement.load(ticket)) as unknown).toEqual(job);
   expect(await store.checks.unpublished()).toEqual([ticket]);
@@ -139,10 +148,30 @@ test('an active stop of the previous version stays until its own number resumes 
 
 test('the previous version could start again on the new storage', async () => {
   const host = previous();
-  const { service } = start(host, 10_000_000);
+  const names = () =>
+    (host.sql.exec('SELECT name FROM numbers').toArray() as { name: string }[]).map(({ name }) => name);
+  const before = new Set(names());
+  const tablesOf = (of: typeof host) =>
+    of.sql
+      .exec("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .toArray()
+      .map((row) => {
+        const { name } = row as { name: string };
+        return [name, of.sql.exec(`SELECT * FROM pragma_table_info('${name}')`).toArray()];
+      });
+  const { store, service } = start(host, 10_000_000);
+  // The purchase of the previous version is finished, and its reads for unused reservations are spent.
+  host.sql.exec("UPDATE jobs SET finished = 1, outcome = 'settled', judged = 1, published = 1");
+  const day = utcDay(now * 1_000);
+  for (let i = 0; i < 4_000; i++) store.countWatchRead(day);
   await service.reserve(request('b'.repeat(32)));
-  const columns = (table: string) => host.sql.exec(`SELECT * FROM pragma_table_info('${table}')`).toArray();
-  const before = previous();
-  for (const table of ['jobs', 'unsaved', 'readings', 'reservations', 'stops', 'drills', 'numbers'])
-    expect(columns(table)).toEqual(before.sql.exec(`SELECT * FROM pragma_table_info('${table}')`).toArray());
+  await service.wake();
+  expect(tablesOf(host)).toEqual(tablesOf(previous()));
+  // The previous version reads every number by its full name, or by `requests:` and `priorityFee:`.
+  expect(
+    names()
+      .filter((name) => !before.has(name))
+      .toSorted(),
+  ).toEqual(['fundsSince', 'savingDay', `watchReads:${day}`]);
+  expect(store.requests('settle', day)).toBe(1_234);
 });

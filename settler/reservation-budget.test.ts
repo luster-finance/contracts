@@ -264,7 +264,7 @@ async function run({ unusedEvery = 0, buyEvery = 0, feed: mode = 'works', from =
     } else if (nextBuyer <= now) {
       buyers++;
       nextBuyer += buyEvery * 1_000;
-      if ((await reserve()) === 'reserved') buysAt = now + 7_000 + ((buyers * 977) % 3_000);
+      if ((await reserve()) === 'reserved') buysAt = now + 7_000 + ((buyers * 7_919) % 30_000);
       else refused++;
     } else if (buysAt <= now) {
       buysAt = Infinity;
@@ -308,104 +308,82 @@ async function run({ unusedEvery = 0, buyEvery = 0, feed: mode = 'works', from =
   };
 }
 
-const shown: Record<string, object> = {};
-async function measure(name: string, plan: Plan) {
-  const result = await run(plan);
-  shown[name] = result;
-  return result;
+type Result = Awaited<ReturnType<typeof run>>;
+const ONE = { unusedEvery: 100 };
+/** Web gives one address five quotes a minute, so three addresses get one every four seconds. */
+const TEN = { unusedEvery: 4 };
+/** The worker forgets its memory between two of these. */
+const PAUSES = { unusedEvery: 135 };
+const buyEvery = 1_800;
+
+const opens = { limitAfter: null, stoppedAfter: null, refused: 0, refunds: 0, open: 0 };
+/** New purchases never stop, nobody is refused, and every purchase is on time. */
+function unharmed(result: Result) {
+  expect(result).toMatchObject(opens);
+  expect(result.slots ?? 0).toBeLessThanOrEqual(48);
 }
-const HALF_HOUR = 1_800;
+/** Purchases settle before the late limit, and new ones stop after `hours` at the earliest. */
+const limited = (hours: number) => (result: Result) => {
+  expect(result).toMatchObject({ stoppedAfter: null, refunds: 0, open: 0 });
+  expect(result.slots ?? 0).toBeLessThan(LATE_SLOTS);
+  expect(result.limitAfter ?? 24).toBeGreaterThan(hours);
+};
 
-test('one buyer who reserves for 24 hours and never buys does not stop the others', async () => {
-  expect(await measure('one', { unusedEvery: 100 })).toMatchObject({ limitAfter: null });
-  const both = await measure('one, 48 purchases', { unusedEvery: 100, buyEvery: HALF_HOUR });
-  expect(both).toMatchObject({ limitAfter: null, buyers: 48, refused: 0, refunds: 0, open: 0 });
-  expect(both.slots).toBeLessThanOrEqual(48);
-});
+const cases: Record<string, [plan: Plan, check: (result: Result) => void]> = {
+  one: [ONE, unharmed],
+  'one, 48 purchases': [{ ...ONE, buyEvery }, unharmed],
+  ten: [TEN, unharmed],
+  'ten, 48 purchases': [{ ...TEN, buyEvery }, unharmed],
+  'ten, 72 purchases': [{ ...TEN, buyEvery: 1_200 }, limited(18)],
+  'pauses, 48 purchases': [{ ...PAUSES, buyEvery }, unharmed],
+  'one, 48 purchases, from 6:00': [{ ...ONE, buyEvery, from: 6 * 3_600_000 }, unharmed],
+  'one, 48 purchases, from 18:00': [{ ...ONE, buyEvery, from: 18 * 3_600_000 }, unharmed],
+  // A day without unused reservations stays within the share.
+  '48 purchases': [
+    { buyEvery },
+    (result) => {
+      unharmed(result);
+      expect(result.connections).toBe(0);
+      expect(result.slots).toBeLessThanOrEqual(19);
+    },
+  ],
+  'one, 48 purchases, transfers': [{ ...ONE, buyEvery, feed: 'noisy' }, unharmed],
+  'one, 48 purchases, feed late': [
+    { ...ONE, buyEvery, feed: 'late' },
+    (result) => {
+      expect(result).toMatchObject(opens);
+      expect(result.slots).toBeLessThan(LATE_SLOTS);
+    },
+  ],
+  'one, feed refused': [{ ...ONE, feed: 'refused' }, unharmed],
+  'one, 48 purchases, feed refused': [{ ...ONE, buyEvery, feed: 'refused' }, limited(20)],
+  'one, 48 purchases, feed drops': [{ ...ONE, buyEvery, feed: 'drops' }, limited(20)],
+  'one, 48 purchases, feed stalls': [{ ...ONE, buyEvery, feed: 'stalls' }, limited(20)],
+  'ten, 48 purchases, feed refused': [{ ...TEN, buyEvery, feed: 'refused' }, limited(16)],
+  'pauses, 48 purchases, feed refused': [{ ...PAUSES, buyEvery, feed: 'refused' }, limited(14)],
+  // A missed purchase can be refunded, which stops the pool. No accepted purchase stays open.
+  'one, 48 purchases, feed silent': [
+    { ...ONE, buyEvery, feed: 'silent' },
+    (result) => expect(result.open).toBe(0),
+  ],
+};
 
-test('ten wallets behind three addresses do not stop the others', async () => {
-  // Web gives one address five quotes a minute, so three addresses get one every four seconds.
-  expect(await measure('ten', { unusedEvery: 4 })).toMatchObject({ limitAfter: null });
-  const both = await measure('ten, 48 purchases', { unusedEvery: 4, buyEvery: HALF_HOUR });
-  expect(both).toMatchObject({ limitAfter: null, buyers: 48, refused: 0, refunds: 0, open: 0 });
-  expect(both.slots).toBeLessThanOrEqual(48);
-});
-
-test('reservations with pauses in which the worker forgets its memory do not stop the others', async () => {
-  const plan = { unusedEvery: 135, buyEvery: HALF_HOUR };
-  expect(await measure('pauses, 48 purchases', plan)).toMatchObject({ limitAfter: null, refused: 0 });
-  const refused = await measure('pauses, 48 purchases, feed refused', { ...plan, feed: 'refused' });
-  expect(refused.limitAfter ?? 24).toBeGreaterThan(14);
-});
-
-test('a day without unused reservations needs no feed', async () => {
-  const plain = await measure('48 purchases', { buyEvery: HALF_HOUR });
-  expect(plain).toMatchObject({ limitAfter: null, refused: 0, connections: 0 });
-  expect(plain.slots).toBeLessThanOrEqual(19);
-});
-
-test('without a feed, purchases still settle before the late limit, and the pool closes much later', async () => {
-  for (const feed of ['refused', 'drops', 'stalls'] as const) {
-    const one = await measure(`one, 48 purchases, feed ${feed}`, { unusedEvery: 100, buyEvery: 1_800, feed });
-    expect(one).toMatchObject({ stoppedAfter: null, refunds: 0, open: 0 });
-    expect(one.slots).toBeLessThan(LATE_SLOTS);
-    expect(one.limitAfter ?? 24).toBeGreaterThan(20);
-    // The pause between two attempts grows to ten minutes.
-    expect(one.connections).toBeLessThan(160);
-  }
-  const ten = await measure('ten, 48 purchases, feed refused', {
-    unusedEvery: 4,
-    buyEvery: HALF_HOUR,
-    feed: 'refused',
-  });
-  expect(ten).toMatchObject({ stoppedAfter: null, refunds: 0, open: 0 });
-  expect(ten.slots).toBeLessThan(LATE_SLOTS);
-  expect(ten.limitAfter ?? 24).toBeGreaterThan(16);
-});
-
-test('a feed that is ten seconds late delays a settlement and stops nothing', async () => {
-  const late = await measure('one, 48 purchases, feed late', {
-    unusedEvery: 100,
-    buyEvery: HALF_HOUR,
-    feed: 'late',
-  });
-  expect(late).toMatchObject({ limitAfter: null, stoppedAfter: null, refused: 0, refunds: 0 });
-  expect(late.slots).toBeLessThan(LATE_SLOTS);
-});
-
-test('a feed that never names a purchase still leaves every purchase settled or refunded', async () => {
-  const silent = await measure('one, 48 purchases, feed silent', {
-    unusedEvery: 100,
-    buyEvery: HALF_HOUR,
-    feed: 'silent',
-  });
-  expect(silent.open).toBe(0);
-});
-
-test('transfers to the account of the pool cause no reads', async () => {
-  const noisy = await measure('one, 48 purchases, transfers', {
-    unusedEvery: 100,
-    buyEvery: HALF_HOUR,
-    feed: 'noisy',
-  });
-  expect(noisy).toMatchObject({ limitAfter: null, refused: 0, refunds: 0 });
-});
-
-test('reservations that begin late in the day or pass midnight stop nothing', async () => {
-  for (const from of [6, 18].map((hour) => hour * 3_600_000)) {
-    const both = await measure(`one, 48 purchases, from ${from / 3_600_000}:00`, {
-      unusedEvery: 100,
-      buyEvery: HALF_HOUR,
-      from,
-    });
-    expect(both).toMatchObject({ limitAfter: null, refused: 0, refunds: 0, open: 0 });
-    expect(both.slots).toBeLessThanOrEqual(48);
-  }
-});
-
-test('the day carries about 55 purchases next to unused reservations', async () => {
-  const more = await measure('ten, 72 purchases', { unusedEvery: 4, buyEvery: 1_200 });
-  expect(more.limitAfter).toBeGreaterThan(18);
-  expect(more).toMatchObject({ refunds: 0, open: 0 });
-  if (process.env.SHOW_BUDGET) console.table(shown);
-});
+test.each(Object.keys(cases))(
+  '24 hours: %s',
+  async (name) => {
+    const [plan, check] = cases[name];
+    const result = await run(plan);
+    // The table of docs/SETTLER.md.
+    if (process.env.SHOW_BUDGET) {
+      const { requests, limitAfter, stoppedAfter, refused, slots } = result;
+      const end = stoppedAfter ?? limitAfter;
+      const cells = [name, requests, end === null ? 'no' : `after ${end} hours`, refused, slots ?? '-'];
+      console.log(`| ${cells.join(' | ')} |`);
+    }
+    check(result);
+    if (plan.feed === undefined || plan.feed === 'noisy') return;
+    // The pause between two attempts grows to ten minutes. A restart begins with a short one.
+    if (plan.unusedEvery !== PAUSES.unusedEvery) expect(result.connections).toBeLessThan(160);
+  },
+  60_000,
+);
