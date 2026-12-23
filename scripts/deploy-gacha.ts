@@ -24,8 +24,10 @@ const OTHER_FEES = 30_117;
 export const MAX_DEPLOY_FEES = 10_000_000;
 /** The highest estimate for the pool, its collection and 100 coins. */
 export const MAX_POOL_COST = 370_000_000;
-/** The approved total, less the pool and the later trial purchases. */
-export const MAX_PROGRAM_COST = 2_400_000_000 - MAX_POOL_COST - 19_838_500;
+/** The key registration, the top-up of the settlement worker and the funding of the trial wallet. */
+const STAGE_2_COST = 51_359_600;
+/** The approved total, less the pool and stage 2. */
+export const MAX_PROGRAM_COST = 2_400_000_000 - MAX_POOL_COST - STAGE_2_COST;
 const PRIORITY_FEE = '20000';
 const SIGN_ATTEMPTS = '30';
 const CLI_TIMEOUT_MS = 45 * 60_000;

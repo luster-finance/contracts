@@ -72,6 +72,17 @@ test('a deployment above a limit is refused', () => {
   expect(() => checkDeployBudget({ ...allowed, available: allowed.cost })).toThrow('cannot cover');
 });
 
+test('the largest program leaves room for the pool and stage 2 in the approved total', () => {
+  const cost = (bytes: number) => {
+    const rent = (173 + bytes) * 2_575 + 422_300;
+    return rent + deployFees(Buffer.alloc(bytes), null, 0);
+  };
+  const stage2 = 520_000 + 834_600 + 50_005_000;
+  expect(MAX_PROGRAM_COST + 370_000_000 + stage2).toBe(2_400_000_000);
+  expect(cost(764_599)).toBeLessThanOrEqual(MAX_PROGRAM_COST);
+  expect(cost(764_600)).toBeGreaterThan(MAX_PROGRAM_COST);
+});
+
 test('Devnet needs an approved hash and has one fixed program and admin', () => {
   expect(() => devnetApproval()).toThrow('approved SHA-256');
   expect(() => devnetApproval('AB'.repeat(32))).toThrow('approved SHA-256');

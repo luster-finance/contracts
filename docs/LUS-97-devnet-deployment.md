@@ -16,14 +16,14 @@ Values marked "estimate" were not measured on Devnet for this build. Stop and as
 
 | Value | Estimate | Limit |
 | --- | --- | --- |
-| `gacha.so` | 555,576 bytes, before the ID change | 776,782 bytes |
+| `gacha.so` | 555,576 bytes, before the ID change | 764,599 bytes |
 | Deployment fees | 6,504,893 lamports with the handover | 10,000,000 lamports |
-| Stage 1 | 1,666,981,293 lamports | 2,380,161,500 lamports |
-| Stage 2 | 19,838,500 lamports | 19,838,500 lamports |
-| Both stages | 1,686,819,793 lamports | 2,400,000,000 lamports |
+| Stage 1 | 1,666,981,293 lamports | 2,348,640,400 lamports |
+| Stage 2 | 51,359,600 lamports | 51,359,600 lamports |
+| Both stages | 1,718,340,893 lamports | 2,400,000,000 lamports |
 | Purchase to settlement | Not measured on Devnet | 48 slots, or 72 after two lost transactions |
 
-The size limit assumes 0.370 SOL for the pool and coins, the highest estimate. With that value both stages cost 1,827,819,368 lamports.
+The size limit assumes 0.370 SOL for the pool and coins, the highest estimate. With that value both stages cost 1,859,340,468 lamports.
 
 | Stage 1 cost | Lamports |
 | --- | --- |
@@ -36,10 +36,11 @@ The size limit assumes 0.370 SOL for the pool and coins, the highest estimate. W
 | --- | --- |
 | Registration of the public key | 520,000 |
 | Top-up of the settlement worker | 834,600 |
-| Accounts and fees of six tickets | 17,763,900 |
-| Price of six purchases at 120,000 | 720,000 |
+| Funding of the trial wallet with its fee | 50,005,000 |
 
-Stage 1 sends 668 transactions: 646 for the deployment, 1 handover, 1 for the pool and 20 for the coins. Stage 2 sends about 20: the registration, the top-up, and a purchase, a settlement or refund, and a claim for each of six tickets. The trial wallet already holds enough for its purchases.
+The trial wallet was funded on 2026-12-23. The six purchases are paid from it: 17,763,900 for the accounts and fees of the tickets and 720,000 for the price at 120,000 each. What is left goes back to the payer after the trial.
+
+Stage 1 sends 668 transactions: 646 for the deployment, 1 handover, 1 for the pool and 20 for the coins. Stage 2 sends about 22: the funding, the registration, the top-up, the return of the rest, and a purchase, a settlement or refund, and a claim for each of six tickets.
 
 ## Stage 1: program, pool and coins
 
@@ -230,6 +231,8 @@ The guide of the settlement worker (`docs/SETTLER.md`, added with the worker) de
 9. Fill in the remaining settings and deploy the worker again from the same file.
 
 Start the trial only after the Web quote service is live and issues quotes to nobody but the trial wallet and the owner's wallet. Buy five coins and confirm that each settles within the slot limit. For the sixth, set `REFUND_DRILL`, confirm the refund after the deadline and the claim, and then resume the worker as its guide describes. On 2026-12-23 one Devnet slot took about 0.24 seconds, so 96 slots are about 23 seconds.
+
+After the last claim, return the rest of the trial wallet to the payer. Record the signature and the returned lamports, and report the total cost before and after the return.
 
 | Failure | Action |
 | --- | --- |
