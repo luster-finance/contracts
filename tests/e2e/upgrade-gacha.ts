@@ -44,7 +44,7 @@ const bufferKey = join(
   recoveryStage ? 'recovery.json' : stage === 'recover-partial' ? 'partial.json' : 'normal.json',
 );
 let buffer: Keypair;
-if (stage.startsWith('stage-') || stage === 'recover-partial') {
+if (['recover-partial', 'interrupt-normal', 'stage-recovery'].includes(stage)) {
   buffer = Keypair.generate();
   writeFileSync(bufferKey, JSON.stringify(Array.from(buffer.secretKey)), { mode: 0o600, flag: 'wx' });
 } else {
@@ -83,6 +83,14 @@ async function settledBalance() {
   throw new Error('The earlier payments were not finalized');
 }
 const before = await settledBalance();
+// The CLI writes a buffer in pieces of 960 bytes when one key signs.
+const chunks = (binary: Buffer) =>
+  Array.from({ length: Math.ceil(binary.length / 960) }, (_, i) => binary.subarray(i * 960, (i + 1) * 960));
+const transactions = async () => {
+  const history = await connection.getSignaturesForAddress(buffer.publicKey, {}, 'finalized');
+  assert(history.length < 1_000);
+  return history;
+};
 const report = (fields: Record<string, unknown>) =>
   console.log(
     JSON.stringify({
@@ -138,9 +146,18 @@ if (stage === 'recover-partial') {
   const rebuilt = { ...target, binary: recovery, sha256: hashes[2] };
   assert.notEqual(recoveryBytes.length, partial.binary.length);
   await recoverUpgradeBuffer(rebuilt);
+  // A second recovery finds nothing and must not look like a success.
+  const again = await recoverUpgradeBuffer(rebuilt).then(
+    () => 'no error',
+    (error: Error) => error.message,
+  );
   const after = await payerBalance();
   const [closed] = await connection.getSignaturesForAddress(buffer.publicKey, { limit: 1 }, 'finalized');
   assert(closed && closed.err === null && closed.signature !== createSignature);
+  assert.equal(
+    again,
+    `Buffer ${buffer.publicKey} does not exist. Its latest transaction is ${closed.signature}. Nothing was recovered`,
+  );
   const landed = await connection.getTransaction(closed.signature, { commitment: 'finalized' });
   assert(landed?.meta);
   assert.equal(after - funded, lamports - landed.meta.fee);
@@ -197,14 +214,64 @@ if (stage === 'recover-partial') {
   console.log(
     JSON.stringify({ stage: 'reject-foreign-buffer', foreignSignature, lamports: foreignLamports }),
   );
+} else if (stage === 'interrupt-normal') {
+  // Ctrl-C during the upload. The operator then repeats the command, which is the stage-normal stage.
+  const interrupt = async () => {
+    for (;;) {
+      const sent = await connection.getSignaturesForAddress(buffer.publicKey, { limit: 50 }, 'confirmed');
+      if (sent.length === 50) return process.kill(process.pid, 'SIGINT');
+      await Bun.sleep(50);
+    }
+  };
+  const [stopped] = await Promise.all([
+    writeUpgradeBuffer(target).then(
+      () => 'no error',
+      (error: Error) => error.message,
+    ),
+    interrupt(),
+  ]);
+  assert.match(
+    stopped,
+    new RegExp(`^Buffer ${buffer.publicKey} is incomplete. Run the same command to resume`),
+  );
+  const after = await settledBalance();
+  const partial = await readBuffer(connection, buffer.publicKey, admin.publicKey);
+  assert(partial && partial.binary.length === normalBytes.length);
+  const found = chunks(partial.binary);
+  const written = chunks(normalBytes).filter((chunk, i) => chunk.equals(found[i])).length;
+  assert(written > 0 && written < found.length, 'The upload was not interrupted');
+  report({
+    before,
+    after,
+    buffer: partial.lamports,
+    actualFees: before - after - partial.lamports,
+    writtenChunks: written,
+    chunks: found.length,
+    transactions: (await transactions()).length,
+  });
 } else if (stage === 'stage-normal' || stage === 'stage-recovery') {
+  const partial = await readBuffer(connection, buffer.publicKey);
+  assert.equal(partial === null, recoveryStage, 'The normal stage resumes the interrupted buffer');
+  const earlier = (await transactions()).length;
   await writeUpgradeBuffer(target);
   const written = await readBuffer(connection, buffer.publicKey);
   assert(written && written.binary.equals(recoveryStage ? recoveryBytes : normalBytes));
   assert.equal(written.lamports, await rent(written.binary.length + 37));
   const after = await payerBalance();
-  const history = await connection.getSignaturesForAddress(buffer.publicKey, {}, 'finalized');
-  assert(history.length > 1);
+  const history = await transactions();
+  if (partial) {
+    const found = chunks(partial.binary);
+    const missing = chunks(normalBytes).filter((chunk, i) => !chunk.equals(found[i])).length;
+    const sent = history.length - earlier;
+    assert(
+      sent > 0 && sent <= missing,
+      `The resumed upload sent ${sent} writes for ${missing} missing pieces`,
+    );
+    assert.equal(partial.lamports, written.lamports, 'The resumed upload must not fund the buffer again');
+  }
+  // The finished command can be repeated. It prints the buffer and sends nothing.
+  await writeUpgradeBuffer(target);
+  assert.equal(await payerBalance(), after);
   const costs = upgradePeakCosts(
     priorSpend,
     oldBytes.length,
@@ -215,11 +282,11 @@ if (stage === 'recover-partial') {
   report({
     firstWrite: history.at(-1)?.signature,
     lastWrite: history[0].signature,
-    writes: history.length,
+    writes: history.length - earlier,
     before,
     after,
     buffer: written.lamports,
-    actualFees: before - after - written.lamports,
+    actualFees: before - after - written.lamports + (partial?.lamports ?? 0),
     oldSize: oldBytes.length,
     normalSize: normalBytes.length,
     recoverySize: recoveryBytes.length,

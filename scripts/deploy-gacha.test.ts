@@ -1,22 +1,32 @@
-import { expect, test } from 'bun:test';
+import { afterAll, expect, spyOn, test } from 'bun:test';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   Keypair,
+  PublicKey,
   SystemProgram,
   Transaction,
   type Connection,
   type TransactionInstruction,
 } from '@solana/web3.js';
 import {
+  applyUpgrade,
   checkDeployBudget,
   checkHandover,
+  CLI_VERSION,
+  cumulativeSpend,
   deployFees,
   devnetApproval,
   handoverInstruction,
   readBuffer,
+  recoverUpgradeBuffer,
   upgradePeakCosts,
+  writeUpgradeBuffer,
   LOADER,
   MAX_DEPLOY_FEES,
   MAX_PROGRAM_COST,
+  MIN_UPGRADE_SPEND,
 } from './deploy-gacha.ts';
 import { poolCost } from './gacha-pool.ts';
 
@@ -134,6 +144,157 @@ test('an upgrade buffer must be owned by the loader and assigned to the approved
   expect((await readBuffer(connection, program.publicKey, other.publicKey))?.lamports).toBe(account.lamports);
   account.owner = SystemProgram.programId;
   await expect(readBuffer(connection, program.publicKey, other.publicKey)).rejects.toThrow('not a buffer');
+});
+
+const retired = 'd499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407';
+// The key files do not exist, so a request that is not refused fails with another message.
+const request = {
+  ...devnetApproval('ab'.repeat(32)),
+  rpc: 'http://127.0.0.1:1',
+  authorityKey: 'no-authority.json',
+  bufferKey: 'no-buffer.json',
+  previousSha256: 'cd'.repeat(32),
+  spent: 1_713_553_043,
+  recovery: { binary: 'target/deploy/gacha-recovery.so', sha256: 'ef'.repeat(32) },
+};
+
+test.each([
+  ['write-upgrade-buffer', writeUpgradeBuffer],
+  ['upgrade', applyUpgrade],
+])('%s refuses the build before LUS-162 and a spend below the recorded one', async (_, run) => {
+  await expect(run(request)).rejects.toThrow('keypair file is missing');
+  await expect(run({ ...request, previousSha256: retired })).rejects.toThrow('keypair file is missing');
+  await expect(run({ ...request, sha256: retired })).rejects.toThrow('must not be installed again');
+  const recovery = { ...request.recovery, sha256: retired };
+  await expect(run({ ...request, recovery })).rejects.toThrow('must not be installed again');
+  await expect(run({ ...request, spent: 1_713_553_042 })).rejects.toThrow('at least 1713553043');
+});
+
+test('the cumulative spend follows the admin balance and leaves out the open buffer', () => {
+  const recorded = 13_296_046_983;
+  const buffer = 1_467_671_675;
+  expect(cumulativeSpend(recorded, 0)).toBe(MIN_UPGRADE_SPEND);
+  expect(cumulativeSpend(recorded - 12_700_000, 0)).toBe(1_713_553_043);
+  expect(cumulativeSpend(recorded - 12_700_000 - buffer - 6_600_000, buffer)).toBe(1_720_153_043);
+  expect(cumulativeSpend(recorded - 12_700_000 - buffer, 0)).toBe(1_713_553_043 + buffer);
+});
+
+const scratch = mkdtempSync(join(tmpdir(), 'deploy-gacha-'));
+afterAll(() => rmSync(scratch, { recursive: true }));
+
+/** Run the recovery against a fake RPC and a fake CLI. `appears` is the finalized slot of a late buffer. */
+async function recover(appears: number | null, history: string[] = []) {
+  const closed = join(scratch, `closed-${Bun.randomUUIDv7()}`);
+  const cli = join(scratch, 'solana');
+  writeFileSync(
+    cli,
+    `#!/bin/sh\ncase "$*" in *close*) : > '${closed}';; *) echo solana-cli ${CLI_VERSION};; esac\n`,
+  );
+  chmodSync(cli, 0o755);
+  const [authorityKey, bufferKey] = [admin, other].map((key, i) => {
+    const path = join(scratch, `${i}.json`);
+    writeFileSync(path, JSON.stringify([...key.secretKey]), { mode: 0o600 });
+    return path;
+  });
+  const [dataAddress] = PublicKey.findProgramAddressSync([program.publicKey.toBuffer()], LOADER);
+  const account = (data: Buffer, executable = false) => ({
+    data: [data.toString('base64'), 'base64'],
+    owner: LOADER.toBase58(),
+    lamports: 1_000_000,
+    executable,
+    rentEpoch: 0,
+    space: data.length,
+  });
+  const programData = Buffer.alloc(46);
+  programData.writeUInt32LE(3);
+  programData[12] = 1;
+  admin.publicKey.toBuffer().copy(programData, 13);
+  const buffer = Buffer.alloc(38);
+  buffer.writeUInt32LE(1);
+  buffer[4] = 1;
+  admin.publicKey.toBuffer().copy(buffer, 5);
+  const slot = 500;
+  const exists = (minContextSlot = 0) => appears !== null && minContextSlot >= appears && !existsSync(closed);
+  let landed = false;
+  const waits: string[] = [];
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(incoming) {
+      const { id, method, params } = (await incoming.json()) as {
+        id: string;
+        method: string;
+        params: never[];
+      };
+      const options = params.at(-1) as { commitment?: string; minContextSlot?: number } | undefined;
+      const withContext = (value: unknown) => ({ context: { slot }, value });
+      const answer = () => {
+        switch (method) {
+          case 'getGenesisHash':
+            return blockhash;
+          case 'getSlot':
+            return slot;
+          case 'getBlockHeight':
+            waits.push(options!.commitment!);
+            // The finalized height has to pass 100 + 150.
+            return options!.commitment === 'confirmed' ? 100 : 248 + waits.length;
+          case 'getMultipleAccounts':
+            expect(params[0]).toEqual([program.publicKey.toBase58(), dataAddress.toBase58()] as never);
+            return withContext([account(Buffer.alloc(36), true), account(programData)]);
+          case 'getAccountInfo':
+            landed ||= exists(options!.minContextSlot);
+            return withContext(landed && !existsSync(closed) ? account(buffer) : null);
+          case 'getSignaturesForAddress':
+            return history.map((signature) => ({ signature, slot, err: null, memo: null, blockTime: null }));
+        }
+        throw new Error(`Unexpected ${method}`);
+      };
+      return Response.json({ jsonrpc: '2.0', id, result: answer() });
+    },
+  });
+  const path = process.env.PATH;
+  process.env.PATH = `${scratch}:${path}`;
+  const log = spyOn(console, 'log').mockImplementation(() => undefined);
+  try {
+    const error = await recoverUpgradeBuffer({
+      rpc: server.url.href,
+      genesisHash: blockhash,
+      admin: admin.publicKey,
+      program: program.publicKey,
+      authorityKey,
+      bufferKey,
+    }).then(
+      () => null,
+      (reason: Error) => reason.message,
+    );
+    const output = log.mock.calls.map((row) => row.join(' ')).join('\n');
+    return { error, output, waits, closed: existsSync(closed) };
+  } finally {
+    log.mockRestore();
+    process.env.PATH = path;
+    server.stop(true);
+  }
+}
+
+const bufferAddress = other.publicKey.toBase58();
+
+test('the recovery fails with the address and the latest transaction if the buffer does not exist', async () => {
+  const closedBefore = await recover(null, ['latest', 'older']);
+  expect(closedBefore.output).toContain(`Buffer address ${bufferAddress}`);
+  expect(closedBefore.error).toBe(
+    `Buffer ${bufferAddress} does not exist. Its latest transaction is latest. Nothing was recovered`,
+  );
+  // The height is read until no transaction of an earlier attempt can land: 250 is not enough.
+  expect(closedBefore.waits).toEqual(['confirmed', 'finalized', 'finalized']);
+  expect((await recover(null)).error).toContain('It has no transaction');
+});
+
+test('the recovery returns a buffer that lands late and one that exists', async () => {
+  const late = await recover(500);
+  expect(late).toMatchObject({ error: null, closed: true });
+  expect(late.output).toContain(`Recovered buffer ${bufferAddress} lamports 1000000`);
+  const present = await recover(0);
+  expect(present).toMatchObject({ error: null, closed: true, waits: [] });
 });
 
 test('the pool cost covers what is missing', () => {

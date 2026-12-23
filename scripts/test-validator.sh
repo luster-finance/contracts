@@ -95,6 +95,7 @@ grep -Fq "E2E PASS $suite:" "$scratch/test.log"
 if [[ "$suite" == ecvrf_purchases_proof_delivery_and_refunds ]]; then
   bun scripts/measure-vrf-costs.ts --test-log "$scratch/test.log"
 elif [[ "$suite" == ecvrf_upgrade_and_recovery ]]; then
-  GACHA_READ_RPC="$rpc" bun --env-file=/dev/null scripts/count-ecvrf-closures.ts 1 | tee "$scratch/count.log"
+  upgrade_slot=$(sed -n 's/^Verified upgrade .*"slot":"\([0-9]*\)".*/\1/p' "$scratch/test.log" | head -n 1)
+  GACHA_READ_RPC="$rpc" bun --env-file=/dev/null scripts/count-ecvrf-closures.ts "$upgrade_slot" | tee "$scratch/count.log"
   bun --env-file=/dev/null -e 'import { strict as assert } from "node:assert"; const x = await Bun.file(Bun.argv[1]).json(); assert.equal(x.count, 4); assert.equal(x.unreadableTransactions, 0)' "$scratch/count.log"
 fi

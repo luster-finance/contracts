@@ -29,6 +29,12 @@ const STAGE_2_COST = 51_359_600;
 /** The approved total, less the pool and stage 2. */
 export const MAX_PROGRAM_COST = 2_400_000_000 - MAX_POOL_COST - STAGE_2_COST;
 export const MAX_UPGRADE_TOTAL = 3_300_000_000;
+/** The build before LUS-162. It would let a closed ticket be created again, so it cannot be installed any more. */
+const RETIRED_SHA256 = 'd499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407';
+/** What Devnet had cost when the admin held `balance`, at finalized slot 536174280. */
+const RECORDED_SPEND = { spent: 1_700_853_043, balance: 13_296_046_983 };
+/** The recorded spend with the whole funding of the LUS-190 trial. */
+export const MIN_UPGRADE_SPEND = RECORDED_SPEND.spent + 12_700_000;
 const UPGRADE_OPERATIONS = 150_000;
 const RECOVERY_TRIAL_RESERVE = 6_000_000;
 const PRIORITY_FEE = '20000';
@@ -158,8 +164,13 @@ export async function readProgram(connection: Connection, program: PublicKey, mi
   };
 }
 
-export async function readBuffer(connection: Connection, buffer: PublicKey, approvedAuthority?: PublicKey) {
-  const account = await connection.getAccountInfo(buffer, 'finalized');
+export async function readBuffer(
+  connection: Connection,
+  buffer: PublicKey,
+  approvedAuthority?: PublicKey,
+  minContextSlot?: number,
+) {
+  const account = await connection.getAccountInfo(buffer, { commitment: 'finalized', minContextSlot });
   if (!account) return null;
   assert.ok(account.owner.equals(LOADER) && account.data.readUInt32LE(0) === 1, 'The buffer is not a buffer');
   const authority = optionalKey(account.data, 4);
@@ -296,11 +307,8 @@ async function interruptible<T>(work: (stop: AbortSignal) => Promise<T>) {
   }
 }
 
-/**
- * An earlier attempt may have sent the final transaction just before it was killed. If that landed after the
- * CLI starts, the CLI would write the whole program again as an upgrade. Wait until it can no longer land.
- */
-async function waitForEarlierAttempt(connection: Connection, program: PublicKey, stop?: AbortSignal) {
+/** Wait until no transaction of an earlier attempt can land, and return a finalized slot after that. */
+async function waitForEarlierTransactions(connection: Connection, stop?: AbortSignal) {
   const last = (await connection.getBlockHeight('confirmed')) + BLOCKHASH_BLOCKS;
   console.log('Waiting until no transaction of an earlier attempt can land. This takes about a minute');
   const expired = await eventually(async () => {
@@ -308,7 +316,15 @@ async function waitForEarlierAttempt(connection: Connection, program: PublicKey,
     return (await connection.getBlockHeight('finalized')) > last;
   }, 300);
   assert.ok(expired, 'The cluster is too slow. Nothing was sent');
-  const deployed = await readProgram(connection, program, await connection.getSlot('finalized'));
+  return connection.getSlot('finalized');
+}
+
+/**
+ * An earlier attempt may have sent the final transaction just before it was killed. If that landed after the
+ * CLI starts, the CLI would write the whole program again as an upgrade. Wait until it can no longer land.
+ */
+async function waitForEarlierAttempt(connection: Connection, program: PublicKey, stop?: AbortSignal) {
+  const deployed = await readProgram(connection, program, await waitForEarlierTransactions(connection, stop));
   if (deployed) console.log('The earlier attempt deployed the program');
   return deployed !== null;
 }
@@ -323,8 +339,9 @@ async function checkTarget(target: Target | UpgradeBufferTarget, payer: Keypair)
 }
 
 async function upgradeTarget(target: UpgradeBufferTarget) {
-  const connection = await checkTarget(target, readKey(target.authorityKey));
   const buffer = readKey(target.bufferKey).publicKey;
+  console.log('Buffer address', buffer.toBase58());
+  const connection = await checkTarget(target, readKey(target.authorityKey));
   const deployed = await readProgram(connection, target.program);
   assert.ok(
     deployed && deployed.authority?.equals(target.admin),
@@ -336,6 +353,36 @@ async function upgradeTarget(target: UpgradeBufferTarget) {
   return { connection, buffer, deployed, pending, cli };
 }
 
+/** Refuse a wrong request before a key or the network is used. */
+function checkUpgradeRequest({ sha256: approved, recovery, spent }: UpgradeTarget) {
+  assert.ok(
+    approved !== RETIRED_SHA256 && recovery?.sha256 !== RETIRED_SHA256,
+    'The build before LUS-162 must not be installed again. Use the recovery build',
+  );
+  assert.ok(
+    Number.isSafeInteger(spent) && spent >= MIN_UPGRADE_SPEND,
+    `Pass the cumulative spend before this upgrade, at least ${MIN_UPGRADE_SPEND} lamports`,
+  );
+}
+
+/**
+ * The cumulative Devnet spend. The balance of the buffer is not part of it, because the budget of an upgrade
+ * already contains the whole buffer.
+ */
+export function cumulativeSpend(adminBalance: number, bufferBalance: number) {
+  const { spent, balance } = RECORDED_SPEND;
+  return Math.max(MIN_UPGRADE_SPEND, spent + balance - adminBalance - bufferBalance);
+}
+
+async function readCumulativeSpend(target: GachaDeployment, bufferKey: string) {
+  const connection = new Connection(target.rpc, 'finalized');
+  assert.equal(await connection.getGenesisHash(), target.genesisHash, 'The RPC serves another cluster');
+  const addresses = [target.admin, readKey(bufferKey).publicKey];
+  const [admin, buffer] = await connection.getMultipleAccountsInfo(addresses, 'finalized');
+  assert.ok(admin, 'The admin wallet does not exist');
+  return cumulativeSpend(admin.lamports, buffer?.lamports ?? 0);
+}
+
 async function checkUpgradeBudget(
   target: UpgradeTarget,
   connection: Connection,
@@ -343,10 +390,6 @@ async function checkUpgradeBudget(
   size: number,
   bufferBalance: number,
 ) {
-  assert.ok(
-    Number.isSafeInteger(target.spent) && target.spent > 0,
-    'Pass the cumulative spend before this upgrade',
-  );
   const recovery = target.recovery && approvedBinary(target.recovery.binary, target.recovery.sha256).length;
   const lengths = new Set([before + PROGRAM_DATA_HEADER, size + PROGRAM_DATA_HEADER, size + BUFFER_HEADER]);
   if (recovery !== undefined) {
@@ -379,9 +422,12 @@ async function checkUpgradeBudget(
 }
 
 export async function writeUpgradeBuffer(target: UpgradeTarget) {
+  checkUpgradeRequest(target);
   const { connection, buffer, deployed, pending, cli } = await upgradeTarget(target);
   const binary = approvedBinary(target.binary, target.sha256);
-  if (pending?.binary.equals(binary)) return;
+  const verified = ({ lamports }: { lamports: number }) =>
+    console.log('Verified buffer', buffer.toBase58(), 'lamports', lamports, 'SHA-256', target.sha256);
+  if (pending?.binary.equals(binary)) return verified(pending);
   assert.equal(
     sha256(deployed.binary),
     target.previousSha256,
@@ -419,12 +465,13 @@ export async function writeUpgradeBuffer(target: UpgradeTarget) {
   const written = await readBuffer(connection, buffer);
   assert.ok(
     written && written.authority?.equals(target.admin) && written.binary.equals(binary),
-    `Buffer ${buffer} is incomplete. Resume write-buffer or close the buffer. ${result.output}`,
+    `Buffer ${buffer} is incomplete. Run the same command to resume, or recover the buffer. ${result.output}`,
   );
-  console.log('Verified buffer', buffer.toBase58(), 'lamports', written.lamports, 'SHA-256', target.sha256);
+  verified(written);
 }
 
 export async function applyUpgrade(target: UpgradeTarget) {
+  checkUpgradeRequest(target);
   const { connection, buffer, deployed, pending, cli } = await upgradeTarget(target);
   const binary = approvedBinary(target.binary, target.sha256);
   if (deployed.binary.equals(binary) && !pending) return;
@@ -482,9 +529,21 @@ export async function applyUpgrade(target: UpgradeTarget) {
   return signature;
 }
 
+/** The buffer may still be on its way from an interrupted attempt. Fail when it cannot appear any more. */
+async function lateBuffer(connection: Connection, buffer: PublicKey, authority: PublicKey) {
+  const slot = await interruptible((stop) => waitForEarlierTransactions(connection, stop));
+  const late = await readBuffer(connection, buffer, authority, slot);
+  if (late) return late;
+  const [last] = await connection.getSignaturesForAddress(buffer, { limit: 1 }, 'finalized');
+  const history = last
+    ? `Its latest transaction is ${last.signature}${last.err ? ', which failed' : ''}`
+    : 'It has no transaction';
+  throw new Error(`Buffer ${buffer} does not exist. ${history}. Nothing was recovered`);
+}
+
 export async function recoverUpgradeBuffer(target: UpgradeBufferTarget) {
-  const { connection, buffer, pending, cli } = await upgradeTarget(target);
-  if (!pending) return;
+  const { connection, buffer, pending: found, cli } = await upgradeTarget(target);
+  const pending = found ?? (await lateBuffer(connection, buffer, target.admin));
   const result = await interruptible((stop) =>
     solana(
       target,
@@ -698,6 +757,9 @@ if (import.meta.main) {
     const { DEMO_PAYER: authorityKey, GACHA_BUFFER: bufferKey } = process.env;
     assert.ok(authorityKey && bufferKey, 'Set DEMO_PAYER and GACHA_BUFFER to the approved keypair files');
     await recoverUpgradeBuffer({ ...devnetGacha(), authorityKey, bufferKey });
+  } else if (command === 'upgrade-spend') {
+    assert.ok(args.length === 0 && process.env.GACHA_BUFFER, 'Use upgrade-spend and set GACHA_BUFFER');
+    console.log(await readCumulativeSpend(devnetGacha(), process.env.GACHA_BUFFER));
   } else if (command === 'write-upgrade-buffer' || command === 'upgrade') {
     const [previousSha256, spent, kind, recoverySha256, ...extra] = rest;
     assert.ok(
@@ -722,13 +784,14 @@ if (import.meta.main) {
     else
       console.log(
         'Upgrade signature',
-        (await applyUpgrade(target)) ?? 'already finalized or inspect the recorded slot',
+        (await applyUpgrade(target)) ??
+          'unknown. The program already has this build. Use verify for its slot',
       );
   } else if (command === 'verify') {
     await verifyGachaBuild(devnetGacha(), args);
   } else {
     assert.ok(rest.length === 0, 'Use <command> <approved SHA-256>');
-    assert.ok(command === 'deploy' || command === 'close-buffer', 'Use deploy, close-buffer or verify');
+    assert.ok(command === 'deploy' || command === 'close-buffer', 'Unknown command');
     const { GACHA_PROGRAM_KEY: programKey, GACHA_BUFFER: bufferKey } = process.env;
     assert.ok(programKey && bufferKey, 'Set GACHA_PROGRAM_KEY and GACHA_BUFFER for this run');
     const approval = devnetApproval(approvedSha256);

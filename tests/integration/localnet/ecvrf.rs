@@ -1510,6 +1510,7 @@ pub fn upgrade_rehearsal(net: &Localnet) {
     );
     net.success(&configured.signature, "finalized");
     upgrade("recover-partial");
+    upgrade("interrupt-normal");
     upgrade("stage-normal");
 
     let expiry = chain_time(net, "confirmed") + 20;

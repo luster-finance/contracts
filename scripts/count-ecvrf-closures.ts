@@ -11,6 +11,7 @@ export async function countEcvrfClosures(connection: Connection, fromSlot: numbe
   let count = 0;
   let before: string | undefined;
   let unreadableTransactions = 0;
+  let reached = false;
   for (;;) {
     const page = await connection.getSignaturesForAddress(
       gachaProgram,
@@ -19,6 +20,7 @@ export async function countEcvrfClosures(connection: Connection, fromSlot: numbe
     );
     for (const row of page) {
       if (row.slot < fromSlot) return { fromSlot, throughSlot, count, unreadableTransactions };
+      reached ||= row.slot === fromSlot;
       if (row.slot > throughSlot || row.err !== null) continue;
       const tx = await connection.getTransaction(row.signature, {
         commitment: 'finalized',
@@ -32,7 +34,11 @@ export async function countEcvrfClosures(connection: Connection, fromSlot: numbe
       if (!decoded || decoded.status === 'unknown') unreadableTransactions++;
       else count += decoded.events.length;
     }
-    if (page.length < 1_000) return { fromSlot, throughSlot, count, unreadableTransactions };
+    if (page.length < 1_000) {
+      // The upgrade is in the first slot, so a history without it is incomplete.
+      assert.ok(reached, 'The signature list ends before the first slot');
+      return { fromSlot, throughSlot, count, unreadableTransactions };
+    }
     const last = page.at(-1)?.signature;
     assert.ok(last && last !== before, 'RPC signature pagination did not advance');
     before = last;

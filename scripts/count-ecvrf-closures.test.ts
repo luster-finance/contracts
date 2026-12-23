@@ -12,7 +12,10 @@ test('the closure counter walks back beyond 1,000 signatures', async () => {
       cursors.push(options.before);
       const failed = { InstructionError: [0, 'InvalidArgument'] };
       return options.before
-        ? [{ signature: 'older', slot: 1_000, err: null }]
+        ? [
+            { signature: 'older', slot: 1_000, err: null },
+            { signature: 'upgrade', slot: 999, err: failed },
+          ]
         : Array.from({ length: 1_000 }, (_, i) => ({
             signature: `entry-${i}`,
             slot: 2_000 - i,
@@ -30,7 +33,7 @@ test('the closure counter walks back beyond 1,000 signatures', async () => {
   expect(cursors).toEqual([undefined, 'entry-999']);
 });
 
-async function runCounter(firstAvailableBlock: number) {
+async function runCounter(firstAvailableBlock: number, slots = [9, 5]) {
   const methods: string[] = [];
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -41,7 +44,14 @@ async function runCounter(firstAvailableBlock: number) {
       const answers: Record<string, unknown> = {
         getSlot: 10,
         getFirstAvailableBlock: firstAvailableBlock,
-        getSignaturesForAddress: [{ signature: 'missing', slot: 9, err: null, memo: null, blockTime: null }],
+        getSignaturesForAddress: slots.map((slot) => ({
+          signature: `at-${slot}`,
+          slot,
+          // Only the transaction at slot 9 succeeded, so only that one is read.
+          err: slot === 9 ? null : { InstructionError: [0, 'InvalidArgument'] },
+          memo: null,
+          blockTime: null,
+        })),
         getTransaction: null,
       };
       return Response.json({ jsonrpc: '2.0', id, result: answers[method] });
@@ -88,4 +98,23 @@ test('the closure counter exits 2 and reports unreadable transactions', async ()
     'getSignaturesForAddress',
     'getTransaction',
   ]);
+});
+
+test.each([
+  ['is empty', []],
+  ['ends one slot after the start', [8, 6]],
+])('the closure counter exits 2 if the signature list %s', async (_, slots) => {
+  const result = await runCounter(4, slots);
+  expect(result.code).toBe(2);
+  expect(result.stdout).toBe('');
+  expect(result.stderr.trim()).toBe('Could not read the requested finalized history');
+});
+
+test.each([
+  ['the first slot', [8, 5]],
+  ['an earlier slot', [8, 4]],
+])('the closure counter exits 0 if the signature list reaches %s', async (_, slots) => {
+  const result = await runCounter(4, slots);
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({ count: 0, unreadableTransactions: 0 });
 });
