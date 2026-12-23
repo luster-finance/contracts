@@ -24,9 +24,9 @@
   // docs/SETTLER.md explains every setting. An empty required setting refuses reservations too.
   "vars": {
     "SOLANA_GENESIS_HASH": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
-    "ECVRF_DEPLOYMENT_ID": "",
-    "ECVRF_PUBLIC_KEY": "",
-    "SETTLER_FEE_PAYER_ADDRESS": "",
+    "ECVRF_DEPLOYMENT_ID": "3a50a4c1439ba524f8b8fed6547457f5219601dc364dff9443628873373d9552",
+    "ECVRF_PUBLIC_KEY": "65230824af49b0a0ad4e240743588ed525f9096a5bb1d790164cbb41fb29e453",
+    "SETTLER_FEE_PAYER_ADDRESS": "7hbJbHgk2qFWRDLWbVBfhfUu9tcedEMtrSnK55R5TbB7",
     "CHECK_RPC_URLS": "",
     "RPC_NAMES": "quicknode",
     "RPC_DAILY_REQUESTS": "10000",
