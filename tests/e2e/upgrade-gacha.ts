@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  Connection,
+  Keypair,
+  SystemProgram,
+  Transaction,
+  TransactionInstruction,
+  sendAndConfirmTransaction,
+} from '@solana/web3.js';
+import {
+  applyUpgrade,
+  LOADER,
+  readBuffer,
+  readProgram,
+  recoverUpgradeBuffer,
+  upgradePeakCosts,
+  writeUpgradeBuffer,
+} from '../../scripts/deploy-gacha.ts';
+import { gachaProgram } from '../../client/gacha.mjs';
+
+const rpc = new URL(process.env.ANCHOR_PROVIDER_URL!);
+assert.equal(rpc.protocol, 'http:');
+assert.equal(rpc.hostname, '127.0.0.1');
+const authorityKey = process.env.ANCHOR_WALLET!;
+const admin = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(authorityKey, 'utf8'))));
+const scratch = process.env.LUS162_UPGRADE_DIR!;
+const stage = process.argv[2];
+const normal = 'target/deploy/gacha.so';
+const recovery = 'target/deploy/gacha-recovery.so';
+const prior = process.env.LUS162_PREVIOUS_ELF!;
+const sha256 = (binary: Buffer) => createHash('sha256').update(binary).digest('hex');
+const [oldBytes, normalBytes, recoveryBytes] = [prior, normal, recovery].map((path) => readFileSync(path));
+assert.equal(oldBytes.length, 555_576);
+const hashes = [oldBytes, normalBytes, recoveryBytes].map(sha256);
+const connection = new Connection(rpc.href, 'finalized');
+const recoveryStage = stage.endsWith('recovery');
+const bufferKey = join(
+  scratch,
+  recoveryStage ? 'recovery.json' : stage === 'recover-partial' ? 'partial.json' : 'normal.json',
+);
+let buffer: Keypair;
+if (stage.startsWith('stage-') || stage === 'recover-partial') {
+  buffer = Keypair.generate();
+  writeFileSync(bufferKey, JSON.stringify(Array.from(buffer.secretKey)), { mode: 0o600, flag: 'wx' });
+} else {
+  buffer = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(bufferKey, 'utf8'))));
+}
+const target = {
+  rpc: rpc.href,
+  genesisHash: await connection.getGenesisHash(),
+  admin: admin.publicKey,
+  program: gachaProgram,
+  authorityKey,
+  bufferKey,
+  binary: recoveryStage ? recovery : normal,
+  sha256: hashes[recoveryStage ? 2 : 1],
+  previousSha256: hashes[recoveryStage ? 1 : 0],
+  spent: 1_700_853_043,
+  totalLimit: 50_000_000_000,
+  recovery: recoveryStage ? undefined : { binary: recovery, sha256: hashes[2] },
+};
+const payerBalance = () => connection.getBalance(admin.publicKey, 'finalized');
+const deployedBefore = await readProgram(connection, gachaProgram);
+assert(deployedBefore && deployedBefore.authority?.equals(admin.publicKey));
+assert.equal(sha256(deployedBefore.binary), target.previousSha256);
+const started = performance.now();
+const rent = (size: number) => connection.getMinimumBalanceForRentExemption(size, 'finalized');
+const before = await payerBalance();
+const report = (fields: Record<string, unknown>) =>
+  console.log(
+    JSON.stringify({
+      stage,
+      milliseconds: Math.round(performance.now() - started),
+      ...fields,
+    }),
+  );
+
+if (stage === 'recover-partial') {
+  const space = normalBytes.length + 37;
+  const lamports = await rent(space);
+  const initialize = new TransactionInstruction({
+    programId: LOADER,
+    keys: [
+      { pubkey: buffer.publicKey, isSigner: false, isWritable: true },
+      { pubkey: admin.publicKey, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.alloc(4),
+  });
+  const firstChunk = normalBytes.subarray(0, 512);
+  const write = Buffer.alloc(16 + firstChunk.length);
+  write.writeUInt32LE(1);
+  write.writeBigUInt64LE(BigInt(firstChunk.length), 8);
+  firstChunk.copy(write, 16);
+  const writeFirstChunk = new TransactionInstruction({
+    programId: LOADER,
+    keys: initialize.keys.map((key, i) => ({ ...key, isSigner: i === 1 })),
+    data: write,
+  });
+  const createSignature = await sendAndConfirmTransaction(
+    connection,
+    new Transaction().add(
+      SystemProgram.createAccount({
+        fromPubkey: admin.publicKey,
+        newAccountPubkey: buffer.publicKey,
+        lamports,
+        space,
+        programId: LOADER,
+      }),
+      initialize,
+      writeFirstChunk,
+    ),
+    [admin, buffer],
+    { commitment: 'finalized' },
+  );
+  await assert.rejects(applyUpgrade(target), /buffer does not hold the approved build/);
+  const partial = await readBuffer(connection, buffer.publicKey);
+  assert(partial && partial.binary.subarray(0, firstChunk.length).equals(firstChunk));
+  assert.equal(partial.lamports, lamports);
+  const funded = await payerBalance();
+  await recoverUpgradeBuffer(target);
+  const after = await payerBalance();
+  const [closed] = await connection.getSignaturesForAddress(buffer.publicKey, { limit: 1 }, 'finalized');
+  assert(closed && closed.err === null && closed.signature !== createSignature);
+  const landed = await connection.getTransaction(closed.signature, { commitment: 'finalized' });
+  assert(landed?.meta);
+  assert.equal(after - funded, lamports - landed.meta.fee);
+  assert.equal(await readBuffer(connection, buffer.publicKey), null);
+  const deployed = await readProgram(connection, gachaProgram);
+  assert(deployed?.binary.equals(deployedBefore.binary));
+  report({
+    createSignature,
+    recoverSignature: closed.signature,
+    before,
+    funded,
+    after,
+    lamports,
+    fee: landed.meta.fee,
+  });
+} else if (stage === 'stage-normal' || stage === 'stage-recovery') {
+  await writeUpgradeBuffer(target);
+  const written = await readBuffer(connection, buffer.publicKey);
+  assert(written && written.binary.equals(recoveryStage ? recoveryBytes : normalBytes));
+  assert.equal(written.lamports, await rent(written.binary.length + 37));
+  const after = await payerBalance();
+  const history = await connection.getSignaturesForAddress(buffer.publicKey, {}, 'finalized');
+  assert(history.length > 1);
+  const costs = upgradePeakCosts(
+    1_700_853_043,
+    oldBytes.length,
+    normalBytes.length,
+    recoveryBytes.length,
+    (size) => (128 + size) * 2_575,
+  );
+  report({
+    firstWrite: history.at(-1)?.signature,
+    lastWrite: history[0].signature,
+    writes: history.length,
+    before,
+    after,
+    buffer: written.lamports,
+    actualFees: before - after - written.lamports,
+    oldSize: oldBytes.length,
+    normalSize: normalBytes.length,
+    recoverySize: recoveryBytes.length,
+    hashes,
+    costs,
+  });
+  assert(
+    costs.upgrade.peak <= 3_300_000_000 && costs.recovery.peak <= 3_300_000_000,
+    'Devnet cost exceeds 3.3 SOL',
+  );
+} else {
+  assert(stage === 'apply-normal' || stage === 'apply-recovery');
+  const written = await readBuffer(connection, buffer.publicKey);
+  assert(written);
+  const signature = await applyUpgrade(target);
+  assert(signature, 'missing upgrade signature');
+  const landed = await connection.getTransaction(signature, { commitment: 'finalized' });
+  assert(landed?.meta && landed.meta.err === null);
+  const after = await payerBalance();
+  const deployed = await readProgram(connection, gachaProgram);
+  assert(deployed && deployed.binary.equals(recoveryStage ? recoveryBytes : normalBytes));
+  assert.equal(await readBuffer(connection, buffer.publicKey), null);
+  const spill = written.lamports + deployedBefore.lamports - deployed.lamports;
+  assert.equal(after - before, spill - landed.meta.fee);
+  report({
+    signature,
+    before,
+    after,
+    spill,
+    fee: landed.meta.fee,
+    programDataBefore: deployedBefore.lamports,
+    programDataAfter: deployed.lamports,
+  });
+}

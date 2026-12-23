@@ -32,6 +32,10 @@ test-e2e: build
     bun install --frozen-lockfile --ignore-scripts
     bash scripts/test-validator.sh
 
+test-gacha-upgrade previous: build build-gacha-recovery
+    bun install --frozen-lockfile --ignore-scripts
+    bash scripts/test-validator.sh "$(realpath {{quote(previous)}})"
+
 # The validator tests need this version, and a wrong one would fail only after the build.
 agave:
     bash scripts/require-agave.sh

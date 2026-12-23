@@ -28,6 +28,9 @@ export const MAX_POOL_COST = 370_000_000;
 const STAGE_2_COST = 51_359_600;
 /** The approved total, less the pool and stage 2. */
 export const MAX_PROGRAM_COST = 2_400_000_000 - MAX_POOL_COST - STAGE_2_COST;
+export const MAX_UPGRADE_TOTAL = 3_300_000_000;
+const UPGRADE_OPERATIONS = 150_000;
+const RECOVERY_TRIAL_RESERVE = 6_000_000;
 const PRIORITY_FEE = '20000';
 const SIGN_ATTEMPTS = '30';
 const CLI_TIMEOUT_MS = 45 * 60_000;
@@ -50,6 +53,19 @@ export interface Target extends Approval {
   bufferKey: string;
   /** Only the localnet test sets it, because rent costs more there. The limit is MAX_PROGRAM_COST. */
   costLimit?: number;
+}
+
+export interface UpgradeTarget extends Approval {
+  program: PublicKey;
+  previousSha256: string;
+  authorityKey: string;
+  bufferKey: string;
+  /** Prior cumulative Devnet spend, including any failed writes that have already been paid. */
+  spent: number;
+  /** Also reserve an immediate recovery when staging the normal update. */
+  recovery?: { binary: string; sha256: string };
+  /** Local validators have a different rent schedule. */
+  totalLimit?: number;
 }
 
 /** The only Devnet target of the deployment and of the pool. */
@@ -84,12 +100,17 @@ export const sol = (lamports: number) => `${(lamports / 1e9).toFixed(9)} SOL`;
 
 /** Read the local build. Its hash must be the approved one and its IDL the one that the clients use. */
 function readBuild({ binary, sha256: approved }: Approval) {
-  const bytes = readFileSync(binary);
-  assert.equal(sha256(bytes), approved, 'The local gacha.so is not the approved build');
+  const bytes = approvedBinary(binary, approved);
   const [built, client] = ['target/idl/gacha.json', 'client/idl/gacha.json'].map((path) =>
     readFileSync(path),
   );
   assert.ok(built.equals(client), 'The client IDL is not from the local build');
+  return bytes;
+}
+
+function approvedBinary(path: string, approved: string) {
+  const bytes = readFileSync(path);
+  assert.equal(sha256(bytes), approved, 'The local ELF is not the approved build');
   return bytes;
 }
 
@@ -118,6 +139,7 @@ export async function readProgram(connection: Connection, program: PublicKey, mi
     slot: data.data.readBigUInt64LE(4),
     authority: optionalKey(data.data, 12),
     binary: data.data.subarray(PROGRAM_DATA_HEADER),
+    lamports: data.lamports,
   };
 }
 
@@ -151,6 +173,33 @@ export function deployFees(binary: Buffer, written: Buffer | null, landedWrites:
   return (missing + landedWrites) * WRITE_FEE + OTHER_FEES;
 }
 
+function upgradeCosts(spent: number, before: number, size: number, rent: (length: number) => number) {
+  const buffer = rent(size + BUFFER_HEADER);
+  const dataDelta = rent(size + PROGRAM_DATA_HEADER) - rent(before + PROGRAM_DATA_HEADER);
+  const fees = Math.ceil(size / WRITE_BYTES) * WRITE_FEE + OTHER_FEES;
+  return {
+    buffer,
+    fees,
+    spill: buffer - dataDelta,
+    peak: spent + buffer + fees,
+    after: spent + dataDelta + fees,
+  };
+}
+
+export function upgradePeakCosts(
+  spent: number,
+  before: number,
+  normal: number,
+  recovery: number,
+  rent: (length: number) => number,
+) {
+  const upgrade = upgradeCosts(spent, before, normal, rent);
+  return {
+    upgrade: { ...upgrade, peak: upgrade.peak + UPGRADE_OPERATIONS },
+    recovery: upgradeCosts(upgrade.after + RECOVERY_TRIAL_RESERVE, normal, recovery, rent),
+  };
+}
+
 async function eventually<T>(read: () => Promise<T | null | undefined | false>, seconds = 90) {
   for (let i = 0; i < seconds; i++) {
     const value = await read();
@@ -175,10 +224,16 @@ export async function report(connection: Connection, program: PublicKey, buffer:
  * Run one official CLI command that reads the payer once from stdin. The child gets no other secret: its
  * environment is reduced and the user's Solana configuration is not read.
  */
-async function solana(target: Target, payer: Keypair | null, args: string[], stop?: AbortSignal) {
+async function solana(
+  target: Target | UpgradeTarget,
+  payer: Keypair | null,
+  args: string[],
+  stop?: AbortSignal,
+) {
   const labels: [path: string, label: string][] = [
-    [target.programKey, '<program key>'],
+    'programKey' in target ? [target.programKey, '<program key>'] : [target.authorityKey, '<authority key>'],
     [target.bufferKey, '<buffer key>'],
+    [target.rpc, '<RPC>'],
   ];
   const redact = (text: string) =>
     labels.reduce((result, [path, label]) => result.replaceAll(path, label), text);
@@ -199,7 +254,7 @@ async function solana(target: Target, payer: Keypair | null, args: string[], sto
     new Response(child.stderr).text(),
     child.exited,
   ]);
-  return { ok: code === 0, output: redact(`${stdout}${stderr}`).trim() };
+  return { ok: code === 0, stdout: redact(stdout).trim(), output: redact(`${stdout}${stderr}`).trim() };
 }
 
 const checkpoint = (stop?: AbortSignal) => assert.ok(!stop?.aborted, 'Interrupted');
@@ -238,13 +293,215 @@ async function waitForEarlierAttempt(connection: Connection, program: PublicKey,
   return deployed !== null;
 }
 
-async function checkTarget(target: Target, payer: Keypair) {
+async function checkTarget(target: Target | UpgradeTarget, payer: Keypair) {
   const { ok, output } = await solana(target, null, ['--version']);
   assert.ok(ok && output.split(' ')[1] === CLI_VERSION, `Use the Solana CLI ${CLI_VERSION}`);
   assert.ok(payer.publicKey.equals(target.admin), 'The payer is not the approved admin');
   const connection = new Connection(target.rpc, 'confirmed');
   assert.equal(await connection.getGenesisHash(), target.genesisHash, 'The RPC serves another cluster');
   return connection;
+}
+
+async function upgradeTarget(target: UpgradeTarget) {
+  const connection = await checkTarget(target, readKey(target.authorityKey));
+  const buffer = readKey(target.bufferKey).publicKey;
+  const deployed = await readProgram(connection, target.program);
+  assert.ok(
+    deployed && deployed.authority?.equals(target.admin),
+    'This program must already be owned by the approved upgrade authority',
+  );
+  assert.ok(!buffer.equals(target.program) && !buffer.equals(deployed.address), 'Use a separate buffer');
+  const pending = await readBuffer(connection, buffer);
+  assert.ok(!pending || pending.authority?.equals(target.admin), 'The buffer belongs to another authority');
+  const cli = ['--keypair', target.authorityKey, '--commitment', 'finalized'];
+  return { connection, buffer, deployed, pending, cli };
+}
+
+async function checkUpgradeBudget(
+  target: UpgradeTarget,
+  connection: Connection,
+  before: number,
+  size: number,
+  bufferBalance: number,
+) {
+  assert.ok(
+    Number.isSafeInteger(target.spent) && target.spent > 0,
+    'Pass the cumulative spend before this upgrade',
+  );
+  const recovery = target.recovery && approvedBinary(target.recovery.binary, target.recovery.sha256).length;
+  const lengths = new Set([before + PROGRAM_DATA_HEADER, size + PROGRAM_DATA_HEADER, size + BUFFER_HEADER]);
+  if (recovery !== undefined) {
+    lengths.add(recovery + BUFFER_HEADER);
+    lengths.add(recovery + PROGRAM_DATA_HEADER);
+  }
+  const bySize = new Map(
+    await Promise.all(
+      [...lengths].map(async (n) => [n, await connection.getMinimumBalanceForRentExemption(n)] as const),
+    ),
+  );
+  const rent = (n: number) => bySize.get(n)!;
+  const costs =
+    recovery === undefined
+      ? { upgrade: upgradeCosts(target.spent, before, size, rent) }
+      : upgradePeakCosts(target.spent, before, size, recovery, rent);
+  const peak = Math.max(...Object.values(costs).map((row) => row.peak));
+  assert.ok(
+    target.totalLimit === undefined || new URL(target.rpc).hostname === '127.0.0.1',
+    'Only the local validator uses a separate budget',
+  );
+  const limit = target.totalLimit ?? MAX_UPGRADE_TOTAL;
+  console.log('Upgrade cost estimates (lamports)', JSON.stringify(costs));
+  assert.ok(peak <= limit, `The cumulative peak would exceed ${sol(limit)}. Nothing was sent`);
+  const available = await connection.getBalance(target.admin, 'finalized');
+  assert.ok(
+    available >= Math.max(0, costs.upgrade.buffer - bufferBalance) + costs.upgrade.fees,
+    'The upgrade authority cannot fund the buffer and fees. Nothing was sent',
+  );
+}
+
+export async function writeUpgradeBuffer(target: UpgradeTarget) {
+  const { connection, buffer, deployed, pending, cli } = await upgradeTarget(target);
+  const binary = approvedBinary(target.binary, target.sha256);
+  if (pending?.binary.equals(binary)) return;
+  assert.equal(
+    sha256(deployed.binary),
+    target.previousSha256,
+    'The deployed program is not the expected prior build',
+  );
+  assert.ok(
+    !pending || pending.binary.length === binary.length,
+    'The buffer was allocated for another build',
+  );
+  await checkUpgradeBudget(target, connection, deployed.binary.length, binary.length, pending?.lamports ?? 0);
+  const result = await interruptible((stop) =>
+    solana(
+      target,
+      null,
+      [
+        ...cli,
+        'program',
+        'write-buffer',
+        target.binary,
+        '--buffer',
+        target.bufferKey,
+        '--buffer-authority',
+        target.authorityKey,
+        '--use-rpc',
+        '--with-compute-unit-price',
+        PRIORITY_FEE,
+        '--max-sign-attempts',
+        SIGN_ATTEMPTS,
+        '--output',
+        'json',
+      ],
+      stop,
+    ),
+  );
+  const written = await readBuffer(connection, buffer);
+  assert.ok(
+    written && written.authority?.equals(target.admin) && written.binary.equals(binary),
+    `Buffer ${buffer} is incomplete. Resume write-buffer or close the buffer. ${result.output}`,
+  );
+  console.log('Verified buffer', buffer.toBase58(), 'lamports', written.lamports, 'SHA-256', target.sha256);
+}
+
+export async function applyUpgrade(target: UpgradeTarget) {
+  const { connection, buffer, deployed, pending, cli } = await upgradeTarget(target);
+  const binary = approvedBinary(target.binary, target.sha256);
+  if (deployed.binary.equals(binary) && !pending) return;
+  assert.equal(
+    sha256(deployed.binary),
+    target.previousSha256,
+    'The deployed program is not the expected prior build',
+  );
+  assert.ok(pending && pending.binary.equals(binary), 'The buffer does not hold the approved build');
+  await checkUpgradeBudget(target, connection, deployed.binary.length, binary.length, pending.lamports);
+  const result = await interruptible((stop) =>
+    solana(
+      target,
+      null,
+      [
+        ...cli,
+        'program',
+        'upgrade',
+        buffer.toBase58(),
+        target.program.toBase58(),
+        '--upgrade-authority',
+        target.authorityKey,
+        '--output',
+        'json',
+      ],
+      stop,
+    ),
+  );
+  const after = await eventually(
+    async () => {
+      const current = await readProgram(connection, target.program);
+      return current?.authority?.equals(target.admin) && current.binary.equals(binary) && current;
+    },
+    result.ok ? 90 : 45,
+  );
+  assert.ok(
+    after && !(await readBuffer(connection, buffer)),
+    `Upgrade is unverified. Inspect or recover buffer ${buffer}. ${result.output}`,
+  );
+  const spill = deployed.lamports + pending.lamports - after.lamports;
+  console.log(
+    'Verified upgrade',
+    JSON.stringify({
+      program: target.program.toBase58(),
+      slot: String(after.slot),
+      before: deployed.lamports,
+      after: after.lamports,
+      buffer: pending.lamports,
+      spill,
+      recipient: target.admin.toBase58(),
+    }),
+  );
+  if (!result.ok) return;
+  const { signature } = JSON.parse(result.stdout) as { signature: string };
+  return signature;
+}
+
+export async function recoverUpgradeBuffer(target: UpgradeTarget) {
+  const { connection, buffer, pending, cli } = await upgradeTarget(target);
+  if (!pending) return;
+  assert.equal(
+    pending.binary.length,
+    approvedBinary(target.binary, target.sha256).length,
+    'The buffer was allocated for another build',
+  );
+  const result = await interruptible((stop) =>
+    solana(
+      target,
+      null,
+      [
+        ...cli,
+        'program',
+        'close',
+        buffer.toBase58(),
+        '--authority',
+        target.authorityKey,
+        '--recipient',
+        target.admin.toBase58(),
+        '--output',
+        'json',
+      ],
+      stop,
+    ),
+  );
+  assert.ok(
+    await eventually(async () => !(await readBuffer(connection, buffer)), 45),
+    `Buffer ${buffer} still holds ${pending.lamports} lamports. ${result.output}`,
+  );
+  console.log(
+    'Recovered buffer',
+    buffer.toBase58(),
+    'lamports',
+    pending.lamports,
+    'recipient',
+    target.admin.toBase58(),
+  );
 }
 
 /** Create or resume the buffer, write the program and deploy it, with the program key as upgrade authority. */
@@ -408,10 +665,42 @@ export async function closeBuffer(target: Target, payer: Keypair) {
 
 if (import.meta.main) {
   const [command, approvedSha256, ...rest] = Bun.argv.slice(2);
-  assert.ok(rest.length === 0, 'Use <command> <approved SHA-256>');
   const { program, ...approval } = devnetApproval(approvedSha256);
-  if (command === 'verify') await verify(approval, program);
-  else {
+  if (command === 'write-upgrade-buffer' || command === 'upgrade' || command === 'recover-upgrade-buffer') {
+    const [previousSha256, spent, kind, recoverySha256, ...extra] = rest;
+    const recoveryBinary = 'target/deploy/gacha-recovery.so';
+    assert.ok(
+      (kind === 'normal' || kind === 'recovery') &&
+        /^[0-9a-f]{64}$/.test(previousSha256 ?? '') &&
+        /^\d+$/.test(spent ?? '') &&
+        !extra.length &&
+        (kind === 'normal' ? /^[0-9a-f]{64}$/.test(recoverySha256 ?? '') : !recoverySha256),
+      'Use <command> <new SHA-256> <previous SHA-256> <cumulative lamports> <normal|recovery> [recovery SHA-256 for normal]',
+    );
+    const { DEMO_PAYER: authorityKey, GACHA_BUFFER: bufferKey } = process.env;
+    assert.ok(authorityKey && bufferKey, 'Set DEMO_PAYER and GACHA_BUFFER to the approved keypair files');
+    const target: UpgradeTarget = {
+      ...approval,
+      program,
+      previousSha256,
+      authorityKey,
+      bufferKey,
+      spent: Number(spent),
+      binary: kind === 'normal' ? approval.binary : recoveryBinary,
+      recovery: kind === 'normal' ? { binary: recoveryBinary, sha256: recoverySha256 } : undefined,
+    };
+    if (command === 'write-upgrade-buffer') await writeUpgradeBuffer(target);
+    else if (command === 'recover-upgrade-buffer') await recoverUpgradeBuffer(target);
+    else
+      console.log(
+        'Upgrade signature',
+        (await applyUpgrade(target)) ?? 'already finalized or inspect the recorded slot',
+      );
+  } else if (command === 'verify') {
+    assert.ok(rest.length === 0, 'Use verify <approved SHA-256>');
+    await verify(approval, program);
+  } else {
+    assert.ok(rest.length === 0, 'Use <command> <approved SHA-256>');
     assert.ok(command === 'deploy' || command === 'close-buffer', 'Use deploy, close-buffer or verify');
     const { GACHA_PROGRAM_KEY: programKey, GACHA_BUFFER: bufferKey } = process.env;
     assert.ok(programKey && bufferKey, 'Set GACHA_PROGRAM_KEY and GACHA_BUFFER for this run');

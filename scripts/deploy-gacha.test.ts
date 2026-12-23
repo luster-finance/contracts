@@ -6,10 +6,26 @@ import {
   deployFees,
   devnetApproval,
   handoverInstruction,
+  upgradePeakCosts,
   MAX_DEPLOY_FEES,
   MAX_PROGRAM_COST,
 } from './deploy-gacha.ts';
 import { poolCost } from './gacha-pool.ts';
+
+test('upgrade reserves a 37-byte buffer and checks the immediate recovery peak', () => {
+  const rent = (dataLength: number) => (128 + dataLength) * 2_575;
+  const costs = upgradePeakCosts(1_700_853_043, 555_576, 565_816, 560_576, rent);
+  expect(costs.upgrade.buffer).toBe(rent(565_816 + 37));
+  expect(costs.upgrade.spill).toBe(rent(555_576 + 37));
+  expect(costs.recovery.spill).toBe(rent(560_576 + 37) + rent(565_816) - rent(560_576));
+  expect(costs.recovery.peak).toBe(
+    costs.upgrade.after + costs.recovery.buffer + costs.recovery.fees + 6_000_000,
+  );
+  expect(costs.recovery.peak).toBeLessThan(3_300_000_000);
+  expect(upgradePeakCosts(1_700_853_043, 555_576, 595_576, 595_576, rent).recovery.peak).toBeGreaterThan(
+    3_300_000_000,
+  );
+});
 
 const [admin, program, other] = [Keypair.generate(), Keypair.generate(), Keypair.generate()];
 const blockhash = Keypair.generate().publicKey.toBase58();

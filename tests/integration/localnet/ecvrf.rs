@@ -1376,3 +1376,238 @@ pub fn run(net: &Localnet) {
         &[transfer(net.admin(), net.buyer(), buyer_balance)],
     );
 }
+
+pub fn upgrade_rehearsal(net: &Localnet) {
+    use std::{process::Command, time::Instant};
+
+    fn phase(name: &str, began: Instant) {
+        println!(
+            "{}",
+            json!({"phase":name,"milliseconds":began.elapsed().as_millis()})
+        );
+    }
+
+    fn upgrade(stage: &str) {
+        let status = Command::new("bun")
+            .current_dir(Localnet::root())
+            .args(["--env-file=/dev/null", "tests/e2e/upgrade-gacha.ts", stage])
+            .status()
+            .unwrap();
+        assert!(status.success(), "localnet loader stage {stage}");
+    }
+
+    fn admit(net: &Localnet, order: &Order) -> (Tx, Ticket) {
+        let tx = net.send(&net.buyer, &[], &order.request);
+        let tx = net.success(&tx.signature, "finalized");
+        let ticket = order.admitted(net, &tx);
+        (tx, ticket)
+    }
+
+    fn deliver(net: &Localnet, order: &Order, ticket: &Ticket) -> Tx {
+        let (proof, output) = order.proof_output(net, ticket);
+        let selection = order.select(net, ticket, &output);
+        let sent = net.send(
+            &net.admin,
+            &[],
+            &[order.deliver_ix(net, proof.0, selection)],
+        );
+        let tx = net.success(&sent.signature, "finalized");
+        order.delivered(net, &tx, selection.0, selection.1, (proof, output));
+        tx
+    }
+
+    initialize(net, false);
+    seed(net);
+    let token = mint(net, spl_token_interface::ID, false);
+    let machine = create_machine(net, 93, token, PRICE, 256);
+    register_asset(net, machine, 0, 0);
+    register_asset(net, machine, 1, 1);
+    register_asset(net, machine, 0, 2);
+    let mut policy = net.read::<Machine>(machine, "confirmed").policy;
+    policy.buyback_bps = 0;
+    let configured = net.send(
+        &net.admin,
+        &[],
+        &[
+            update_machine(net, machine, policy, false),
+            configuration(pool(), net.admin(), KEY.public_key().0),
+            configuration(machine, net.admin(), KEY.public_key().0),
+        ],
+    );
+    net.success(&configured.signature, "finalized");
+    upgrade("recover-partial");
+    upgrade("stage-normal");
+
+    let expiry = chain_time(net, "confirmed") + 20;
+    let prior_order = Order::with_prefix(net, machine, token, &net.admin, PRICE, expiry, -1);
+    let fixed = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, expiry);
+    let weighted_request = net.submit(&net.buyer, &[], &prior_order.request);
+    let fixed_request = net.submit(&net.buyer, &[], &fixed.request);
+    let mut began = Instant::now();
+    let weighted_tx = net.success(&weighted_request, "confirmed");
+    let fixed_tx = net.success(&fixed_request, "confirmed");
+    let fixed_ticket: Ticket = net.read(fixed.receipt, "confirmed");
+    let weighted_ticket: Ticket = net.read(prior_order.receipt, "confirmed");
+    assert!(
+        fixed_ticket.state == TicketState::Pending && weighted_ticket.state == TicketState::Pending
+    );
+    fixed_tx.report(
+        "pending fixed before upgrade",
+        json!({"deadline":fixed_ticket.deadline_slot}),
+    );
+    weighted_tx.report(
+        "pending pre-update before upgrade",
+        json!({"deadline":weighted_ticket.deadline_slot}),
+    );
+    phase(
+        "stop accepting purchases and confirm pending fixtures",
+        began,
+    );
+    began = Instant::now();
+    // Wait for the last issued short quote in this rehearsal. Pending purchases remain for the upgrade test.
+    eventually("old quote expiry", || {
+        (chain_time(net, "confirmed") > expiry).then_some(())
+    });
+    phase("wait for old quotes to expire", began);
+    began = Instant::now();
+    upgrade("apply-normal");
+    phase("upgrade with the staged buffer", began);
+
+    began = Instant::now();
+    // The weighted pool has a longer deadline so the pre-update draw can still be delivered.
+    let prior_win = deliver(net, &prior_order, &weighted_ticket);
+    let prior_proof = prior_order.capture_proof(net);
+    claim(net, prior_order.receipt, token, &prior_win, false);
+    let fixed_refund = fixed.refund(net, &fixed_ticket, false);
+    let fixed_proof = fixed.capture_proof(net);
+    claim(net, fixed.receipt, Currency::Sol, &fixed_refund, true);
+    phase(
+        "refund, deliver and claim purchases admitted before the upgrade",
+        began,
+    );
+
+    began = Instant::now();
+    let trial_expiry = chain_time(net, "confirmed") + 45;
+    let trial = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, trial_expiry);
+    let (_, ticket) = admit(net, &trial);
+    let won = deliver(net, &trial, &ticket);
+    let won_proof = trial.capture_proof(net);
+    claim(net, trial.receipt, Currency::Sol, &won, false);
+    phase("trial fixed SOL purchase, win and claim", began);
+    began = Instant::now();
+    let expiry = chain_time(net, "confirmed") + 45;
+    let trial_refund = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, expiry);
+    let (_, ticket) = admit(net, &trial_refund);
+    let outcome = trial_refund.refund(net, &ticket, false);
+    let refunded_proof = trial_refund.capture_proof(net);
+    assert!(outcome.slot >= ticket.deadline_slot);
+    phase("trial fixed SOL refund", began);
+
+    began = Instant::now();
+    fixed.close(net, &net.admin, &fixed_proof, false, false);
+    prior_order.close(net, &net.admin, &prior_proof, true, false);
+    trial.close(net, &net.admin, &won_proof, false, false);
+    let drain = solana_system_interface::instruction::transfer(
+        &net.buyer(),
+        &net.admin(),
+        Currency::Sol.balance(net, net.buyer(), "confirmed"),
+    );
+    let drained = net.send(&net.admin, &[&net.buyer], &[drain]);
+    net.success(&drained.signature, "finalized");
+    trial_refund.close(net, &net.admin, &refunded_proof, true, true);
+    phase("confirm closed accounts and restore proofs", began);
+
+    began = Instant::now();
+    let fund =
+        solana_system_interface::instruction::transfer(&net.admin(), &net.buyer(), 100_000_000);
+    net.send(&net.admin, &[], &[fund]);
+    let open_refund = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
+    let refund_tx = net.send(&net.buyer, &[], &open_refund.request);
+    phase("resume purchases on the normal ELF", began);
+
+    upgrade("stage-recovery");
+    let open_win = Order::new(net, machine, token, &net.admin, PRICE);
+    let win_tx = net.send(&net.buyer, &[], &open_win.request);
+    let r = net.read::<Ticket>(open_refund.receipt, "confirmed");
+    let w = net.read::<Ticket>(open_win.receipt, "confirmed");
+    assert!(r.state == TicketState::Pending && w.state == TicketState::Pending);
+    refund_tx.report(
+        "pending fixed before recovery",
+        json!({"deadline":r.deadline_slot}),
+    );
+    win_tx.report(
+        "pending weighted before recovery",
+        json!({"deadline":w.deadline_slot}),
+    );
+    upgrade("apply-recovery");
+    let won = deliver(net, &open_win, &w);
+    claim(net, open_win.receipt, token, &won, false);
+    let refunded = open_refund.refund(net, &r, false);
+    claim(net, open_refund.receipt, Currency::Sol, &refunded, true);
+    let unsupported = ix(
+        DRAW,
+        accounts::CloseEcvrfTicket {
+            receipt: open_refund.receipt,
+            record: open_refund.record,
+            buyer: net.buyer(),
+            event_authority: pda(DRAW, &[b"__event_authority"]),
+            program: DRAW,
+        },
+        instruction::CloseEcvrfTicket {},
+    );
+    net.reject(
+        &net.admin,
+        &[],
+        &[unsupported],
+        1,
+        anchor_lang::error::ErrorCode::InstructionFallbackNotFound.into(),
+        &[open_refund.receipt, open_refund.record],
+    );
+    let prior_restored = net.sdk_output(
+        "ecvrf restore proof",
+        json!({"receipt":prior_order.receipt.to_string()}),
+    );
+    assert_eq!(prior_restored, prior_proof);
+    let mismatched = Order::with_nonce(
+        net,
+        machine,
+        token,
+        &net.admin,
+        PRICE,
+        chain_time(net, "confirmed") + 60,
+        prior_order.nonce,
+    );
+    assert_eq!(mismatched.receipt, prior_order.receipt);
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &mismatched.request,
+        2,
+        InventoryError::InvalidRequestId.into(),
+        &mismatched.watched(net),
+    );
+    let long = Order::with_expiry(
+        net,
+        pool(),
+        Currency::Sol,
+        &net.admin,
+        PRICE,
+        chain_time(net, "confirmed") + 3_660,
+    );
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &long.request,
+        2,
+        InventoryError::QuoteTtlTooLong.into(),
+        &long.watched(net),
+    );
+    began = Instant::now();
+    let resumed = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
+    let (tx, _) = admit(net, &resumed);
+    tx.report(
+        "purchase resumed on recovery ELF",
+        json!({"receipt":resumed.receipt.to_string()}),
+    );
+    phase("resume purchases on the recovery ELF", began);
+}

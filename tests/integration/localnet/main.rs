@@ -14,3 +14,10 @@ fn ecvrf_purchases_proof_delivery_and_refunds() {
     machine::run(&net);
     println!("E2E PASS ecvrf_purchases_proof_delivery_and_refunds: fixed and weighted standalone and collection awards, purchase and settlement contention, invalid quote, proof and payout, native and SPL principal refunds, machine management, buyback, withdrawal and indexer replay");
 }
+
+#[test]
+#[ignore = "requires the old Gacha and a dedicated local validator"]
+fn ecvrf_upgrade_and_recovery() {
+    ecvrf::upgrade_rehearsal(&Localnet::from_env());
+    println!("E2E PASS ecvrf_upgrade_and_recovery: recovered buffer, normal and recovery upgrade, pending purchases and proof restoration");
+}
