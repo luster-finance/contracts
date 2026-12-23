@@ -21,6 +21,16 @@ export const running = { decidedAt: '2026-12-23 10:48 JST' } as const;
 /** Added while the measurement of `measuredCommit` was running, so that measurement does not use it. */
 export const later = { decidedAt: '2026-12-23 11:15 JST', measuredCommit: 'e25c183' } as const;
 
+/** Added after the first results, as a stricter rule. */
+export const pending = { decidedAt: '2026-12-23 11:18 JST' } as const;
+
+/** Decided after the first results. The validator does not make up for a late tick, so every slot runs long. */
+export const slotLength = {
+  decidedAt: '2026-12-23 11:17 JST',
+  firstTicksPerSlot: 32,
+  ticksPerSlot: 30,
+} as const;
+
 /** The finality delay of the public clusters, in slots. */
 const CLUSTER_FINALITY = 2;
 const NOMINAL_SLOT_MS = 200;
@@ -43,7 +53,7 @@ export type Fault =
 export type Condition = {
   purchases: number;
   /** Validator setting. One tick lasts 6.25 ms. */
-  ticksPerSlot: 32 | 38;
+  ticksPerSlot: 30 | 32 | 38;
   fault: Fault;
   /** The most adjusted slots that pass, or null when only the final states count. */
   limit: number | null;
@@ -53,14 +63,14 @@ export type Condition = {
 
 const settled = (purchases: number, fault: Fault, limit: number): Condition => ({
   purchases,
-  ticksPerSlot: 32,
+  ticksPerSlot: slotLength.ticksPerSlot,
   fault,
   limit,
   expected: 'settled',
 });
 const finished = (purchases: number, fault: Fault): Condition => ({
   purchases,
-  ticksPerSlot: 32,
+  ticksPerSlot: slotLength.ticksPerSlot,
   fault,
   limit: null,
   expected: 'either',
@@ -109,11 +119,19 @@ export type Row = {
 export type Result = {
   condition: ConditionName;
   attempt: number;
+  /** The validator setting of this attempt. */
+  ticksPerSlot: number;
   /** Null when the attempt stopped before it measured anything. */
   slotMs: number | null;
   rows: Row[];
   /** False until every purchase was tried. An attempt that crashed or was cancelled keeps it. */
   finished: boolean;
+  /** Why the script stopped although no purchase was open, such as a purchase that could not be sent. */
+  stopped?: string;
+  /** The purchase at which the script stopped was accepted, although it has no row. */
+  acceptedUnsaved?: boolean;
+  /** The commit whose rules judge an attempt that was measured before the later rules existed. */
+  judgedBy?: typeof later.measuredCommit;
 };
 
 export function slotsOf({ accepted, finalized, landed, elapsedMs }: Row) {
@@ -140,12 +158,25 @@ export function failureOf(row: Row, condition: Condition) {
 
 export type Verdict = 'passed' | 'failed' | 'not valid' | 'informative';
 
-export function judge({ condition: name, slotMs, rows, finished }: Result): Verdict {
+export function judge({
+  condition: name,
+  slotMs,
+  rows,
+  finished,
+  judgedBy,
+  acceptedUnsaved,
+}: Result): Verdict {
   const condition: Condition = conditions[name];
   if (condition.expected === null) return 'informative';
-  // An accepted purchase is saved before its settlement. The settler runs in the same process, so a crash can
-  // be its own fault, and no length of the slots excuses it.
-  if (!finished) return rows.length ? 'failed' : 'not valid';
+  if (acceptedUnsaved) return 'failed';
+  // A purchase is saved once its slot is known. The settler runs in the same process, so a crash can be its
+  // own fault, and no length of the slots excuses it.
+  if (!finished && !judgedBy) return rows.length ? 'failed' : 'not valid';
+  // A purchase that never ends is no question of slots either.
+  if (rows.some(({ outcome }) => outcome === 'pending')) return 'failed';
+  // Long slots make the counts smaller, so a value above the limit is real in spite of them.
+  const { limit } = condition;
+  if (limit !== null && rows.some((row) => (slotsOf(row).adjusted ?? 0) > limit)) return 'failed';
   const lengths = rows.map((row) => slotsOf(row).slotMs).filter((ms) => ms !== null);
   if (
     slotMs === null ||
@@ -207,6 +238,18 @@ function rowLine(row: Row, index: number, condition: Condition) {
   ]);
 }
 
+/** Conditions to measure again. Throws once one has failed, because a repetition must not hide that. */
+export function remaining(results: Result[]) {
+  const names = Object.keys(conditions) as ConditionName[];
+  const states = names.map((name) => {
+    const deciding = decide(results.filter(({ condition }) => condition === name));
+    return { name, verdict: deciding && judge(deciding) };
+  });
+  const failed = states.filter(({ verdict }) => verdict === 'failed').map(({ name }) => name);
+  if (failed.length) throw new Error(`Failed conditions: ${failed.join(', ')}`);
+  return states.filter(({ verdict }) => verdict === null).map(({ name }) => name);
+}
+
 export function report(results: Result[], expected: readonly ConditionName[] = []) {
   const names = (Object.keys(conditions) as ConditionName[]).filter((name) =>
     results.some(({ condition }) => condition === name),
@@ -224,13 +267,14 @@ export function report(results: Result[], expected: readonly ConditionName[] = [
     const verdict = deciding ? judge(deciding) : 'not valid';
     if (verdict !== 'passed' && verdict !== 'informative') passed = false;
     for (const result of attempts) {
-      const { attempt, slotMs, rows } = result;
+      const { attempt, ticksPerSlot, slotMs, rows } = result;
       const slots = rows.map(slotsOf);
       const landed = slots.filter((_, i) => rows[i].outcome === 'settled');
       summary.push(
         line([
           name,
           attempt,
+          ticksPerSlot,
           `${rows.length}/${condition.purchases}`,
           ms(slotMs),
           ms(largest(slots.map((slot) => slot.slotMs))),
@@ -242,7 +286,7 @@ export function report(results: Result[], expected: readonly ConditionName[] = [
           rows.filter((row) => failureOf(row, condition)).length + condition.purchases - rows.length,
           [
             judge(result),
-            result.finished ? '' : 'stopped early',
+            result.finished ? '' : `stopped early${result.stopped ? `: ${result.stopped}` : ''}`,
             result === deciding || !deciding ? '' : 'does not count',
           ]
             .filter(Boolean)
@@ -250,7 +294,7 @@ export function report(results: Result[], expected: readonly ConditionName[] = [
         ]),
       );
       details.push(
-        `### ${name}, attempt ${attempt}`,
+        `### ${name}, attempt ${attempt}, ${ticksPerSlot} ticks per slot`,
         '',
         line([
           '#',
@@ -288,7 +332,11 @@ export function report(results: Result[], expected: readonly ConditionName[] = [
       '',
       `Decided at ${running.decidedAt}, before any measurement: only the first workflow run counts, a repeated attempt belongs to the same run, and an attempt without a result counts as one of the three.`,
       '',
-      `Added at ${later.decidedAt}, while the measurement of ${later.measuredCommit} was running, and not used for it: an attempt that stops after its first accepted purchase has failed, whether it broke or was cancelled. One that stops before is not valid.`,
+      `Added at ${later.decidedAt}, while the measurement of ${later.measuredCommit} was running, and not used for it: an attempt that stops after the slot of a purchase was saved has failed, whether it broke or was cancelled. One that stops before that is not valid, also if its first purchase was already sent.`,
+      '',
+      `Added at ${pending.decidedAt}, during the measurement: a purchase that never ends fails its condition, however long the slots were. For the measurement of ${later.measuredCommit} this is checked by hand.`,
+      '',
+      `Decided at ${slotLength.decidedAt}, during the measurement and after its first results: the first attempts used ${slotLength.firstTicksPerSlot} ticks per slot. Their slots lasted about 7 percent longer than the intended 0.2 seconds, so the same setting would have been invalid again. Repeated attempts use ${slotLength.ticksPerSlot}. The rule, the limits and the validity stay unchanged. In a condition with a limit, one purchase above it now fails the condition even if its slots were too long, because long slots only make the counts smaller. This also applies to the first attempts. Nothing is repeated once a condition has failed.`,
       '',
       'A condition with the limit `none` has no slot standard. It passes when every purchase ends as a settlement, or as a refund whose principal was claimed. `idle-devnet` is informative and neither passes nor fails.',
       '',
@@ -297,6 +345,7 @@ export function report(results: Result[], expected: readonly ConditionName[] = [
       line([
         'Condition',
         'Attempt',
+        'Ticks per slot',
         'Purchases',
         'Average ms per slot',
         'Longest ms per slot',
@@ -308,7 +357,7 @@ export function report(results: Result[], expected: readonly ConditionName[] = [
         'Failures',
         'Result',
       ]),
-      line(Array.from({ length: 12 }, () => '---')),
+      line(Array.from({ length: 13 }, () => '---')),
       ...summary,
       '',
       ...details,

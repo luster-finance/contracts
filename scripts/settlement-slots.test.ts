@@ -4,6 +4,7 @@ import {
   conditions,
   failureOf,
   judge,
+  remaining,
   report,
   rule,
   slotsOf,
@@ -62,6 +63,7 @@ test('a refund, a missing claim or an unresolved ticket fails where it should', 
 const result = (changes: Partial<Result> = {}): Result => ({
   condition: 'idle',
   attempt: 1,
+  ticksPerSlot: 32,
   slotMs: 201.23,
   rows: Array.from({ length: 30 }, () => row()),
   finished: true,
@@ -72,7 +74,7 @@ test('the report lists every purchase and fails an incomplete or empty run', () 
   const complete = report([result()]);
   expect(complete.passed).toBe(true);
   expect(complete.markdown).toContain(
-    '| idle | 1 | 30/30 | 201.2 | 200.0 | 45 | 32 | 15 | 48 | 0 | 0 | passed |',
+    '| idle | 1 | 32 | 30/30 | 201.2 | 200.0 | 45 | 32 | 15 | 48 | 0 | 0 | passed |',
   );
   // What was added later must not read as fixed before the measurement.
   const paragraph = (text: string) => complete.markdown.split('\n').find((line) => line.includes(text))!;
@@ -80,6 +82,9 @@ test('the report lists every purchase and fails an incomplete or empty run', () 
     expect(paragraph(decided)).toContain('before any measurement');
   expect(paragraph('2026-12-23 11:15 JST')).toContain('not used for it');
   expect(paragraph('2026-12-23 11:15 JST')).not.toContain('before any measurement');
+  expect(paragraph('2026-12-23 11:18 JST')).toContain('during the measurement');
+  expect(paragraph('2026-12-23 11:17 JST')).toContain('after its first results');
+  expect(paragraph('2026-12-23 11:17 JST')).not.toContain('before any measurement');
   expect(complete.markdown.match(/\| ticket \| 45 \| 32 \| 15 \| 31–32 \| 200.0 \| 45 \|/g)).toHaveLength(30);
   expect(report([result({ rows: result().rows.slice(1) })]).passed).toBe(false);
   expect(report([]).passed).toBe(false);
@@ -89,7 +94,9 @@ test('a condition without a slot standard says so and still needs final states',
   const refunds = Array.from({ length: 10 }, () => row({ outcome: 'refunded', claimed: true }));
   const unlimited = report([result({ condition: 'lost-3', rows: refunds })]);
   expect(unlimited.passed).toBe(true);
-  expect(unlimited.markdown).toContain('| lost-3 | 1 | 10/10 | 201.2 | 200.0 | - | 32 | - | none | 10 | 0 |');
+  expect(unlimited.markdown).toContain(
+    '| lost-3 | 1 | 32 | 10/10 | 201.2 | 200.0 | - | 32 | - | none | 10 | 0 |',
+  );
   expect(unlimited.markdown).toContain('has no slot standard');
   refunds[3] = row({ outcome: 'refunded', claimed: false });
   expect(report([result({ condition: 'lost-3', rows: refunds })]).passed).toBe(false);
@@ -119,7 +126,8 @@ test('an attempt that stopped has failed once a purchase was accepted, and is no
     // Every saved purchase had settled, and the run still did not end by itself.
     expect(judge(result({ slotMs, rows: result().rows.slice(5), finished: false }))).toBe('failed');
   }
-  expect(judge(result({ rows: [open] }))).toBe('failed');
+  // A run that ended by itself fails too, however long its slots were.
+  for (const slotMs of [201, 400]) expect(judge(result({ slotMs, rows: [open] }))).toBe('failed');
   const cancelled = report([result({ rows: [row(), open], finished: false }), result({ attempt: 2 })]);
   expect(cancelled.passed).toBe(false);
   expect(cancelled.markdown).toContain('| failed, stopped early |');
@@ -136,6 +144,65 @@ test('the report names missing conditions and the overall result', () => {
   expect(report([result()], ['idle']).markdown).toContain(
     '**Overall result: passed.** Conditions without a result: none.',
   );
+});
+
+test('a purchase above the limit fails its condition even if the slots were too long', () => {
+  const long = (adjusted: number) =>
+    row({ finalized: 102, landed: 100 + adjusted, elapsedMs: adjusted * 260 });
+  const withOne = (condition: 'idle' | 'lost-2' | 'slow', adjusted: number) =>
+    judge(result({ condition, slotMs: 215, rows: [long(adjusted), row()] }));
+  expect(withOne('idle', 48)).toBe('not valid');
+  expect(withOne('idle', 49)).toBe('failed');
+  expect(withOne('lost-2', 72)).toBe('not valid');
+  expect(withOne('lost-2', 73)).toBe('failed');
+  // Without a limit, the slots decide nothing.
+  expect(withOne('slow', 95)).toBe('not valid');
+});
+
+test('the first run keeps its own rules for an attempt that stopped between purchases', () => {
+  const stopped = result({
+    condition: 'lost-3',
+    slotMs: 215,
+    rows: [row(), row()],
+    finished: false,
+    stopped: 'Blockhash not found',
+  });
+  expect(judge(stopped)).toBe('failed');
+  const first = { ...stopped, judgedBy: 'e25c183' } as const;
+  expect(judge(first)).toBe('not valid');
+  // A purchase that was accepted without a row is never lost.
+  expect(judge({ ...first, rows: [], acceptedUnsaved: true })).toBe('failed');
+  // With valid slots, the first rules fail a run that did not reach every purchase.
+  expect(judge({ ...first, slotMs: 201 })).toBe('failed');
+  const markdown = report([first]).markdown;
+  expect(markdown).toContain('| not valid, stopped early: Blockhash not found |');
+});
+
+test('only conditions without a valid attempt are measured again, and a failed one stops everything', () => {
+  const names = Object.keys(conditions) as Result['condition'][];
+  const all = names.map((condition) =>
+    result({
+      condition,
+      rows: Array.from({ length: conditions[condition].purchases }, () =>
+        row(condition === 'blocked' ? { outcome: 'refunded', claimed: true } : {}),
+      ),
+    }),
+  );
+  expect(remaining(all)).toEqual([]);
+  const slow = (name: string) => (item: Result) =>
+    item.condition === name ? { ...item, slotMs: 215 } : item;
+  const mixed = all.map(slow('slow')).map(slow('idle'));
+  expect(remaining(mixed)).toEqual(['idle', 'slow']);
+  const second = [...mixed, result({ attempt: 2, ticksPerSlot: 30 })];
+  expect(remaining(second)).toEqual(['slow']);
+  const both = report(second, names).markdown;
+  expect(both).toContain('| idle | 1 | 32 | 30/30 | 215.0 |');
+  expect(both).toContain('| idle | 2 | 30 | 30/30 | 201.2 |');
+  const late = Array.from({ length: 10 }, () => row({ landed: 300, elapsedMs: 200 * 200 }));
+  expect(() => remaining([...mixed, result({ condition: 'lost-1', rows: late })])).not.toThrow();
+  expect(() =>
+    remaining(mixed.map((item) => (item.condition === 'lost-1' ? { ...item, rows: late } : item))),
+  ).toThrow('Failed conditions: lost-1');
 });
 
 test('the 0.24-second condition is informative whatever it shows', () => {
@@ -160,7 +227,7 @@ test('only an invalid attempt can be repeated, and every attempt stays listed', 
   expect(repeated.passed).toBe(false);
   expect(repeated.markdown).toContain('| passed, does not count |');
   expect(run(good, failed).passed).toBe(true);
-  expect(run(invalid, good).markdown).toContain('### idle, attempt 1');
+  expect(run(invalid, good).markdown).toContain('### idle, attempt 1, 32 ticks per slot');
 });
 
 test('the fault proxy spoils only the armed requests and forwards the rest', async () => {

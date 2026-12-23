@@ -11,7 +11,6 @@ import {
   Connection,
   Keypair,
   PublicKey,
-  sendAndConfirmTransaction,
   SystemProgram,
   Transaction,
   type TransactionInstruction,
@@ -36,7 +35,7 @@ import { connectEcvrfChain, connectRpc, type RelayerChain } from './ecvrf-relaye
 import { createEcvrfSettler } from './ecvrf-settler';
 import { createEcvrfWatch } from './ecvrf-watch';
 import { startFaultRpc } from './fault-rpc';
-import { conditions, report, type ConditionName, type Result, type Row } from './settlement-slots';
+import { conditions, remaining, report, type ConditionName, type Result, type Row } from './settlement-slots';
 
 const INTERVAL_MS = 3_000;
 const PRICE = 120_000;
@@ -44,6 +43,31 @@ const DEPLOYMENT = 'a1'.repeat(32);
 const PURCHASE_TIMEOUT_MS = 180_000;
 
 type Observed = Pick<Row, 'readable' | 'built' | 'firstSend' | 'sends' | 'transactions'>;
+
+/**
+ * Send with a blockhash of its own. web3.js reuses one for 30 seconds, and with short slots that is longer
+ * than its 150 blocks. An error therefore means that the transaction did not land.
+ */
+async function sendFresh(connection: Connection, transaction: Transaction, signer: Keypair) {
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  transaction.recentBlockhash = blockhash;
+  transaction.lastValidBlockHeight = lastValidBlockHeight;
+  transaction.feePayer = signer.publicKey;
+  transaction.sign(signer);
+  // A preflight failure throws here, before the transaction is sent.
+  const signature = await connection.sendRawTransaction(transaction.serialize(), {
+    preflightCommitment: 'confirmed',
+  });
+  for (;;) {
+    // The height is read first, so a missing status after it is final.
+    const height = await connection.getBlockHeight('confirmed');
+    const { value } = await connection.getSignatureStatus(signature);
+    if (value?.err) throw new Error(`Transaction failed: ${JSON.stringify(value.err)}`);
+    if (value && value.confirmationStatus !== 'processed') return value.slot;
+    if (!value && height > lastValidBlockHeight) throw new Error('Transaction expired without landing');
+    await sleep(100);
+  }
+}
 
 /** Sample both slots faster than they change, independently of the settler's connection. */
 function sampleSlots(connection: Connection) {
@@ -93,6 +117,12 @@ function startLoad(connection: Connection, payer: Keypair) {
   );
   let running = true;
   let lamports = 0;
+  let recent = { blockhash: '', at: 0 };
+  async function blockhash() {
+    if (Date.now() - recent.at > 5_000)
+      recent = { blockhash: (await connection.getLatestBlockhash('confirmed')).blockhash, at: Date.now() };
+    return recent.blockhash;
+  }
   const lanes = Array.from({ length: 8 }, async () => {
     while (running) {
       const transfer = SystemProgram.transfer({
@@ -101,9 +131,13 @@ function startLoad(connection: Connection, payer: Keypair) {
         // A different amount makes every transaction unique within one blockhash.
         lamports: ++lamports,
       });
-      const transaction = new Transaction().add(transfer);
       try {
-        await connection.sendTransaction(transaction, [payer], { skipPreflight: true });
+        const transaction = new Transaction({
+          feePayer: payer.publicKey,
+          recentBlockhash: await blockhash(),
+        }).add(transfer);
+        transaction.sign(payer);
+        await connection.sendRawTransaction(transaction.serialize(), { skipPreflight: true });
       } catch {
         await sleep(100);
       }
@@ -119,11 +153,10 @@ function startLoad(connection: Connection, payer: Keypair) {
 
 async function prepare(connection: Connection, admin: Keypair, proverSeed: Uint8Array, quoteKey: Uint8Array) {
   const send = (...instructions: TransactionInstruction[]) =>
-    sendAndConfirmTransaction(
+    sendFresh(
       connection,
       new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_000_000 }), ...instructions),
-      [admin],
-      { commitment: 'confirmed', preflightCommitment: 'confirmed' },
+      admin,
     );
   const { publicKey } = admin;
   const signer = Keypair.fromSeed(quoteKey).publicKey;
@@ -210,7 +243,7 @@ function store(result: Result, output: string) {
 }
 
 async function measure(name: ConditionName, upstream: string, output: string) {
-  const { fault, purchases } = conditions[name];
+  const { fault, purchases, ticksPerSlot } = conditions[name];
   const direct = new Connection(upstream, 'confirmed');
   const genesisHash = await direct.getGenesisHash();
   const admin = Keypair.fromSecretKey(
@@ -220,14 +253,13 @@ async function measure(name: ConditionName, upstream: string, output: string) {
   await prepare(direct, admin, proverSeed, quoteKey);
   // The buyer pays for the transfers of the load condition too, so the settler's fee payer stays separate.
   const [buyer, feePayer] = [Keypair.generate(), Keypair.generate()];
-  await sendAndConfirmTransaction(
+  await sendFresh(
     direct,
     new Transaction().add(
       SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: buyer.publicKey, lamports: 5e9 }),
       SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: feePayer.publicKey, lamports: 1e9 }),
     ),
-    [admin],
-    { commitment: 'finalized' },
+    admin,
   );
 
   const proxy = startFaultRpc(upstream, fault);
@@ -294,8 +326,11 @@ async function measure(name: ConditionName, upstream: string, output: string) {
   const stopLoad = fault.kind === 'load' ? startLoad(direct, buyer) : async () => {};
 
   const rows: Row[] = [];
-  const save = (finished: boolean) =>
-    store({ condition: name, attempt, slotMs: slots.slotMs(), rows, finished }, output);
+  const save = (finished: boolean, stop: Pick<Result, 'stopped' | 'acceptedUnsaved'> = {}) =>
+    store(
+      { condition: name, attempt, ticksPerSlot, slotMs: slots.slotMs(), rows, finished, ...stop },
+      output,
+    );
   try {
     for (let i = 0; i < purchases; i++) {
       // Spread the purchases evenly over the three seconds between two passes.
@@ -316,12 +351,17 @@ async function measure(name: ConditionName, upstream: string, output: string) {
         quoteSigner: Keypair.fromSeed(quoteKey).publicKey,
       });
       proxy.arm();
-      const signature = await sendAndConfirmTransaction(direct, new Transaction().add(...purchase), [buyer], {
-        commitment: 'confirmed',
-        preflightCommitment: 'confirmed',
-      });
-      const status = await direct.getSignatureStatus(signature);
-      const accepted = status.value!.slot;
+      let accepted: number;
+      try {
+        accepted = await sendFresh(direct, new Transaction().add(...purchase), buyer);
+      } catch (error) {
+        // Every way out of `sendFresh` means that this purchase was not accepted. The ticket confirms it.
+        const acceptedUnsaved = (await direct.getAccountInfo(new PublicKey(ticket), 'confirmed')) !== null;
+        const text = error instanceof Error ? error.message : 'unknown';
+        const reason = text.split('\n').find((part) => part.startsWith('Message: ')) ?? text;
+        save(false, { stopped: `purchase ${i + 1} was not sent. ${reason.slice(0, 160)}`, acceptedUnsaved });
+        throw error;
+      }
       const until = Date.now() + PURCHASE_TIMEOUT_MS;
       // Saved now, so the purchase stays in the result if this process ends before its settlement.
       const measured = (landed: number | null, changes: Pick<Row, 'outcome' | 'claimed'>): Row => ({
@@ -374,21 +414,29 @@ function publish(results: Result[], output: string, expected: ConditionName[] = 
   process.exitCode = passed ? 0 : 1;
 }
 
+const readResults = (directory: string) =>
+  readdirSync(directory)
+    .filter((file) => file.endsWith('.json'))
+    .map((file) => JSON.parse(readFileSync(join(directory, file), 'utf8')) as Result);
+
 const [command, argument, output = '.demo/settlement-slots'] = Bun.argv.slice(2);
 if (command === 'run' && argument in conditions) {
   const url = new URL(process.env.ANCHOR_PROVIDER_URL ?? '');
   if (url.hostname !== '127.0.0.1') throw new Error('Use the local validator RPC');
   publish([await measure(argument as ConditionName, url.origin, output)], output);
 } else if (command === 'report') {
-  const order = Object.keys(conditions) as ConditionName[];
-  const results = readdirSync(argument)
-    .filter((file) => file.endsWith('.json'))
-    .map((file) => JSON.parse(readFileSync(join(argument, file), 'utf8')) as Result)
-    .toSorted((a, b) => order.indexOf(a.condition) - order.indexOf(b.condition));
-  publish(results, argument, order);
+  // Earlier attempts come first, and the report goes into the last directory.
+  const directories = Bun.argv.slice(3);
+  publish(directories.flatMap(readResults), directories.at(-1)!, Object.keys(conditions) as ConditionName[]);
+} else if (command === 'remaining') {
+  console.log(JSON.stringify(remaining(Bun.argv.slice(3).flatMap(readResults))));
 } else if (command === 'begin' && argument in conditions) {
   const condition = argument as ConditionName;
-  store({ condition, attempt, slotMs: null, rows: [], finished: false }, output);
+  const { ticksPerSlot } = conditions[condition];
+  store({ condition, attempt, ticksPerSlot, slotMs: null, rows: [], finished: false }, output);
 } else if (command === 'ticks' && argument in conditions) {
   console.log(conditions[argument as ConditionName].ticksPerSlot);
-} else throw new Error('Use begin or run <condition> [output], ticks <condition>, or report <directory>');
+} else
+  throw new Error(
+    'Use begin or run <condition> [output], ticks <condition>, or remaining or report <directories>',
+  );

@@ -1,6 +1,6 @@
 # Slots from purchase to settlement on local validators. Runs when a pull request gets the label
 # measure-settlement. It is not a required check and uses no secret. To measure one condition again, rerun
-# only its job. The report then lists both attempts.
+# only its job. The report lists every attempt, also those of the first run in docs/settlement-slots.
 name: Measure settlement
 on:
   pull_request:
@@ -16,6 +16,8 @@ jobs:
     if: github.event.label.name == 'measure-settlement'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      conditions: ${{ steps.remaining.outputs.conditions }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -24,6 +26,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.4
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # It stops here once a condition has failed.
+      - name: List the conditions without a valid attempt
+        id: remaining
+        run: |
+          conditions=$(bun scripts/measure-settlement.ts remaining docs/settlement-slots)
+          echo "conditions=$conditions" >> "$GITHUB_OUTPUT"
       - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b
       - name: Install Agave 4.4.2
         run: |
@@ -50,12 +59,13 @@ jobs:
           overwrite: true
   measure:
     needs: build
+    if: needs.build.outputs.conditions != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        condition: [idle, idle-devnet, load, lost-1, lost-2, lost-3, limited, slow, restart, blocked]
+        condition: ${{ fromJSON(needs.build.outputs.conditions) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -78,8 +88,10 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Measure ${{ matrix.condition }}
         env:
-          MEASURE_ATTEMPT: ${{ github.run_attempt }}
-        run: bash scripts/measure-settlement.sh "${{ matrix.condition }}" slots
+          # The results in docs/settlement-slots are attempt 1.
+          EARLIER_ATTEMPTS: 1
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: MEASURE_ATTEMPT=$((EARLIER_ATTEMPTS + RUN_ATTEMPT)) bash scripts/measure-settlement.sh "${{ matrix.condition }}" slots
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -103,7 +115,7 @@ jobs:
           path: slots
           merge-multiple: true
       - name: List every purchase and apply the fixed limits
-        run: bun scripts/measure-settlement.ts report slots
+        run: bun scripts/measure-settlement.ts report docs/settlement-slots slots
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
