@@ -35,6 +35,7 @@ These modules carry a fixed purchase paid in SOL to its delivery, or to its refu
 | [ecvrf-watch.ts](../scripts/ecvrf-watch.ts) | When to run a pass, and when a pool can stop being watched. |
 | [settler/api.ts](../settler/api.ts) | Types of the Service Binding. Web copies this file. |
 | [settler/service.ts](../settler/service.ts), [guard.ts](../settler/guard.ts) | Reservations, automatic stops and resuming, without a Cloudflare API. |
+| [settler/feed.ts](../settler/feed.ts), [feed-socket.ts](../settler/feed-socket.ts) | WebSocket subscription to the pool, used after many unused reservations. |
 | [settler/store.ts](../settler/store.ts), [checks.ts](../settler/checks.ts) | SQLite state of the Durable Object, and the public files in R2. |
 | [settler/pool.ts](../settler/pool.ts), [worker.ts](../settler/worker.ts) | Durable Object and Worker entry points. |
 | [settler-secrets.ts](../scripts/settler-secrets.ts), [verify-prover-check.ts](../scripts/verify-prover-check.ts), [verify-rpc-history.ts](../scripts/verify-rpc-history.ts) | Store the worker's secrets without showing them, and check the stored seed and every read of the RPC. |
