@@ -165,12 +165,20 @@ const draws: Draw[] = JSON.parse(readFileSync(contractFixture, 'utf8'));
 edits.push([contractFixture, JSON.stringify(draws.map(rebuild), null, 2) + '\n']);
 
 // Every input has been checked before the first write, and a failed write leaves the tracked files as they were.
+let replaced = 0;
 try {
   for (const [path, contents] of edits) writeFileSync(path + '.tmp', contents);
+  for (const [path] of edits) {
+    renameSync(path + '.tmp', path);
+    replaced++;
+  }
 } catch (error) {
   for (const [path] of edits) rmSync(path + '.tmp', { force: true });
+  if (replaced)
+    console.error(
+      `${replaced} of ${edits.length} files already have the new program ID. Compare them with git diff and restore them before the next run.`,
+    );
   throw error;
 }
-for (const [path] of edits) renameSync(path + '.tmp', path);
 console.log(`Gacha program ID: ${current} -> ${next}`);
 console.log(edits.map(([path]) => `  ${path}`).join('\n'));

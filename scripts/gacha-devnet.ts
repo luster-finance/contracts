@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { dirname, resolve, sep } from 'node:path';
-import { mkdirSync, readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
+import { readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
 import { Connection, PublicKey } from '@solana/web3.js';
 import {
   deserializeAssetV1,
@@ -11,7 +11,7 @@ import { publicKey, lamports } from '@metaplex-foundation/umi';
 import clusters from '../client/clusters.json' with { type: 'json' };
 import { devnetApproval } from './deploy-gacha.ts';
 import { devnetPayer } from './devnet-payer.ts';
-import { createPool, seedCoins } from './gacha-pool.ts';
+import { checkInventory, createPool, openMintJournal, seedCoins } from './gacha-pool.ts';
 import {
   gachaProgram,
   poolAddress,
@@ -37,6 +37,16 @@ assert.ok(!extra.length && (spends || !approvedInventory), 'Too many arguments')
 // Refuse a missing hash before anything is read.
 const approval = spends ? devnetApproval(argument) : null;
 if (spends) assert.match(approvedInventory, /^[0-9a-f]{64}$/, 'Pass the approved inventory hash');
+const manifestPath = 'client/inventory-devnet.json';
+const manifest =
+  command !== 'metadata' && existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : null;
+// The addresses of the coins depend on the program ID, so the record of another program can never match.
+if (manifest)
+  assert.equal(
+    manifest.program,
+    gachaProgram.toBase58(),
+    `${manifestPath} records the coins of another program ID. Rename that record first. Nothing was sent`,
+  );
 type AssetRecord = {
   serial: number;
   asset: string;
@@ -132,12 +142,16 @@ assert.equal(new Set(rows.map((row) => row.name)).size, inventorySize);
 const root = rootAt[rootAt.length - 1].toString('hex');
 console.log('Verified', rows.length, 'metadata records and', media.size, 'images. Inventory hash:', root);
 if (command === 'metadata') process.exit(0);
+const plan = {
+  collection: { name: collectionMeta.data.name, uri: collectionMeta.uri },
+  coins: rows,
+  inventoryHash: spends ? approvedInventory : root,
+};
+checkInventory(plan);
 
 const c = new Connection(clusters.devnet.rpc, 'confirmed');
 assert.equal(await c.getGenesisHash(), clusters.devnet.genesisHash);
 assert.ok((await c.getAccountInfo(gachaProgram))?.executable);
-const manifestPath = 'client/inventory-devnet.json';
-const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : null;
 if (manifest) {
   assert.equal(root, manifest.inventoryHash);
   assert.equal(collectionMeta.metadataSha256, manifest.collectionMetadataSha256);
@@ -149,14 +163,7 @@ if (manifest) {
     assert.deepEqual(row, identity);
   }
 }
-// Each cluster and program has its own coins, so signatures of another deployment must not be reused.
-const journalPath = `.demo/inventory-mints/${clusters.devnet.genesisHash}-${gachaProgram}.json`;
-mkdirSync(dirname(journalPath), { recursive: true });
-const journal = existsSync(journalPath) ? JSON.parse(readFileSync(journalPath, 'utf8')) : {};
-const save = () => {
-  writeFileSync(journalPath + '.tmp', JSON.stringify(journal, null, 2));
-  renameSync(journalPath + '.tmp', journalPath);
-};
+const { signatures: journal, save } = openMintJournal('.demo', clusters.devnet.genesisHash, gachaProgram);
 const finalized = new Connection(clusters.devnet.rpc, 'finalized');
 const unpack = <T>(
   key: PublicKey | string,
@@ -188,11 +195,6 @@ async function checkCollection(minted: number) {
 }
 if (approval) {
   const admin = devnetPayer();
-  const plan = {
-    collection: { name: collectionMeta.data.name, uri: collectionMeta.uri },
-    coins: rows,
-    inventoryHash: approvedInventory,
-  };
   if (command === 'initialize') {
     const signature = await createPool(approval, admin, plan);
     if (signature) {

@@ -1,7 +1,10 @@
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Keypair } from '@solana/web3.js';
 import { devnetApproval } from './deploy-gacha.ts';
-import { createPool, inventoryHash, type PoolPlan, seedCoins } from './gacha-pool.ts';
+import { createPool, inventoryHash, openMintJournal, type PoolPlan, seedCoins } from './gacha-pool.ts';
 
 const admin = Keypair.generate();
 // Nothing listens on this port, so a check that passes ends in a connection error.
@@ -35,10 +38,29 @@ test('the approved coins pass this check', async () => {
   await expect(createPool(approval, admin, plan)).rejects.not.toThrow('not the approved inventory');
 });
 
-test.each(['initialize', 'seed'])('%s needs both approved hashes', (command) => {
-  const run = (...hashes: string[]) =>
-    Bun.spawnSync(['bun', '--env-file=/dev/null', 'scripts/gacha-devnet.ts', command, ...hashes]);
-  expect(run().stderr.toString()).toContain('Pass the approved SHA-256');
-  expect(run('ab'.repeat(32)).stderr.toString()).toContain('Pass the approved inventory hash');
-  expect(run('ab'.repeat(32), 'cd'.repeat(32), 'extra').stderr.toString()).toContain('Too many arguments');
+const folder = mkdtempSync(join(tmpdir(), 'luster-journal-'));
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+test('the signatures of another deployment are never read', () => {
+  const [program, another] = [Keypair.generate().publicKey, Keypair.generate().publicKey];
+  const records = join(folder, 'inventory-mints');
+  const other = JSON.stringify({ initialize: 'other pool', 1: 'other coin' });
+  const foreign = [
+    // The single file from before each deployment had its own.
+    join(folder, 'inventory-mints.json'),
+    join(records, `genesis-${another.toBase58()}.json`),
+    join(records, `another-${program.toBase58()}.json`),
+  ];
+  mkdirSync(records);
+  for (const path of foreign) writeFileSync(path, other);
+
+  const journal = openMintJournal(folder, 'genesis', program);
+  expect(journal.signatures).toEqual({});
+  journal.signatures[1] = 'own coin';
+  journal.save();
+
+  expect(openMintJournal(folder, 'genesis', program).signatures).toEqual({ 1: 'own coin' });
+  expect(openMintJournal(folder, 'genesis', another).signatures).toEqual(JSON.parse(other));
+  for (const path of foreign) expect(readFileSync(path, 'utf8')).toBe(other);
+  expect(readdirSync(records)).toHaveLength(3);
 });

@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const base = 'https://testnet.luster.finance/inventory';
 const directory = mkdtempSync(join(tmpdir(), 'luster-metadata-'));
@@ -35,21 +35,42 @@ function save(file: string, change: { name?: string; attributes?: Record<string,
   );
 }
 
-async function check() {
-  const run = Bun.spawn(['bun', 'scripts/gacha-devnet.ts', 'metadata', directory], {
+const script = resolve('scripts/gacha-devnet.ts');
+const workspace = join(directory, 'workspace');
+const recordPath = join(workspace, 'client/inventory-devnet.json');
+const offline = join(directory, 'offline.ts');
+// The live metadata comes from the folder of this test, and every other request fails.
+writeFileSync(
+  offline,
+  `globalThis.fetch = async (uri) => {
+    if (!String(uri).startsWith('${base}/')) throw new Error('Blocked request to ' + uri);
+    const type = String(uri).endsWith('.webp') ? 'image/webp' : 'application/json';
+    const file = Bun.file(${JSON.stringify(directory)} + String(uri).slice(${base.length}));
+    return new Response(await file.arrayBuffer(), { headers: { 'content-type': type } });
+  };`,
+);
+
+/** Run the script without a key, in an empty folder and without a network. */
+async function run(...args: string[]) {
+  const child = Bun.spawn(['bun', '--env-file=/dev/null', '--preload', offline, script, ...args], {
+    cwd: workspace,
+    env: { PATH: process.env.PATH },
     stdout: 'pipe',
     stderr: 'pipe',
   });
   const [code, stdout, stderr] = await Promise.all([
-    run.exited,
-    new Response(run.stdout).text(),
-    new Response(run.stderr).text(),
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
   ]);
   return { code, stdout, stderr };
 }
+const check = () => run('metadata', directory);
 
 beforeEach(() => {
   mkdirSync(join(directory, 'images'), { recursive: true });
+  mkdirSync(join(workspace, 'client'), { recursive: true });
+  rmSync(recordPath, { force: true });
   writeFileSync(join(directory, 'images/coin.webp'), 'RIFF\0\0\0\0WEBP');
   save('collection', { name: 'Luster Coin Pack' });
   for (let serial = 1; serial <= 100; serial++) save(String(serial).padStart(2, '0'));
@@ -76,5 +97,38 @@ test.each([
   save(file, change);
   const { code, stderr } = await check();
   expect(stderr).toContain(message);
+  expect(code).not.toBe(0);
+});
+
+const program = 'ab'.repeat(32);
+
+test.each(['initialize', 'seed'])('%s needs both approved hashes', async (command) => {
+  const [none, one, three] = await Promise.all([
+    run(command),
+    run(command, program),
+    run(command, program, 'cd'.repeat(32), 'extra'),
+  ]);
+  expect(none.stderr).toContain('Pass the approved SHA-256');
+  expect(one.stderr).toContain('Pass the approved inventory hash');
+  expect(three.stderr).toContain('Too many arguments');
+});
+
+test.each(['initialize', 'seed'])('%s compares the live metadata with the approved hash', async (command) => {
+  const approved = (await check()).stdout.trim().split(' ').at(-1)!;
+  const [other, same] = await Promise.all([
+    run(command, program, 'cd'.repeat(32)),
+    run(command, program, approved),
+  ]);
+  expect(other.stderr).toContain('not the approved inventory');
+  expect(other.code).not.toBe(0);
+  // The approved coins get as far as the first request to Devnet.
+  expect(same.stderr).toContain('Blocked request to https://api.devnet.solana.com');
+  expect(same.stderr).not.toContain('not the approved inventory');
+});
+
+test.each(['initialize', 'seed', 'verify'])('%s stops at the record of another program', async (command) => {
+  writeFileSync(recordPath, JSON.stringify({ program: '11111111111111111111111111111111' }));
+  const { code, stderr } = await run(command, ...(command === 'verify' ? [] : [program, program]));
+  expect(stderr).toContain('records the coins of another program ID. Rename that record first');
   expect(code).not.toBe(0);
 });
