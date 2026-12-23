@@ -1,4 +1,4 @@
-/** Fixed before any value was measured, at 10:10 JST on 2026-12-23. The limits do not follow the results. */
+/** Both rules were fixed before any value was measured, on 2026-12-23. They do not follow the results. */
 export const rule = {
   decidedAt: '2026-12-23 10:10 JST',
   formula: 'adjusted = total - finality + 2',
@@ -6,8 +6,20 @@ export const rule = {
   lostSendsLimit: 72,
 } as const;
 
+/** A slower slot makes the three-second interval count fewer slots, so the result would look better. */
+export const validity = {
+  decidedAt: '2026-12-23 10:34 JST',
+  averageSlotMs: 210,
+  purchaseSlotMs: 240,
+  /** A condition that was not valid may be measured again twice. */
+  attempts: 3,
+} as const;
+
 /** The finality delay of the public clusters, in slots. */
 const CLUSTER_FINALITY = 2;
+const NOMINAL_SLOT_MS = 200;
+/** A count that differs this much from the elapsed time gets a reason. */
+const NOTABLE_DIFFERENCE = 0.1;
 
 export type Fault =
   | { kind: 'none' }
@@ -29,7 +41,8 @@ export type Condition = {
   fault: Fault;
   /** The most adjusted slots that pass, or null when only the final states count. */
   limit: number | null;
-  expected: 'settled' | 'refunded' | 'either';
+  /** Null for a condition that is only informative and neither passes nor fails. */
+  expected: 'settled' | 'refunded' | 'either' | null;
 };
 
 const settled = (purchases: number, fault: Fault, limit: number): Condition => ({
@@ -49,8 +62,8 @@ const finished = (purchases: number, fault: Fault): Condition => ({
 
 export const conditions = {
   idle: settled(30, { kind: 'none' }, rule.normalLimit),
-  /** Closer to the current length of a Devnet slot. For information only. */
-  'idle-devnet': { ...finished(30, { kind: 'none' }), ticksPerSlot: 38 },
+  /** Closer to the current length of a Devnet slot. */
+  'idle-devnet': { ...finished(30, { kind: 'none' }), ticksPerSlot: 38, expected: null },
   load: settled(30, { kind: 'load' }, rule.normalLimit),
   'lost-1': settled(10, { kind: 'drop', count: 1 }, rule.lostSendsLimit),
   'lost-2': settled(10, { kind: 'drop', count: 2 }, rule.lostSendsLimit),
@@ -68,6 +81,8 @@ export type Row = {
   accepted: number;
   /** The finalized slot reached the purchase. */
   finalized: number | null;
+  /** The last sample before that, so the wait is overstated by less than the difference. */
+  notYetFinalized: number | null;
   /** The settler read the finalized purchase. */
   readable: number | null;
   /** The settlement was proved, built and signed. */
@@ -75,6 +90,8 @@ export type Row = {
   firstSend: number | null;
   /** Slot that holds the settlement or the refund. */
   landed: number | null;
+  /** Wall-clock time from the accepted slot to the landed one. */
+  elapsedMs: number | null;
   outcome: 'settled' | 'refunded' | 'pending';
   /** The refunded principal reached the buyer. */
   claimed: boolean;
@@ -82,17 +99,22 @@ export type Row = {
   transactions: number;
 };
 
-export type Result = { condition: ConditionName; slotMs: number; rows: Row[] };
+/** One run of one condition. `attempt` is the attempt of the workflow run. */
+export type Result = { condition: ConditionName; attempt: number; slotMs: number; rows: Row[] };
 
-export function slotsOf({ accepted, finalized, landed }: Row) {
+export function slotsOf({ accepted, finalized, landed, elapsedMs }: Row) {
   const total = landed === null ? null : landed - accepted;
   const finality = finalized === null ? null : finalized - accepted;
   const adjusted = total === null || finality === null ? null : total - finality + CLUSTER_FINALITY;
-  return { total, finality, adjusted };
+  const slotMs = total && elapsedMs !== null ? elapsedMs / total : null;
+  /** The elapsed time in slots of 0.2 seconds. For reference only. */
+  const nominal = elapsedMs === null ? null : Math.round(elapsedMs / NOMINAL_SLOT_MS);
+  return { total, finality, adjusted, slotMs, nominal };
 }
 
 /** Why a purchase fails its condition, or null. */
 export function failureOf(row: Row, condition: Condition) {
+  if (condition.expected === null) return null;
   if (row.outcome === 'pending') return 'unresolved';
   if (row.outcome === 'refunded' && !row.claimed) return 'unclaimed';
   if (condition.expected !== 'either' && row.outcome !== condition.expected) return row.outcome;
@@ -102,65 +124,152 @@ export function failureOf(row: Row, condition: Condition) {
   return adjusted > condition.limit ? `over ${condition.limit}` : null;
 }
 
+export type Verdict = 'passed' | 'failed' | 'not valid' | 'informative';
+
+export function judge({ condition: name, slotMs, rows }: Result): Verdict {
+  const condition: Condition = conditions[name];
+  if (condition.expected === null) return 'informative';
+  const lengths = rows.map((row) => slotsOf(row).slotMs).filter((ms) => ms !== null);
+  if (!(slotMs <= validity.averageSlotMs) || lengths.some((ms) => ms > validity.purchaseSlotMs))
+    return 'not valid';
+  // A run that stopped early must not pass on the purchases it did complete.
+  const complete = rows.length === condition.purchases;
+  return complete && rows.every((row) => failureOf(row, condition) === null) ? 'passed' : 'failed';
+}
+
+/** The first valid attempt decides, so a failed condition cannot be repeated until it passes. */
+export function decide(results: Result[]) {
+  const ordered = results.toSorted((a, b) => a.attempt - b.attempt);
+  return ordered.slice(0, validity.attempts).find((result) => judge(result) !== 'not valid') ?? null;
+}
+
 const cell = (value: number | string | null) => String(value ?? '-');
+const ms = (value: number | null) => value?.toFixed(1) ?? null;
 const largest = (values: (number | null)[]) => {
   const known = values.filter((value) => value !== null);
   return known.length ? Math.max(...known) : null;
 };
+const line = (values: (number | string | null)[]) => `| ${values.map(cell).join(' | ')} |`;
+
+/** Explain a count that the elapsed time does not support. */
+function difference({ total, nominal, slotMs }: ReturnType<typeof slotsOf>) {
+  if (!total || nominal === null || slotMs === null) return '';
+  if (Math.abs(nominal - total) <= total * NOTABLE_DIFFERENCE) return '';
+  return `slots took ${slotMs.toFixed(0)} ms instead of ${NOMINAL_SLOT_MS}`;
+}
+
+function rowLine(row: Row, index: number, condition: Condition) {
+  const since = (slot: number | null) => (slot === null ? null : slot - row.accepted);
+  const slots = slotsOf(row);
+  const wait = slots.finality === null ? null : `${since(row.notYetFinalized) ?? '?'}–${slots.finality}`;
+  return line([
+    index + 1,
+    row.ticket,
+    slots.total,
+    slots.finality,
+    slots.adjusted,
+    wait,
+    ms(slots.slotMs),
+    slots.nominal,
+    since(row.readable),
+    since(row.built),
+    since(row.firstSend),
+    row.outcome,
+    row.sends,
+    row.transactions,
+    [failureOf(row, condition), difference(slots)].filter(Boolean).join('. '),
+  ]);
+}
 
 export function report(results: Result[]) {
+  const names = (Object.keys(conditions) as ConditionName[]).filter((name) =>
+    results.some(({ condition }) => condition === name),
+  );
   const summary: string[] = [];
   const details: string[] = [];
-  let failed = 0;
-  for (const { condition: name, slotMs, rows } of results) {
+  let passed = names.length > 0;
+  for (const name of names) {
     const condition: Condition = conditions[name];
-    const failures = rows.map((row) => failureOf(row, condition));
-    // A run that stopped early must not pass on the purchases it did complete.
-    const missing = condition.purchases - rows.length;
-    const count = failures.filter(Boolean).length + missing;
-    failed += count;
-    const slots = rows.map(slotsOf);
-    const settledSlots = slots.filter((_, i) => rows[i].outcome === 'settled');
-    summary.push(
-      `| ${[
-        name,
-        `${rows.length}/${condition.purchases}`,
-        slotMs.toFixed(1),
-        cell(largest(settledSlots.map(({ total }) => total))),
-        cell(largest(slots.map(({ finality }) => finality))),
-        cell(largest(settledSlots.map(({ adjusted }) => adjusted))),
-        condition.limit ?? 'none',
-        rows.filter(({ outcome }) => outcome === 'refunded').length,
-        count,
-      ].join(' | ')} |`,
-    );
-    details.push(
-      `### ${name}`,
-      '',
-      '| # | Ticket | Total | Finality | Adjusted | Readable | Built | First send | Outcome | Sends | Transactions | Failure |',
-      '| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- |',
-      ...rows.map((row, i) => {
-        const since = (slot: number | null) => (slot === null ? null : slot - row.accepted);
-        const { total, finality, adjusted } = slots[i];
-        const values = [i + 1, row.ticket, total, finality, adjusted];
-        values.push(since(row.readable), since(row.built), since(row.firstSend));
-        values.push(row.outcome, row.sends, row.transactions, failures[i] ?? '');
-        return `| ${values.map(cell).join(' | ')} |`;
-      }),
-      '',
-    );
+    const attempts = results
+      .filter((result) => result.condition === name)
+      .toSorted((a, b) => a.attempt - b.attempt);
+    const deciding = decide(attempts);
+    const verdict = deciding ? judge(deciding) : 'not valid';
+    if (verdict !== 'passed' && verdict !== 'informative') passed = false;
+    for (const result of attempts) {
+      const { attempt, slotMs, rows } = result;
+      const slots = rows.map(slotsOf);
+      const landed = slots.filter((_, i) => rows[i].outcome === 'settled');
+      summary.push(
+        line([
+          name,
+          attempt,
+          `${rows.length}/${condition.purchases}`,
+          ms(slotMs),
+          ms(largest(slots.map((slot) => slot.slotMs))),
+          largest(landed.map(({ total }) => total)),
+          largest(slots.map(({ finality }) => finality)),
+          largest(landed.map(({ adjusted }) => adjusted)),
+          condition.limit ?? 'none',
+          rows.filter(({ outcome }) => outcome === 'refunded').length,
+          rows.filter((row) => failureOf(row, condition)).length + condition.purchases - rows.length,
+          result === deciding || !deciding ? judge(result) : `${judge(result)}, does not count`,
+        ]),
+      );
+      details.push(
+        `### ${name}, attempt ${attempt}`,
+        '',
+        line([
+          '#',
+          'Ticket',
+          'Total',
+          'Finality',
+          'Adjusted',
+          'Finality window',
+          'ms per slot',
+          'Slots of 0.2 s',
+          'Readable',
+          'Built',
+          'First send',
+          'Outcome',
+          'Sends',
+          'Transactions',
+          'Notes',
+        ]),
+        line(Array.from({ length: 15 }, () => '---')),
+        ...rows.map((row, i) => rowLine(row, i, condition)),
+        '',
+      );
+    }
   }
   return {
-    passed: failed === 0 && results.length > 0,
+    passed,
     markdown: [
       '## Slots from purchase to settlement',
       '',
       `Rule fixed at ${rule.decidedAt}, before any measurement: \`${rule.formula}\`. The finality wait is measured for each purchase. Limits: ${rule.normalLimit} normally, ${rule.lostSendsLimit} after one or two lost sends.`,
       '',
-      'A condition with the limit `none` has no slot standard. It passes when every purchase ends as a settlement, or as a refund whose principal was claimed. Its slot numbers are for information.',
+      `Validity fixed at ${validity.decidedAt}, before any measurement: a condition counts only if its slots last ${validity.averageSlotMs / 1_000} seconds or less on average, and no purchase saw slots longer than ${validity.purchaseSlotMs / 1_000} seconds. A condition that is not valid is measured again at most twice. The first valid attempt decides, and every attempt stays listed.`,
       '',
-      '| Condition | Purchases | ms per slot | Largest total | Largest finality | Largest adjusted | Limit | Refunded | Failures |',
-      '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+      'A condition with the limit `none` has no slot standard. It passes when every purchase ends as a settlement, or as a refund whose principal was claimed. `idle-devnet` is informative and neither passes nor fails.',
+      '',
+      'The run covers the settler without the public record, the stop conditions and the Cloudflare alarm. With one RPC, or after a 429, the deployed worker sends more requests and can be slower. `Finality` is the slot at which the finality was noticed. `Finality window` starts at the sample before it.',
+      '',
+      line([
+        'Condition',
+        'Attempt',
+        'Purchases',
+        'Average ms per slot',
+        'Longest ms per slot',
+        'Largest total',
+        'Largest finality',
+        'Largest adjusted',
+        'Limit',
+        'Refunded',
+        'Failures',
+        'Result',
+      ]),
+      line(Array.from({ length: 12 }, () => '---')),
       ...summary,
       '',
       ...details,

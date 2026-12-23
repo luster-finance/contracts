@@ -1,5 +1,6 @@
 # Slots from purchase to settlement on local validators. Runs when a pull request gets the label
-# measure-settlement. It is not a required check and uses no secret.
+# measure-settlement. It is not a required check and uses no secret. To measure one condition again, rerun
+# only its job. The report then lists both attempts.
 name: Measure settlement
 on:
   pull_request:
@@ -7,7 +8,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: measure-settlement-${{ github.event.pull_request.number }}
+  # Another label must not cancel a running measurement.
+  group: measure-settlement-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
   cancel-in-progress: true
 jobs:
   build:
@@ -15,14 +17,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version-file: .node-version
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.4
-      - uses: extractions/setup-just@v3
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b
       - name: Install Agave 4.4.2
         run: |
           cd "$RUNNER_TEMP"
@@ -55,11 +57,11 @@ jobs:
       matrix:
         condition: [idle, idle-devnet, load, lost-1, lost-2, lost-3, limited, slow, restart, blocked]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version-file: .node-version
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.4
       - name: Install Agave 4.4.2
@@ -75,11 +77,13 @@ jobs:
           path: target/deploy
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Measure ${{ matrix.condition }}
+        env:
+          MEASURE_ATTEMPT: ${{ github.run_attempt }}
         run: bash scripts/measure-settlement.sh "${{ matrix.condition }}" slots
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: settlement-slots-${{ matrix.condition }}
+          name: settlement-slots-${{ matrix.condition }}-${{ github.run_attempt }}
           path: slots/*.json
           overwrite: true
   report:
@@ -88,8 +92,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile --ignore-scripts

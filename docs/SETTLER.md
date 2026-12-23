@@ -2,6 +2,8 @@
 
 `luster-settler` settles fixed-pool purchases paid in SOL. Web reserves each purchase through a Service Binding before it signs the quote. The worker has no route, no `workers.dev` address and no preview URL. [File map](STRUCTURE.md#fixed-pool-settlement-off-chain)
 
+Use it only while quotes go to a limited set of buyers. Fix [LUS-184](https://linear.app/luster-finance/issue/LUS-184) before everyone can request one.
+
 It decides nothing by the price of a purchase. The first Devnet price is 120,000 lamports.
 
 ## Interface for web
@@ -15,7 +17,7 @@ Bind `SETTLER` to service `luster-settler`, entrypoint `SettlerEntrypoint`. Copy
 | `stopped`, `refunded` | A purchase missed its deadline and was refunded. |
 | `stopped`, `limit` | A transaction failed too often, an operator set `MANUAL_STOP`, or the RPC requests of the day cannot carry one more purchase. |
 | `stopped`, `funds` | The fee payer holds less than 329,600 + 30,000 × (open reservations + unfinished tickets + 1) lamports. It opens again by itself after a top-up. |
-| `unavailable` | The RPC, a setting or an argument is unusable, or a purchase is unconfirmed after more than 72 slots. |
+| `unavailable` | The RPC, a setting or an argument is unusable, the pool registered another deployment ID or prover key, or a purchase is unconfirmed after more than 72 slots. |
 
 A reservation needs an expiry at most 120 seconds ahead and ends 30 seconds after it. A purchase and its reservation both count until then.
 
@@ -47,7 +49,12 @@ Variables in [settler/wrangler.jsonc](../settler/wrangler.jsonc):
 | `PRIORITY_FEE_DAILY_LAMPORTS` | Required, now 0. Limit for one UTC day. After it, transactions go out without a priority fee. |
 | `RESUME_STOP`, `MANUAL_STOP`, `REFUND_DRILL`, `PROVER_CHECK` | Described below. Empty means off. |
 
-An empty or wrong required setting refuses reservations and logs `invalid-setting` with its name.
+A wrong setting is logged as `invalid-setting` with its name, and reservations are refused. What happens to accepted purchases depends on the setting:
+
+| Wrong setting | Accepted purchases |
+| --- | --- |
+| `SETTLER_FEE_PAYER_KEY`, `SOLANA_RPC_URLS`, `SOLANA_GENESIS_HASH` | Nothing is sent until it is fixed. |
+| Any other one, also a typo in `MANUAL_STOP` or `REFUND_DRILL` | Refunded and claimed after the deadline, and not settled. |
 
 ### RPC URLs
 
@@ -65,19 +72,30 @@ Requests fail on a redirect, so a key never reaches another host. This needs the
 
 Every request counts for its RPC, also after a 429 or a timeout, and the count survives a restart. New reservations stop when fewer than 200 × (open reservations + unfinished tickets + 1) requests are left. Accepted purchases continue past the limit. The pool opens again at midnight UTC, unless a numbered stop is active.
 
-A refund with its claim and record needs about 77 requests, counted in [refund.harness.ts](../settler/refund.harness.ts). Watching one reservation adds up to 40. The rest of the 200 is left for retries.
+A refund with its claim and record needs about 75 requests, counted in [refund.harness.ts](../settler/refund.harness.ts). Watching one reservation adds up to 40. The rest of the 200 is left for retries.
 
 ## First deployment
 
-1. Deploy the worker. Without its secrets it refuses every reservation.
-2. Run `bun scripts/settler-secrets.ts ECVRF_PROVER_SEED SETTLER_FEE_PAYER_KEY`. It checks the Devnet genesis hash, stops if a secret already exists, passes each value to Wrangler on standard input and prints only names and public keys. Keep those lines.
-3. Store `SOLANA_RPC_URLS`. A public Devnet URL works first and can be replaced later.
-4. Set `PROVER_CHECK` to a new number and deploy. Within ten minutes the worker logs `prover-check` with a public key and a proof. Run `bun scripts/verify-prover-check.ts <public key> <number> <proof>`. The check needs no pool and cannot prove the input of a draw.
-5. Register that public key with `configure_ecvrf`. This cannot be undone.
-6. Fill in the remaining variables, fund the fee payer and deploy again.
-7. Before the real RPC key is stored, put a dummy key into the URL, in the form of the chosen provider, and confirm that neither the logs nor the traces in the Cloudflare dashboard show it. The local tests cover only what the worker writes itself.
+Run every command from the repository root with a Wrangler login for the right account. `W` stands for `bunx wrangler --config settler/wrangler.jsonc`.
 
-Bucket `luster-ecvrf-checks` holds the public files. `ecvrf-checks/` contains one record per draw and is never overwritten. Give that prefix an R2 bucket lock. `settler-state/` contains the state file of the pool and is replaced, so leave it unlocked.
+| Step | Command | It worked when |
+| --- | --- | --- |
+| 1. Create the bucket for the public files | `bunx wrangler r2 bucket create luster-ecvrf-checks` | `bunx wrangler r2 bucket list` shows it. |
+| 2. Lock the records against changes | `bunx wrangler r2 bucket lock add luster-ecvrf-checks records ecvrf-checks/ --retention-indefinite` | `bunx wrangler r2 bucket lock list luster-ecvrf-checks` shows the prefix `ecvrf-checks/`. Leave `settler-state/` unlocked, because the worker replaces that file. |
+| 3. Prove the lock | Run `echo 1 \| bunx wrangler r2 object put luster-ecvrf-checks/ecvrf-checks/lock-test --pipe --remote` twice | The first write succeeds and the second one fails. The test file stays, because the lock also prevents its deletion. |
+| 4. Deploy without secrets | `W deploy` | The output lists the cron trigger and no URL. The log then shows `invalid-setting`. |
+| 5. Generate and store both keys | `bun scripts/settler-secrets.ts ECVRF_PROVER_SEED SETTLER_FEE_PAYER_KEY` | It prints one line per secret with its name and public key. Keep both lines. It checks the Devnet genesis hash first and changes nothing if a secret already exists. |
+| 6. Test the log redaction | `W secret put SOLANA_RPC_URLS`, and enter a URL of the chosen provider with a made-up key | The made-up key appears neither in the logs nor in the traces of the Cloudflare dashboard after the next cron run. |
+| 7. Store the real RPC URL | `W secret put SOLANA_RPC_URLS`. A public Devnet URL works first. | `W secret list` shows three names. |
+| 8. Prove the stored seed | Set `PROVER_CHECK` to a new number and run `W deploy`. Then pass the three values of the log line `prover-check` to `bun scripts/verify-prover-check.ts <public key> <number> <proof>`. | It prints the public key of step 5. |
+| 9. Write the values to register | Set `ECVRF_DEPLOYMENT_ID` and `ECVRF_PUBLIC_KEY`, and commit them | The enrollment script compares both with this file. |
+| 10. Register them with the pool | `scripts/enroll-ecvrf.ts`, which comes with the change of the program ID | The transaction is final. **It cannot be repeated or undone.** |
+| 11. Fill in the rest and fund the fee payer | Set `SETTLER_FEE_PAYER_ADDRESS` and the remaining variables, send the approved amount to that address, and run `W deploy` | `invalid-setting` no longer appears, and `status` answers `open`. |
+| 12. Measure the CPU time | See below | Both values stay well below the limit. |
+
+A cron change reaches every location within 15 minutes, and the cron runs every ten minutes. Wait up to 25 minutes for a log line of step 4, 6 or 8 before you look for a fault.
+
+**CPU time.** The account uses Workers Paid, confirmed on 2026-12-23. `limits.cpu_ms` is 30,000. The proof and its two checks are JavaScript curve arithmetic, and the first purchase also derives up to 100 addresses. The time has not been measured. Before reservations open to buyers, read `cpuTimeMs` in Workers Logs for the cron run of step 8 and for the alarm that settles the first test purchase. Write both values here.
 
 ## Automatic stop and resume
 
@@ -88,11 +106,13 @@ Each incident has a number, a reason, a time and a ticket. All four appear in th
 1. Read the incidents in `settler-state/<genesis hash>/<program>/<pool>.json`.
 2. Find the cause. Compare the ticket's record in `ecvrf-checks/`.
 3. Set `RESUME_STOP` to the number of the latest incident and deploy.
-4. Confirm that the state file shows `open`, at the latest after ten minutes.
+4. Confirm that the state file shows `open`. The cron applies a deployment within ten minutes.
 
 An older number resumes nothing, so an incident that you have not read cannot be skipped. The number may stay in the configuration, because the next incident gets another one. Resuming a `limit` incident also lets its ticket try again. No key of the program's administrator is involved.
 
 The request limit is not an incident. It appears as `requestLimitSince` in the state file and as `request-limit` in the log, and it needs no resume.
+
+**Lost storage.** If the Durable Object loses its storage, stops and used drill numbers are gone, and reservations open again even while the state file still says `stopped`. Before anything else, set `MANUAL_STOP` to `1`, empty `REFUND_DRILL` and deploy. The worker finds pending purchases and unclaimed refunds on chain. It does not look for settled draws without a record. Compare the last state file with the chain before you end the manual stop.
 
 `MANUAL_STOP` set to `1` stops reservations until it is empty again. An automatic stop stays in place either way.
 
@@ -100,19 +120,34 @@ The request limit is not an incident. It appears as `requestLimitSince` in the s
 
 `REFUND_DRILL` is `<number>:<buyer>`. The worker withholds the settlement of the first purchase that this buyer makes after the setting is deployed. The refund, the claim and the automatic stop then work as usual.
 
-The drill exists to rehearse what a buyer sees when a settlement does not arrive, which cannot be caused reliably from outside. It also shows that the operator can withhold a settlement. Use it only for that rehearsal on Devnet. The worker does not start with this setting on another public cluster. The log line `refund-drill` and the field `drill` of the public record name the ticket. Each number works once, also after a restart.
+The drill exists to rehearse what a buyer sees when a settlement does not arrive, which cannot be caused reliably from outside. It also shows that the operator can withhold a settlement. Use it only for that rehearsal on Devnet. On another public cluster the setting is wrong. The drill is then off and reservations are refused. The log line `refund-drill` and the field `drill` of the public record name the ticket. Each number works once, also after a restart.
 
 ## Lost or leaked keys
 
 No copy of the prover seed is kept. The owner decided this, because a copy could compute draws in advance.
 
-| Event | Effect | Steps |
-| --- | --- | --- |
-| Prover seed lost | Every later purchase is refunded. The registered public key cannot be replaced. | Set `MANUAL_STOP`. Open purchases refund themselves. Provision a new program ID and pool with a new seed. |
-| Prover seed leaked | Its holder can compute a result once the admission slot closes, and with a colluding block producer can choose one. It moves no asset and signs no quote. | Set `MANUAL_STOP` and let open purchases settle. Then delete the secret and provision a new program ID and pool. |
-| Fee payer key lost | Settlements and refunds stop. Anyone can still refund and claim, because neither needs the buyer or the operator. | Set `MANUAL_STOP`. Store a new key under the same name, update `SETTLER_FEE_PAYER_ADDRESS`, fund it and deploy. |
-| Fee payer key leaked | Its balance can be stolen. Prizes and refunds go to the addresses on the ticket. | As above. Move the remaining balance first. |
-| RPC key leaked | Someone else uses the quota. | Replace the key at the provider and store the new URL. |
+Nobody holds a copy of the fee payer key either. The worker cannot show or export it.
+
+| Event | Effect |
+| --- | --- |
+| Prover seed lost | Nothing can be settled. Accepted purchases are refunded, and reservations are refused. |
+| Prover seed leaked | Its holder can compute a result once the admission slot closes, and with a colluding block producer can choose one. It moves no asset and signs no quote. |
+| Fee payer key lost | The worker sends nothing. Anyone can still refund and claim, because neither needs the buyer or the operator. |
+| Fee payer key leaked | Its balance can be stolen, and the operator cannot move it away, at most 829,600 lamports. Prizes and refunds go to the addresses on the ticket. |
+| RPC key leaked | Someone else uses the quota. |
+
+**Replace the prover seed.** The pool registers its public key once, so another seed needs a new program ID, a new pool and a new first deployment. Set `MANUAL_STOP` to `1` and deploy. After a leak, let the accepted purchases settle first. Then run `W secret delete ECVRF_PROVER_SEED`.
+
+**Replace the fee payer key.**
+
+1. Set `MANUAL_STOP` to `1` and run `W deploy`. The state file shows `manualStopSince`.
+2. Wait until no accepted purchase is open. The queue of the pool has no pending ticket, and the last record is published. After a loss, refund and claim them from another wallet instead.
+3. Run `W secret delete SETTLER_FEE_PAYER_KEY`. `W secret list` no longer shows it.
+4. Run `bun scripts/settler-secrets.ts SETTLER_FEE_PAYER_KEY`. It prints the new address.
+5. Set `SETTLER_FEE_PAYER_ADDRESS` to it, fund it and run `W deploy`. `invalid-setting` no longer appears.
+6. Empty `MANUAL_STOP` and run `W deploy`. `status` answers `open`.
+
+**Replace the RPC key.** Create a new one at the provider, run `W secret put SOLANA_RPC_URLS` and revoke the old one.
 
 The settlement of a purchase must happen within 96 slots, so a purchase that is open during any of these steps may end as a refund.
 
@@ -120,4 +155,4 @@ The settlement of a purchase must happen within 96 slots, so a purchase that is 
 
 `bun run test:settler` runs the bundled worker in `workerd` with a stand-in for web and for the RPC. It carries the recorded purchase through a settlement and through a refund drill, and covers the alarm, a restart that keeps the storage, the conditional R2 write and the log lines. `scripts/wrangler-local.sh` keeps Wrangler's files inside `.demo/`. After a change to `settler/wrangler.jsonc`, run `bun run generate:settler-types`.
 
-The label `measure-settlement` on a pull request measures the slots from purchase to settlement on local validators. [Conditions and limits](../scripts/settlement-slots.ts)
+The label `measure-settlement` on a pull request measures the slots from purchase to settlement on local validators. [Conditions and limits](../scripts/settlement-slots.ts) To repeat one condition whose slots were too long, rerun only its job. The report keeps every attempt, and the first valid one decides. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally.

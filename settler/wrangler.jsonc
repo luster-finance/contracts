@@ -8,6 +8,7 @@
   // Reached only through web's Service Binding. There is no route.
   "workers_dev": false,
   "preview_urls": false,
+  "limits": { "cpu_ms": 30000 },
   "triggers": { "crons": ["*/10 * * * *"] },
   "durable_objects": { "bindings": [{ "name": "POOL_SETTLER", "class_name": "PoolSettler" }] },
   "migrations": [{ "tag": "pool-settler", "new_sqlite_classes": ["PoolSettler"] }],

@@ -66,6 +66,15 @@ function sampleSlots(connection: Connection) {
     now: () => samples.at(-1)?.processed ?? null,
     /** The processed slot when the finalized slot first reached `slot`. */
     whenFinalized: (slot: number) => samples.find(({ finalized }) => finalized >= slot)?.processed ?? null,
+    /** The processed slot in the last sample before that. */
+    beforeFinalized: (slot: number) =>
+      samples.findLast(({ finalized }) => finalized < slot)?.processed ?? null,
+    /** Milliseconds between the first samples that reached two slots. */
+    elapsed(from: number, to: number) {
+      const at = (slot: number) => samples.find(({ processed }) => processed >= slot)?.at;
+      const [start, end] = [at(from), at(to)];
+      return start === undefined || end === undefined ? null : end - start;
+    },
     slotMs() {
       const [first, last] = [samples[0], samples.at(-1)!];
       return (last.at - first.at) / (last.processed - first.processed);
@@ -194,6 +203,7 @@ function startHost(database: string, chain: RelayerChain) {
 
 async function measure(name: ConditionName, upstream: string, output: string) {
   const { fault, purchases } = conditions[name];
+  const attempt = Number(process.env.MEASURE_ATTEMPT ?? 1);
   const direct = new Connection(upstream, 'confirmed');
   const genesisHash = await direct.getGenesisHash();
   const admin = Keypair.fromSecretKey(
@@ -278,8 +288,8 @@ async function measure(name: ConditionName, upstream: string, output: string) {
 
   const rows: Row[] = [];
   const save = (): Result => {
-    const result = { condition: name, slotMs: slots.slotMs(), rows };
-    writeFileSync(join(output, `${name}.json`), JSON.stringify(result, null, 2));
+    const result = { condition: name, attempt, slotMs: slots.slotMs(), rows };
+    writeFileSync(join(output, `${name}-${attempt}.json`), JSON.stringify(result, null, 2));
     return result;
   };
   try {
@@ -322,6 +332,8 @@ async function measure(name: ConditionName, upstream: string, output: string) {
         ticket,
         accepted,
         finalized: slots.whenFinalized(accepted),
+        notYetFinalized: slots.beforeFinalized(accepted),
+        elapsedMs: landed === null ? null : slots.elapsed(accepted, landed),
         ...observe(ticket),
         landed,
         outcome: job?.outcome ?? 'pending',

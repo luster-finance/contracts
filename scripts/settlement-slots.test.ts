@@ -1,15 +1,26 @@
 import { expect, test } from 'bun:test';
 import { startFaultRpc } from './fault-rpc';
-import { conditions, failureOf, report, rule, slotsOf, type Row } from './settlement-slots';
+import {
+  conditions,
+  failureOf,
+  judge,
+  report,
+  rule,
+  slotsOf,
+  type Result,
+  type Row,
+} from './settlement-slots';
 
 const row = (changes: Partial<Row> = {}): Row => ({
   ticket: 'ticket',
   accepted: 100,
   finalized: 132,
+  notYetFinalized: 131,
   readable: 140,
   built: 142,
   firstSend: 143,
   landed: 145,
+  elapsedMs: 45 * 200,
   outcome: 'settled',
   claimed: false,
   sends: 1,
@@ -24,9 +35,9 @@ test('the finality wait of each purchase is replaced with two slots', () => {
     normalLimit: 48,
     lostSendsLimit: 72,
   });
-  expect(slotsOf(row())).toEqual({ total: 45, finality: 32, adjusted: 15 });
-  expect(slotsOf(row({ finalized: 101 }))).toEqual({ total: 45, finality: 1, adjusted: 46 });
-  expect(slotsOf(row({ landed: null }))).toEqual({ total: null, finality: 32, adjusted: null });
+  expect(slotsOf(row())).toEqual({ total: 45, finality: 32, adjusted: 15, slotMs: 200, nominal: 45 });
+  expect(slotsOf(row({ finalized: 101 }))).toMatchObject({ total: 45, finality: 1, adjusted: 46 });
+  expect(slotsOf(row({ landed: null }))).toMatchObject({ total: null, finality: 32, adjusted: null });
 });
 
 test('limits include their own value', () => {
@@ -48,20 +59,72 @@ test('a refund, a missing claim or an unresolved ticket fails where it should', 
   expect(failureOf(row({ finalized: null }), conditions.idle)).toBe('unmeasured');
 });
 
+const result = (changes: Partial<Result> = {}): Result => ({
+  condition: 'idle',
+  attempt: 1,
+  slotMs: 201.23,
+  rows: Array.from({ length: 30 }, () => row()),
+  ...changes,
+});
+
 test('the report lists every purchase and fails an incomplete or empty run', () => {
-  const rows = Array.from({ length: 30 }, () => row());
-  const complete = report([{ condition: 'idle', slotMs: 201.23, rows }]);
+  const complete = report([result()]);
   expect(complete.passed).toBe(true);
-  expect(complete.markdown).toContain('| idle | 30/30 | 201.2 | 45 | 32 | 15 | 48 | 0 | 0 |');
-  expect(complete.markdown).toContain('2026-12-23 10:10 JST');
-  expect(complete.markdown.match(/\| ticket \| 45 \| 32 \| 15 \|/g)).toHaveLength(30);
-  expect(report([{ condition: 'idle', slotMs: 200, rows: rows.slice(1) }]).passed).toBe(false);
+  expect(complete.markdown).toContain(
+    '| idle | 1 | 30/30 | 201.2 | 200.0 | 45 | 32 | 15 | 48 | 0 | 0 | passed |',
+  );
+  for (const decided of ['2026-12-23 10:10 JST', '2026-12-23 10:34 JST'])
+    expect(complete.markdown).toContain(decided);
+  expect(complete.markdown.match(/\| ticket \| 45 \| 32 \| 15 \| 31–32 \| 200.0 \| 45 \|/g)).toHaveLength(30);
+  expect(report([result({ rows: result().rows.slice(1) })]).passed).toBe(false);
   expect(report([]).passed).toBe(false);
-  const refunds = Array.from({ length: 10 }, () => row({ outcome: 'refunded', claimed: true, landed: 200 }));
-  const unlimited = report([{ condition: 'lost-3', slotMs: 200, rows: refunds }]);
+});
+
+test('a condition without a slot standard says so and still needs final states', () => {
+  const refunds = Array.from({ length: 10 }, () => row({ outcome: 'refunded', claimed: true }));
+  const unlimited = report([result({ condition: 'lost-3', rows: refunds })]);
   expect(unlimited.passed).toBe(true);
-  expect(unlimited.markdown).toContain('| lost-3 | 10/10 | 200.0 | - | 32 | - | none | 10 | 0 |');
+  expect(unlimited.markdown).toContain('| lost-3 | 1 | 10/10 | 201.2 | 200.0 | - | 32 | - | none | 10 | 0 |');
   expect(unlimited.markdown).toContain('has no slot standard');
+  refunds[3] = row({ outcome: 'refunded', claimed: false });
+  expect(report([result({ condition: 'lost-3', rows: refunds })]).passed).toBe(false);
+});
+
+test('long slots make a condition invalid, on average or for one purchase', () => {
+  const slow = (ms: number) => row({ elapsedMs: 45 * ms });
+  const withOne = (ms: number) => result({ rows: [slow(ms), ...result().rows.slice(1)] });
+  expect(judge(result({ slotMs: 210 }))).toBe('passed');
+  expect(judge(result({ slotMs: 210.1 }))).toBe('not valid');
+  expect(judge(withOne(240))).toBe('passed');
+  expect(judge(withOne(240.1))).toBe('not valid');
+  // Shorter slots only make the limit harder to meet.
+  expect(judge(result({ slotMs: 150 }))).toBe('passed');
+  expect(judge(result({ slotMs: Number.NaN }))).toBe('not valid');
+  expect(report([withOne(300)]).markdown).toContain('slots took 300 ms instead of 200');
+});
+
+test('the 0.24-second condition is informative whatever it shows', () => {
+  const rows = [row({ outcome: 'pending', landed: null, elapsedMs: null })];
+  const only = report([result({ condition: 'idle-devnet', slotMs: 300, rows })]);
+  expect(only.passed).toBe(true);
+  expect(only.markdown).toContain('| informative |');
+});
+
+test('only an invalid attempt can be repeated, and every attempt stays listed', () => {
+  const late = result().rows.with(0, row({ landed: 100 + 200, elapsedMs: 200 * 200 }));
+  const [invalid, failed, good] = [{ slotMs: 250 }, { rows: late }, {}];
+  const run = (...attempts: Partial<Result>[]) =>
+    report(attempts.map((changes, i) => result({ ...changes, attempt: i + 1 })));
+  expect(run(invalid, good).passed).toBe(true);
+  expect(run(invalid, invalid, good).passed).toBe(true);
+  expect(run(invalid, invalid, invalid).passed).toBe(false);
+  // The fourth attempt is one too many.
+  expect(run(invalid, invalid, invalid, good).passed).toBe(false);
+  const repeated = run(failed, good);
+  expect(repeated.passed).toBe(false);
+  expect(repeated.markdown).toContain('| passed, does not count |');
+  expect(run(good, failed).passed).toBe(true);
+  expect(run(invalid, good).markdown).toContain('### idle, attempt 1');
 });
 
 test('the fault proxy spoils only the armed requests and forwards the rest', async () => {
