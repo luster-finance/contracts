@@ -3,7 +3,7 @@
 | Program | Address | Role and cluster status |
 | --- | --- | --- |
 | Payments | `8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2` | Owns the paid configuration PDA. |
-| Gacha | `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` | Sealed inventory and weighted machines. |
+| Gacha | `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6` | Sealed inventory and weighted machines. |
 | Marketplace | `3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4` | Local genesis identity. Listing and offer PDAs have independent custody. [Account and authority guide](MARKETPLACE.md) |
 | Metaplex Core | `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d` | Owns the on-chain NFT accounts. Their Core data names the collector or escrow as asset owner. |
 

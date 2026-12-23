@@ -1,5 +1,5 @@
 {
-  "address": "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf",
+  "address": "GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6",
   "metadata": {
     "name": "gacha",
     "version": "0.1.0",
@@ -279,7 +279,7 @@
         },
         {
           "name": "program",
-          "address": "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf"
+          "address": "GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6"
         },
         {
           "name": "program_data"
@@ -407,7 +407,7 @@
         },
         {
           "name": "program",
-          "address": "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf"
+          "address": "GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6"
         },
         {
           "name": "program_data"
