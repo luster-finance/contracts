@@ -269,7 +269,7 @@ import { paidConfigAddress } from './client/payments.mjs';
 const connection = new Connection(clusters.devnet.rpc, 'finalized');
 const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
 const pool = await readPool(connection);
-if (!pool) throw new Error('The pool is not finalized');
+if (pool === null) throw new Error('The pool is not finalized');
 console.log({
   genesisHash: await connection.getGenesisHash(),
   program: gachaProgram.toBase58(),
@@ -316,7 +316,7 @@ import { ecvrfConfigAddress, poolAddress, readEcvrfDraw } from './client/gacha.m
 import { readEnrollment } from './scripts/enroll-ecvrf.ts';
 const connection = new Connection(clusters.devnet.rpc, 'finalized');
 const enrollment = await readEnrollment(connection);
-if (!enrollment) throw new Error('The registration is not finalized');
+if (enrollment === null) throw new Error('The registration is not finalized');
 console.log({ ...enrollment, ecvrfConfig: ecvrfConfigAddress(poolAddress).toBase58() });
 const { data } = await readEcvrfDraw(connection, { ticket: new PublicKey(process.argv[1]) });
 if (data.status !== 'settled') throw new Error('The purchase is ' + data.status);
