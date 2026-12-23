@@ -1,0 +1,284 @@
+import type { EcvrfAdmission } from '../client/gacha.mjs';
+import {
+  countFailure,
+  newJob,
+  planSettlement,
+  type Action,
+  type Attempt,
+  type ChainView,
+  type Purchase,
+  type Purpose,
+  type SettlementEvent,
+  type SettlementJob,
+  type SettlementLimits,
+  type SignatureView,
+  type SignedTransaction,
+  type TicketView,
+} from './ecvrf-settlement';
+
+/** An RPC read that did not answer. `reason` is a fixed word, because an RPC error can contain its URL. */
+export class RpcFailure extends Error {
+  readonly reason: 'rateLimit' | 'transport' | 'format';
+  constructor(reason: RpcFailure['reason']) {
+    super(`RPC read failed: ${reason}`);
+    this.reason = reason;
+  }
+}
+
+/** A transaction that cannot be built from what the RPC returned. It counts toward the failure limits. */
+export class BuildFailure extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`Transaction was not built: ${reason}`);
+    this.reason = reason;
+  }
+}
+
+export type SendResult =
+  | { status: 'accepted' }
+  /** The RPC says that this transaction was already processed. */
+  | { status: 'duplicate' }
+  /** Preflight failed, so this send did not leave the RPC. */
+  | { status: 'rejected'; reason: string }
+  /** Anything else, including a timeout. The transaction may have been sent. */
+  | { status: 'unknown'; reason: string };
+
+export type PurchaseView = { state: TicketView['state'] } & (
+  | { purchase: Purchase }
+  /** No transaction of the settler fits this ticket. */
+  | { unsupported: string; acceptedSlot: number | null }
+);
+
+/** What the settler needs from RPC, the SDK and the signer. Reads throw `RpcFailure`. */
+export interface SettlementChain {
+  /** Read the ticket and its record account. No transaction history is needed. */
+  readPurchase(ticket: string): Promise<PurchaseView>;
+  /** Read and verify the purchase transaction, which a proof depends on. */
+  readAdmission(ticket: string): Promise<{ admission: EcvrfAdmission; withheld: string | null }>;
+  readTicket(purchase: Purchase): Promise<TicketView>;
+  readStatuses(signatures: string[]): Promise<ReadonlyMap<string, SignatureView>>;
+  confirmedSlot(): Promise<number>;
+  finalizedBlockHeight(): Promise<number>;
+  /** The oldest unsettled ticket of the finalized fixed pool. */
+  queueHead(): Promise<string | null>;
+  /** Refunded tickets whose principal is still in escrow. A refund removes its ticket from the queue. */
+  unclaimedRefunds(): Promise<string[]>;
+  /** Null when the finalized ticket no longer needs the transaction. */
+  build(
+    purpose: Purpose,
+    purchase: Purchase,
+    /** `admission` is set for a settlement. */
+    options: { fromSlot: number; alternate: number; admission: EcvrfAdmission | null },
+  ): Promise<SignedTransaction | null>;
+  send(attempt: Attempt, options: { skipPreflight: boolean }): Promise<SendResult>;
+}
+
+export interface SettlementStore {
+  load(ticket: string): Promise<SettlementJob | null>;
+  /**
+   * Durably replace the job if the stored revision is `next.revision - 1`, or if nothing is stored and
+   * `next.revision` is 1. Returns false otherwise. A transaction is sent only after this returns true.
+   */
+  save(next: SettlementJob): Promise<boolean>;
+  /** Tickets whose job is not `finished`. */
+  unfinished(): Promise<string[]>;
+}
+
+export type Clock = { now(): number };
+
+export type SettlementProgress =
+  | { status: 'settled' | 'refunded' }
+  | { status: 'sent' | 'unconfirmed'; purpose: Purpose; signature: string }
+  | { status: 'rejected'; purpose: Purpose; signature: string; reason: string }
+  | { status: 'waiting'; for: Extract<Action, { do: 'wait' }>['for'] }
+  | { status: 'stopped'; purpose: Purpose; reason: string }
+  | { status: 'unavailable'; reason: string }
+  | { status: 'unsupported'; reason: string; acceptedSlot: number | null }
+  /** Another worker saved this ticket first. */
+  | { status: 'contended' };
+
+export type { SettlementEvent };
+
+type Ports = {
+  store: SettlementStore;
+  chain: SettlementChain;
+  clock: Clock;
+  limits: SettlementLimits;
+  report(event: SettlementEvent): void;
+  /** The refund drill that a new purchase belongs to. The store marks it used when it saves the job. */
+  drill?(purchase: Purchase): number | null;
+  /** False while a setting is wrong. Tickets are then refunded and not settled. */
+  canSettle?: boolean;
+};
+
+export const failureReason = (error: unknown) => (error instanceof RpcFailure ? error.reason : 'unexpected');
+
+export function createEcvrfSettler({ store, chain, clock, limits, report, drill, canSettle = true }: Ports) {
+  type Unsupported = Extract<SettlementProgress, { status: 'unsupported' }>;
+  const unsupported = new Map<string, { progress: Unsupported; until: number }>();
+
+  /** Save a change and return the stored job, or null when another worker was first. */
+  async function commit(job: SettlementJob) {
+    const next = { ...job, revision: job.revision + 1 };
+    return (await store.save(next)) ? next : null;
+  }
+
+  async function send(job: SettlementJob, attempt: Attempt, first: boolean): Promise<SettlementProgress> {
+    const { purpose, signature } = attempt;
+    const result = await chain.send(attempt, { skipPreflight: attempt.preflightPassed });
+    if (result.status === 'unknown') return { status: 'unconfirmed', purpose, signature };
+    if (result.status === 'rejected') {
+      const { reason } = result;
+      const rejected = { reason, slot: await chain.confirmedSlot(), maybeSent: !first };
+      await commit({ ...job, attempt: { ...attempt, rejected } });
+      return { status: 'rejected', purpose, signature, reason };
+    }
+    // If this save is lost, the next send only repeats the preflight.
+    if (!attempt.preflightPassed) await commit({ ...job, attempt: { ...attempt, preflightPassed: true } });
+    return result.status === 'duplicate' ? step(job.ticket) : { status: 'sent', purpose, signature };
+  }
+
+  async function readView({ purchase, attempt, past }: SettlementJob): Promise<ChainView> {
+    // A height read before the statuses proves that a missing signature has expired.
+    const finalizedBlockHeight = await chain.finalizedBlockHeight();
+    const signatures = [...past, ...(attempt ? [attempt] : [])].map(({ signature }) => signature);
+    const statuses = signatures.length ? await chain.readStatuses(signatures) : new Map();
+    const ticket = await chain.readTicket(purchase);
+    const confirmedSlot = await chain.confirmedSlot();
+    return { now: clock.now(), finalizedBlockHeight, statuses, ticket, confirmedSlot };
+  }
+
+  async function step(ticket: string): Promise<SettlementProgress> {
+    let job = await store.load(ticket);
+    if (!job) {
+      const known = unsupported.get(ticket);
+      if (known && clock.now() < known.until) return known.progress;
+      const found = await chain.readPurchase(ticket);
+      if ('unsupported' in found) {
+        const { unsupported: reason, acceptedSlot } = found;
+        const progress = { status: 'unsupported', reason, acceptedSlot } as const;
+        unsupported.set(ticket, { progress, until: clock.now() + limits.unsupportedCheckMs });
+        report({ code: 'unsupported', ticket, reason });
+        return progress;
+      }
+      job = newJob(found.purchase, drill?.(found.purchase) ?? null);
+      if (!(await store.save(job))) return { status: 'contended' };
+      if (job.drill !== null) report({ code: 'refund-drill', ticket, drill: job.drill });
+    }
+    if (job.finished && job.outcome) return { status: job.outcome };
+    if (clock.now() < job.retryAt) {
+      const purpose = job.outcome === 'refunded' ? 'claim' : 'refund';
+      const reason = job.failures[purpose]?.halted;
+      return reason ? { status: 'stopped', purpose, reason } : { status: 'waiting', for: 'retry' };
+    }
+
+    let chainView: ChainView;
+    try {
+      chainView = await readView(job);
+    } catch (error) {
+      const { attempt } = job;
+      if (!(error instanceof RpcFailure) || !attempt || attempt.rejected) throw error;
+      if (attempt.purpose === 'settle' && !canSettle) throw error;
+      // The same bytes can land at most once, so an RPC that refuses reads does not hold them back.
+      report({ code: 'unavailable', ticket, reason: error.reason });
+      return send(job, attempt, false);
+    }
+    const { ticket: view, now } = chainView;
+    const planned = planSettlement(job, chainView, limits, canSettle);
+    const { action } = planned;
+    if (action.do === 'send') return send(job, action.attempt, false);
+
+    let next = planned.job;
+    let progress: SettlementProgress;
+    const events = [...planned.events];
+    if (action.do === 'build' && action.purpose === 'settle' && !next.admission) {
+      // Read on every pass until it succeeds. The plan moves on to the refund at the deadline.
+      const { admission, withheld } = await chain.readAdmission(ticket);
+      const saved = await commit({ ...next, admission, withheld });
+      if (!saved) return { status: 'contended' };
+      if (withheld) {
+        report({ code: 'withheld', ticket, reason: withheld });
+        return { status: 'waiting', for: 'deadline' };
+      }
+      job = saved;
+      next = saved;
+    }
+    if (action.do === 'build') {
+      const { purpose, alternate } = action;
+      const { purchase, admission } = next;
+      try {
+        const signed = await chain.build(purpose, purchase, { fromSlot: view.slot, alternate, admission });
+        const late = purpose === 'settle' && (await chain.confirmedSlot()) >= purchase.deadlineSlot;
+        if (signed && !late) {
+          const attempt: Attempt = { ...signed, purpose, preflightPassed: false, rejected: null };
+          const saved = await commit({ ...next, attempt });
+          if (!saved) return { status: 'contended' };
+          events.forEach(report);
+          return await send(saved, attempt, true);
+        }
+        progress = { status: 'waiting', for: late ? 'deadline' : 'finality' };
+      } catch (error) {
+        if (!(error instanceof BuildFailure)) throw error;
+        const { reason } = error;
+        const counted = countFailure(next, { purpose, reason, charged: false }, now, limits);
+        next = counted.job;
+        events.push(...counted.events);
+        progress = { status: 'unavailable', reason };
+      }
+    } else if (action.do === 'done') progress = { status: next.outcome! };
+    else if (action.do === 'stop')
+      progress = { status: 'stopped', purpose: action.purpose, reason: action.reason };
+    else progress = { status: 'waiting', for: action.for };
+
+    if (next !== job && !(await commit(next))) return { status: 'contended' };
+    events.forEach(report);
+    return progress;
+  }
+
+  /** Move one ticket forward by at most one transaction. Call it again until it is settled or refunded. */
+  async function advance(ticket: string): Promise<SettlementProgress> {
+    try {
+      return await step(ticket);
+    } catch (error) {
+      const reason = failureReason(error);
+      report({ code: 'unavailable', ticket, reason });
+      return { status: 'unavailable', reason };
+    }
+  }
+
+  return {
+    advance,
+
+    /** Advance the queue head and every saved ticket. One ticket cannot stop another. */
+    async advanceAll() {
+      const head = await chain.queueHead().catch((error) => {
+        report({ code: 'queue-unavailable', reason: failureReason(error) });
+        return null;
+      });
+      const tickets = new Set([...(head ? [head] : []), ...(await store.unfinished())]);
+      return new Map(
+        await Promise.all([...tickets].map(async (ticket) => [ticket, await advance(ticket)] as const)),
+      );
+    },
+
+    /**
+     * Find refunds whose claim was lost together with the saved state. Run it when a worker starts.
+     * Returns false when the RPC refuses the scan or a found ticket. `advanceAll` does not depend on it.
+     */
+    async recover() {
+      try {
+        const found = await Promise.all((await chain.unclaimedRefunds()).map(advance));
+        return found.every(({ status }) => status !== 'unavailable');
+      } catch (error) {
+        report({ code: 'scan-unavailable', reason: failureReason(error) });
+        return false;
+      }
+    },
+
+    /** Clear the failure counts of a stopped ticket after an operator has fixed the cause. */
+    async resume(ticket: string) {
+      const job = await store.load(ticket);
+      return !!job && (await commit({ ...job, failures: {}, retryAt: 0 })) !== null;
+    },
+  };
+}

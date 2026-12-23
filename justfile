@@ -26,7 +26,11 @@ test-e2e: build
     bun install --frozen-lockfile --ignore-scripts
     bash scripts/test-validator.sh
 
-check: test-unit test-integration test-e2e
+# The validator tests need this version, and a wrong one would fail only after the build.
+agave:
+    bash scripts/require-agave.sh
+
+check: agave test-unit test-integration test-e2e
 
 deploy-devnet-payments:
     test "$(solana -u devnet genesis-hash)" = "$(bun -p "(await Bun.file('client/clusters.json').json()).devnet.genesisHash")"
@@ -47,8 +51,9 @@ verify-devnet-inventory:
 quality:
     bun install --frozen-lockfile --ignore-scripts
     bun run check
-    bun test indexer scripts/*.test.ts
+    bun test indexer scripts/*.test.ts settler/*.test.ts
+    bun run test:settler
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cd tests/integration && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
 
-verify: quality check
+verify: agave quality check

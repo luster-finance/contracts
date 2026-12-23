@@ -1,0 +1,380 @@
+import type { DrawOutcome } from '../scripts/ecvrf-check';
+import type { Purchase } from '../scripts/ecvrf-settlement';
+import {
+  failureReason,
+  type Clock,
+  type PurchaseView,
+  type SettlementProgress,
+} from '../scripts/ecvrf-settler';
+import { createEcvrfWatch, type Alarm } from '../scripts/ecvrf-watch';
+import type { SettlerApi, Stop } from './api';
+import { fitsRequests, judgeOutcome, LATE_SLOTS, requiredBalance, validReservation } from './guard';
+import type { PoolStore, StopIncident } from './store';
+
+const INTERVAL_MS = 3_000;
+/** While only stopped or unsupported tickets remain, a pass every three seconds would use up the RPC quota. */
+const SLOW_INTERVAL_MS = 60_000;
+/** Seconds between two scans for refunds that no saved state knows about. */
+const SCAN_INTERVAL = 50 * 60;
+/** A status is public, so its reads must not depend on how often web asks. */
+const BALANCE_AGE_MS = 5 * 60_000;
+
+/** Budgets start again at midnight UTC. */
+export const utcDay = (now: number) => Math.floor(now / 86_400_000);
+
+/** Structured log lines. Every field is a fixed word, an address, a signature or a number. */
+export type ServiceEvent =
+  | ({ code: 'stopped' } & StopIncident)
+  | { code: 'resumed'; number: number }
+  | { code: 'manual-stop' | 'manual-stop-ended' }
+  | { code: 'request-limit'; requests: Record<string, number>; limit: number }
+  | { code: 'request-limit-ended' }
+  | { code: 'slow-settlement'; ticket: string; slots: number }
+  | { code: 'low-balance'; balance: number; required: number }
+  | { code: 'wrong-cluster' | 'wrong-pool-config' }
+  | {
+      code: 'pass-failed' | 'admission-unavailable' | 'state-file-unavailable' | 'outcome-unavailable';
+      reason: string;
+    };
+
+export type StateFile = {
+  format: 'settler-state-1';
+  pool: string;
+  state: 'open' | 'stopped';
+  /** Unix seconds since the operator stopped the pool by configuration, or null. */
+  manualStopSince: number | null;
+  /** Unix seconds since the day's RPC requests ran out, or null. It ends at midnight UTC. */
+  requestLimitSince: number | null;
+  stops: StopIncident[];
+  writtenAt: number;
+};
+
+type Ports = {
+  pool: string;
+  store: PoolStore;
+  clock: Clock;
+  alarm: Alarm;
+  settler: {
+    advanceAll(): Promise<ReadonlyMap<string, SettlementProgress>>;
+    recover(): Promise<boolean>;
+    resume(ticket: string): Promise<boolean>;
+  };
+  checkAll(): Promise<void>;
+  chain: {
+    /** Whether the RPC serves the configured cluster. */
+    rightCluster(): Promise<boolean>;
+    /** Whether the pool registered the configured deployment ID and the prover's public key. */
+    rightPool(): Promise<boolean>;
+    readPurchase(ticket: string): Promise<PurchaseView>;
+    queueHead(): Promise<string | null>;
+    finalizedSlot(): Promise<number>;
+    readOutcome(ticket: string): Promise<{ outcome: DrawOutcome }>;
+    feePayerBalance(): Promise<number>;
+  };
+  /** Names of the RPC sources. The first one settles. */
+  sources: readonly string[];
+  /** Whether the settling RPC answered with 429 a moment ago. A reservation then fails instead of waiting. */
+  limited(): boolean;
+  /** Overwrite the public state file of the pool. */
+  writeState(state: StateFile): Promise<void>;
+  config: {
+    /** Names of wrong settings. While there are any, reservations are refused and nothing is settled. */
+    issues: readonly string[];
+    /** The incident number that this deployment resumes, or an empty string. */
+    resumeStop: string;
+    manualStop: boolean | null;
+    dailyRequests: number;
+    drill: { number: number; buyer: string } | null;
+  };
+  report(event: ServiceEvent): void;
+  background(work: Promise<void>): void;
+};
+
+const unavailable = { state: 'unavailable' } as const;
+
+/** The drill number of a new purchase, or null. The store lets each number match once. */
+export function drillOf(store: PoolStore, drill: Ports['config']['drill'], purchase: Purchase) {
+  if (!drill || drill.buyer !== purchase.buyer) return null;
+  const since = store.drillSlot(drill.number);
+  return since !== null && purchase.acceptedSlot > since ? drill.number : null;
+}
+
+/** Reservations, automatic stops and passes of one pool, without any Cloudflare API. */
+export function createPoolService(ports: Ports) {
+  const { pool, store, clock, settler, chain, config, report } = ports;
+  const seconds = () => Math.floor(clock.now() / 1_000);
+  let rightTarget = false;
+  let writing = false;
+  let announced = false;
+  let balance: { value: number; at: number } | null = null;
+
+  const watch = createEcvrfWatch({
+    clock,
+    intervalMs: INTERVAL_MS,
+    slowIntervalMs: SLOW_INTERVAL_MS,
+    alarm: ports.alarm,
+    store: {
+      watchUntil: async () => store.number('watchUntil'),
+      async extendWatch(until) {
+        store.setNumber('watchUntil', Math.max(until, store.number('watchUntil')));
+      },
+    },
+    settler: {
+      async advanceAll() {
+        await applyConfig();
+        const progress = await settler.advanceAll();
+        await trackUnsaved(progress);
+        await judge();
+        flushState();
+        // A record that cannot be published yet waits for the slow interval. A stopped settlement still
+        // turns into a refund at its deadline.
+        const moving = [...progress.values()].some(
+          (state) =>
+            state.status !== 'unsupported' && !(state.status === 'stopped' && state.purpose !== 'settle'),
+        );
+        return moving || store.unjudged().length > 0;
+      },
+      async recover() {
+        if (seconds() < store.number('scannedAt') + SCAN_INTERVAL) return true;
+        const complete = await settler.recover();
+        if (complete) store.setNumber('scannedAt', seconds());
+        return complete;
+      },
+    },
+    checkAll: ports.checkAll,
+    hasWork: async () =>
+      (await store.settlement.unfinished()).length > 0 ||
+      (await store.checks.unpublished()).length > 0 ||
+      store.unjudged().length > 0 ||
+      store.number('stateVersion') !== store.number('stateWritten'),
+    queueHead: () => chain.queueHead(),
+    background: ports.background,
+  });
+
+  function stop(incident: Omit<StopIncident, 'number' | 'since'>) {
+    report({ code: 'stopped', ...store.addStop({ ...incident, now: seconds() }) });
+  }
+
+  /** Follow pending tickets that no job covers, so that they close the pool and their refund stops it. */
+  async function trackUnsaved(progress: ReadonlyMap<string, SettlementProgress>) {
+    try {
+      for (const [ticket, state] of progress) {
+        if (await store.settlement.load(ticket)) store.dropUnsaved(ticket);
+        else if (!store.unsaved().includes(ticket))
+          store.addUnsaved(
+            ticket,
+            (state.status === 'unsupported' ? state.acceptedSlot : null) ?? (await chain.finalizedSlot()),
+          );
+      }
+      for (const ticket of store.unsaved().filter((ticket) => !progress.has(ticket))) {
+        const { state } = await chain.readPurchase(ticket);
+        if (state === 'pending') continue;
+        if (state === 'refunded') stop({ reason: 'refunded', ticket, slots: null });
+        store.dropUnsaved(ticket);
+      }
+    } catch (error) {
+      report({ code: 'outcome-unavailable', reason: failureReason(error) });
+    }
+  }
+
+  /** Compare every new outcome and every stopped transaction with the stop conditions. */
+  async function judge() {
+    for (const ticket of store.unreportedHalts()) stop({ reason: 'limit', ticket, slots: null });
+    for (const ticket of store.unjudged()) {
+      const job = await store.settlement.load(ticket);
+      if (!job) continue;
+      if (job.outcome === 'refunded') {
+        // Another call can judge the ticket while the job is loaded.
+        if (store.unjudged().includes(ticket)) stop({ reason: 'refunded', ticket, slots: null });
+        continue;
+      }
+      try {
+        const { outcome } = await chain.readOutcome(ticket);
+        if (!store.unjudged().includes(ticket)) continue;
+        const { verdict, slots } = judgeOutcome(outcome, job.purchase.acceptedSlot);
+        if (verdict === 'late' || verdict === 'refunded') stop({ reason: verdict, ticket, slots });
+        else store.markJudged(ticket);
+        if (verdict === 'slow') report({ code: 'slow-settlement', ticket, slots });
+      } catch (error) {
+        report({ code: 'outcome-unavailable', reason: failureReason(error) });
+      }
+    }
+  }
+
+  /** The state file may lag behind. A failed write is repeated on the next pass. */
+  function flushState() {
+    const version = store.number('stateVersion');
+    if (writing || version === store.number('stateWritten')) return;
+    writing = true;
+    const stops = store.activeStops();
+    const manualStopSince = store.number('manualSince') || null;
+    const requestLimitSince = store.number('requestLimitSince') || null;
+    ports.background(
+      ports
+        .writeState({
+          format: 'settler-state-1',
+          pool,
+          state: stops.length || manualStopSince || requestLimitSince ? 'stopped' : 'open',
+          manualStopSince,
+          requestLimitSince,
+          stops,
+          writtenAt: seconds(),
+        })
+        .then(() => store.setNumber('stateWritten', version))
+        .catch((error) => report({ code: 'state-file-unavailable', reason: failureReason(error) }))
+        .finally(() => (writing = false)),
+    );
+  }
+
+  /** A deployment ends the open incidents only by naming the latest one. */
+  async function resumeIfConfigured() {
+    const stops = store.activeStops();
+    const latest = stops.at(-1);
+    if (!latest || config.resumeStop !== String(latest.number)) return;
+    // First let the stopped tickets continue. Otherwise the next pass would stop again for them.
+    for (const { reason, ticket } of stops) if (reason === 'limit') await settler.resume(ticket);
+    if (store.resume(latest.number, seconds())) report({ code: 'resumed', number: latest.number });
+  }
+
+  async function applyConfig() {
+    if (config.manualStop !== null && store.setManualStop(config.manualStop, seconds()))
+      report({ code: config.manualStop ? 'manual-stop' : 'manual-stop-ended' });
+    applyRequestLimit();
+    await resumeIfConfigured();
+    if (announced) return;
+    announced = true;
+    // A log line can be lost with the process that found the incident.
+    for (const incident of store.activeStops()) report({ code: 'stopped', ...incident });
+  }
+
+  const openPurchases = (except?: string) =>
+    store.countReservations(seconds(), except) + store.countUnfinished();
+
+  /** Whether the day's requests can carry one more purchase. Accepted ones continue either way. */
+  function requestsFit(except?: string) {
+    const day = utcDay(clock.now());
+    const [settling, ...checking] = ports.sources.map((name) => store.requests(name, day));
+    const limit = config.dailyRequests;
+    return (
+      fitsRequests(settling, limit, openPurchases(except)) && checking.every((requests) => requests < limit)
+    );
+  }
+
+  function applyRequestLimit() {
+    const reached = !requestsFit();
+    if (!store.setRequestLimit(reached, seconds())) return;
+    const day = utcDay(clock.now());
+    const requests = Object.fromEntries(ports.sources.map((name) => [name, store.requests(name, day)]));
+    report(
+      reached
+        ? { code: 'request-limit', requests, limit: config.dailyRequests }
+        : { code: 'request-limit-ended' },
+    );
+  }
+
+  /** A repeated reservation is already counted, so it can fit where a new one does not. */
+  function requestStop(except?: string): Stop | null {
+    if (requestsFit(except)) return null;
+    return { state: 'stopped', since: store.number('requestLimitSince') || seconds(), reason: 'limit' };
+  }
+
+  function stopped(): Stop | null {
+    const [first] = store.activeStops();
+    if (first) return { state: 'stopped', since: first.since, reason: first.reason };
+    const since = store.number('manualSince');
+    return since ? { state: 'stopped', since, reason: 'limit' } : null;
+  }
+
+  /** A pool without enough balance opens again by itself, so it is not an incident. */
+  function lowFunds(value: number, except?: string): Stop | null {
+    const required = requiredBalance(openPurchases(except));
+    if (value >= required) {
+      store.setNumber('fundsSince', 0);
+      return null;
+    }
+    if (!store.number('fundsSince')) {
+      store.setNumber('fundsSince', seconds());
+      report({ code: 'low-balance', balance: value, required });
+    }
+    return { state: 'stopped', since: store.number('fundsSince'), reason: 'funds' };
+  }
+
+  /**
+   * Read what an answer depends on, or refuse at once. A reservation reads the balance and the slot itself.
+   * A status can use a balance of the last five minutes.
+   */
+  async function readFunds(balanceAge: number, except?: string): Promise<number | Stop | typeof unavailable> {
+    // A stop is an answer even while the RPC is down.
+    await applyConfig();
+    const early = stopped() ?? requestStop(except);
+    if (early) return early;
+    if (config.issues.length) return unavailable;
+    if (ports.limited()) return unavailable;
+    // The pool registers both values once, so one comparison per process is enough.
+    if (!rightTarget) {
+      const cluster = await chain.rightCluster();
+      rightTarget = cluster && (await chain.rightPool());
+      if (!rightTarget) {
+        report({ code: cluster ? 'wrong-pool-config' : 'wrong-cluster' });
+        return unavailable;
+      }
+    }
+    if (config.drill && !store.knowsDrill(config.drill.number))
+      store.openDrill(config.drill.number, await chain.finalizedSlot());
+    if (store.unjudged().length) await judge();
+    const open = store.openAdmissions();
+    if (open.length || balanceAge === 0) {
+      const slot = await chain.finalizedSlot();
+      // Until then the purchase can still settle in time, and the screen must not say that nothing is known.
+      if (open.some((accepted) => slot - accepted >= LATE_SLOTS)) return stopped() ?? unavailable;
+    }
+    if (!balance || clock.now() - balance.at >= balanceAge)
+      balance = { value: await chain.feePayerBalance(), at: clock.now() };
+    return balance.value;
+  }
+
+  const api: SettlerApi = {
+    async status(requested) {
+      if (requested !== pool) return unavailable;
+      try {
+        const funds = await readFunds(BALANCE_AGE_MS);
+        if (typeof funds !== 'number') return funds;
+        return stopped() ?? requestStop() ?? lowFunds(funds) ?? { state: 'open' };
+      } catch (error) {
+        report({ code: 'admission-unavailable', reason: failureReason(error) });
+        return unavailable;
+      }
+    },
+
+    async reserve(input) {
+      if (!validReservation(input, pool, seconds())) return unavailable;
+      try {
+        const funds = await readFunds(0, input.requestId);
+        if (typeof funds !== 'number') return funds;
+        // No `await` until the reservation is saved, or two calls could count the same balance.
+        const refused = stopped() ?? requestStop(input.requestId) ?? lowFunds(funds, input.requestId);
+        if (refused) return refused;
+        // The reads can outlast a quote that was about to expire.
+        if (input.expiresAt <= seconds()) return unavailable;
+        const expiresAt = store.reserve(input.requestId, input.expiresAt);
+        await watch.reserve(expiresAt * 1_000);
+        return stopped() ?? { state: 'reserved', expiresAt };
+      } catch (error) {
+        report({ code: 'admission-unavailable', reason: failureReason(error) });
+        return unavailable;
+      }
+    },
+  };
+
+  return {
+    ...api,
+    /** One alarm. The watch sets the next one before anything can fail. */
+    wake: () => watch.wake(),
+    /** Restart a pool whose alarm or saved state was lost, and apply a new configuration. */
+    async kick() {
+      await watch.start();
+      await applyConfig();
+      flushState();
+    },
+  };
+}

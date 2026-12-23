@@ -1,0 +1,96 @@
+{
+  "condition": "blocked",
+  "attempt": 2,
+  "ticksPerSlot": 30,
+  "slotMs": 202.3026686966292,
+  "rows": [
+    {
+      "ticket": "FenXggFfTz8aKv4qzcYYyG29MFpRm6Fg2bcrhDjiKgjS",
+      "accepted": 90,
+      "finalized": 121,
+      "notYetFinalized": 120,
+      "elapsedMs": 27136.20738,
+      "readable": 134,
+      "built": 134,
+      "firstSend": 134,
+      "sends": 6,
+      "transactions": 3,
+      "landed": 224,
+      "outcome": "refunded",
+      "claimed": true
+    },
+    {
+      "ticket": "8Ah9qZXHDzg6wYsjpPg2uiGvQPHN2p8MuxmGApJ9jsYD",
+      "accepted": 317,
+      "finalized": 348,
+      "notYetFinalized": 347,
+      "elapsedMs": 26097.481585999994,
+      "readable": 356,
+      "built": 356,
+      "firstSend": 356,
+      "sends": 6,
+      "transactions": 3,
+      "landed": 446,
+      "outcome": "refunded",
+      "claimed": true
+    },
+    {
+      "ticket": "4okWvmzZsvkLkkm3DeLP6sP48Vwzpphd5e7NZNDspQW1",
+      "accepted": 542,
+      "finalized": 573,
+      "notYetFinalized": 572,
+      "elapsedMs": 28538.419323999988,
+      "readable": 578,
+      "built": 579,
+      "firstSend": 579,
+      "sends": 6,
+      "transactions": 3,
+      "landed": 683,
+      "outcome": "refunded",
+      "claimed": true
+    },
+    {
+      "ticket": "3qPwjaxRyhYHzABWVP9z4B1foX8rXvQJ2duXE5F9umxp",
+      "accepted": 781,
+      "finalized": 812,
+      "notYetFinalized": 811,
+      "elapsedMs": 28127.66358200001,
+      "readable": 815,
+      "built": 816,
+      "firstSend": 816,
+      "sends": 7,
+      "transactions": 3,
+      "landed": 920,
+      "outcome": "refunded",
+      "claimed": true
+    },
+    {
+      "ticket": "2PJJ4hYGBuFHzP9CJkXPTe3uQTPP7WGGSYAUJBF3o3mf",
+      "accepted": 1022,
+      "finalized": 1053,
+      "notYetFinalized": 1052,
+      "elapsedMs": 27529.147096,
+      "readable": 1053,
+      "built": 1068,
+      "firstSend": 1068,
+      "sends": 6,
+      "transactions": 3,
+      "landed": 1158,
+      "outcome": "refunded",
+      "claimed": true
+    }
+  ],
+  "finished": true,
+  "cores": {
+    "total": 4,
+    "validator": null,
+    "settler": null,
+    "spinning": 0,
+    "usage": [
+      0.09667132622750306,
+      1,
+      0.10259876166390512,
+      0.0928253469494632
+    ]
+  }
+}

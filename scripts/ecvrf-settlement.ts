@@ -1,120 +1,272 @@
-import { ecvrfReplayRule, type EcvrfAdmission } from '../client/gacha.mjs';
-import type { Draw, Snapshot } from '../indexer/model';
+import type { EcvrfAdmission } from '../client/gacha.mjs';
 
-type RegisteredPool = { pool: string; deployment: string };
+export type Purpose = 'settle' | 'refund' | 'claim';
 
-export type FinalizedTicket = {
+/** A signed transaction with what a restarted worker needs to repeat or give up on it. */
+export type SignedTransaction = {
+  signature: string;
+  /** Signed wire bytes in base64. */
+  transaction: string;
+  lastValidBlockHeight: number;
+  minContextSlot: number;
+};
+
+export type Attempt = SignedTransaction & {
+  purpose: Purpose;
+  preflightPassed: boolean;
+  /** The RPC refused the transaction at `slot`. `maybeSent` marks an earlier send of unknown outcome. */
+  rejected: { reason: string; slot: number; maybeSent: boolean } | null;
+};
+
+export type PastAttempt = {
+  purpose: Purpose;
+  signature: string;
+  end: 'landed' | 'failed' | 'rejected' | 'expired' | 'superseded';
+  reason: string | null;
+};
+
+type Failures = {
+  reasons: Record<string, number>;
+  /** Transactions that failed on chain, or that a failed one cannot be ruled out for. */
+  charged: number;
+  halted: string | null;
+};
+
+/** What the ticket and its record account show. It is enough to refund and to claim. */
+export type Purchase = {
+  ticket: string;
   pool: string;
   buyer: string;
-  deadlineSlot: string;
-  status: 'pending' | 'settled' | 'refunded' | 'boughtBack';
-  asset: string | null;
+  acceptedSlot: number;
+  deadlineSlot: number;
 };
 
-type PreparedSettlement = {
-  signature: string;
-  lastValidBlockHeight: number;
-  send(): Promise<void>;
+/** Everything saved for one ticket. It holds no key and no RPC URL. */
+export type SettlementJob = {
+  ticket: string;
+  /** Increases by one on every save, so two workers cannot both replace the same state. */
+  revision: number;
+  purchase: Purchase;
+  /** The verified purchase transaction. Only a settlement needs it, so a refund does not wait for it. */
+  admission: EcvrfAdmission | null;
+  /** Why this ticket must not be settled, or null. */
+  withheld: string | null;
+  /** The refund drill that keeps this ticket from being settled. */
+  drill: number | null;
+  attempt: Attempt | null;
+  past: PastAttempt[];
+  failures: Partial<Record<Purpose, Failures>>;
+  /** The finalized slot behind the last decision. An older read comes from an RPC that fell behind. */
+  finalizedSlot: number;
+  /** Clock time before which a failed refund or claim is left alone. */
+  retryAt: number;
+  /** The finalized outcome of the draw. */
+  outcome: 'settled' | 'refunded' | null;
+  /** Delivered, or refunded with the principal claimed. */
+  finished: boolean;
 };
 
-type SettlementIo = {
-  readDraw(receipt: string): Promise<Snapshot<Draw> | null>;
-  readFinalizedTicket(admission: EcvrfAdmission): Promise<FinalizedTicket>;
-  confirmedSlot(): Promise<number>;
-  finalizedBlockHeight(): Promise<number>;
-  prepare(admission: EcvrfAdmission): Promise<PreparedSettlement | null>;
+export type SettlementLimits = {
+  /** Failures with one reason after which a purpose stops. */
+  maxSameFailures: number;
+  /** Transactions built after one that failed on chain, per purpose. Each failure costs its full fee. */
+  maxRebuildsAfterLanding: number;
+  /** Wait after the first failed refund or claim. It doubles with every further failure. */
+  retryDelayMs: number;
+  /** How often a stopped refund or claim is read again, in case someone else completed it. */
+  haltedCheckMs: number;
+  /** How often an unsupported ticket is read and reported again. */
+  unsupportedCheckMs: number;
 };
 
-export type SettlementResult =
-  | { status: 'submitted' | 'awaiting-finality'; signature: string }
-  | { status: 'settled'; buyer: string; asset: string }
-  | { status: 'refunded' | 'expired' | 'unverified' };
+export type TicketView = { slot: number; state: 'pending' | 'settled' | 'refunded'; claimed: boolean };
+export type SignatureView = { slot: number; error: string | null };
 
-export function createEcvrfSettlement(target: RegisteredPool, io: SettlementIo) {
-  const { pool, deployment } = target;
-  const running = new Map<string, Promise<SettlementResult>>();
-  const outstanding = new Map<string, Omit<PreparedSettlement, 'send'>>();
+/** One reading of the chain. The caller reads the block height first, then statuses, then the ticket. */
+export type ChainView = {
+  now: number;
+  finalizedBlockHeight: number;
+  statuses: ReadonlyMap<string, SignatureView>;
+  /** Finalized. */
+  ticket: TicketView;
+  confirmedSlot: number;
+};
 
-  async function process(receipt: string): Promise<SettlementResult> {
-    const snapshot = await io.readDraw(receipt);
-    const draw = snapshot?.data;
-    const admission = draw?.ecvrf?.admission;
-    if (
-      !snapshot?.finalized ||
-      !draw ||
-      !admission ||
-      draw.provider !== 'ecvrf' ||
-      draw.replayRule !== ecvrfReplayRule ||
-      draw.id !== receipt ||
-      admission.ticket !== receipt ||
-      draw.pool !== pool ||
-      admission.pool !== pool ||
-      admission.deployment !== deployment ||
-      draw.buyer !== admission.buyer ||
-      draw.requestId !== admission.nonce ||
-      draw.deadlineSlot !== admission.deadlineSlot ||
-      draw.payment.mint !== admission.currency ||
-      draw.payment.amount !== admission.amount ||
-      !Number.isSafeInteger(draw.requestSlot) ||
-      !Number.isSafeInteger(snapshot.finalized.slot) ||
-      snapshot.finalized.slot < draw.requestSlot ||
-      admission.acceptedSlot !== String(draw.requestSlot)
-    )
-      return { status: 'unverified' };
+export type SettlementEvent =
+  | { code: 'failed' | 'halted'; ticket: string; purpose: Purpose; reason: string; signature?: string }
+  | { code: 'expired'; ticket: string; purpose: Purpose; signature: string }
+  | { code: 'unsupported' | 'unavailable'; ticket: string; reason: string }
+  | { code: 'refund-drill'; ticket: string; drill: number }
+  | { code: 'withheld'; ticket: string; reason: string }
+  | { code: 'queue-unavailable' | 'scan-unavailable'; reason: string };
 
-    const previous = outstanding.get(receipt);
-    // Read the finalized height before reading the ticket when reconciling a prior attempt.
-    const finalizedHeight = previous ? await io.finalizedBlockHeight() : null;
-    const ticket = await io.readFinalizedTicket(admission).catch(() => null);
-    if (
-      !ticket ||
-      ticket.pool !== pool ||
-      ticket.buyer !== admission.buyer ||
-      ticket.deadlineSlot !== admission.deadlineSlot
-    )
-      return { status: 'unverified' };
+export type Action =
+  | { do: 'done' }
+  | { do: 'wait'; for: 'slot-hash' | 'finality' | 'deadline' | 'retry' }
+  | { do: 'stop'; purpose: Purpose; reason: string }
+  | { do: 'send'; attempt: Attempt }
+  /** `alternate` counts the slot hashes that proved unusable, so the next proof reads another RPC. */
+  | { do: 'build'; purpose: Purpose; alternate: number };
 
-    if (ticket.status === 'settled' || ticket.status === 'boughtBack') {
-      if (!ticket.asset) return { status: 'unverified' };
-      outstanding.delete(receipt);
-      return { status: 'settled', buyer: ticket.buyer, asset: ticket.asset };
-    }
-    if (ticket.asset !== null) return { status: 'unverified' };
-    if (ticket.status === 'refunded') {
-      outstanding.delete(receipt);
-      return { status: 'refunded' };
-    }
-    if (
-      previous &&
-      (finalizedHeight === null ||
-        !Number.isSafeInteger(finalizedHeight) ||
-        finalizedHeight <= previous.lastValidBlockHeight)
-    )
-      return { status: 'awaiting-finality', signature: previous.signature };
+export type Plan = { job: SettlementJob; action: Action; events: SettlementEvent[] };
 
-    outstanding.delete(receipt);
-    if (draw.status !== 'pending' || draw.ecvrf?.settlement !== null) return { status: 'unverified' };
-    const deadline = BigInt(ticket.deadlineSlot);
-    if (BigInt(await io.confirmedSlot()) >= deadline) return { status: 'expired' };
-    const prepared = await io.prepare(admission);
-    if (!prepared) return { status: 'unverified' };
-    if (BigInt(await io.confirmedSlot()) >= deadline) return { status: 'expired' };
+/** `getSignatureStatuses` accepts 256 signatures. A refund can expire many times in a long outage. */
+const PAST_ATTEMPTS = 100;
+const unusableSlotHash = new Set([
+  'WrongProof',
+  'InvalidProof',
+  'SlotHashMissing',
+  'SlotHashExpired',
+  'SlotHashMalformed',
+]);
 
-    const { signature, lastValidBlockHeight } = prepared;
-    outstanding.set(receipt, { signature, lastValidBlockHeight });
-    try {
-      await prepared.send();
-      return { status: 'submitted', signature };
-    } catch {
-      return { status: 'awaiting-finality', signature };
+export function newJob(purchase: Purchase, drill: number | null = null): SettlementJob {
+  return {
+    ticket: purchase.ticket,
+    revision: 1,
+    purchase,
+    admission: null,
+    withheld: null,
+    drill,
+    attempt: null,
+    past: [],
+    failures: {},
+    finalizedSlot: 0,
+    retryAt: 0,
+    outcome: null,
+    finished: false,
+  };
+}
+
+/** Count one failure of a purpose, and stop the purpose when either limit is reached. */
+export function countFailure(
+  job: SettlementJob,
+  {
+    purpose,
+    reason,
+    charged,
+    signature,
+  }: { purpose: Purpose; reason: string; charged: boolean; signature?: string },
+  now: number,
+  limits: SettlementLimits,
+): { job: SettlementJob; events: SettlementEvent[] } {
+  const before = job.failures[purpose] ?? { reasons: {}, charged: 0, halted: null };
+  const reasons = { ...before.reasons, [reason]: (before.reasons[reason] ?? 0) + 1 };
+  const total = Object.values(reasons).reduce((sum, n) => sum + n, 0);
+  const paid = before.charged + Number(charged);
+  const halted =
+    reasons[reason] >= limits.maxSameFailures || paid > limits.maxRebuildsAfterLanding ? reason : null;
+  const { ticket } = job;
+  const events: SettlementEvent[] = [
+    { code: 'failed', ticket, purpose, reason, ...(signature && { signature }) },
+  ];
+  if (halted) events.push({ code: 'halted', ticket, purpose, reason });
+  return {
+    job: {
+      ...job,
+      failures: { ...job.failures, [purpose]: { reasons, charged: paid, halted } },
+      // A settlement has no time to wait before its deadline.
+      retryAt: purpose === 'settle' ? 0 : now + limits.retryDelayMs * 2 ** (total - 1),
+    },
+    events,
+  };
+}
+
+function closeAttempt(
+  job: SettlementJob,
+  end: PastAttempt['end'],
+  reason: string | null = null,
+): SettlementJob {
+  if (!job.attempt) return job;
+  const { purpose, signature } = job.attempt;
+  return {
+    ...job,
+    attempt: null,
+    past: [...job.past, { purpose, signature, end, reason }].slice(-PAST_ATTEMPTS),
+  };
+}
+
+/**
+ * Decide the next step of one ticket. Reads no clock, network or storage. Without `canSettle` a pending
+ * ticket waits for its refund.
+ */
+export function planSettlement(
+  saved: SettlementJob,
+  view: ChainView,
+  limits: SettlementLimits,
+  canSettle = true,
+): Plan {
+  const { ticket, statuses, now } = view;
+  const deadline = saved.purchase.deadlineSlot;
+  const events: SettlementEvent[] = [];
+  let job = saved;
+  const plan = (action: Action): Plan => ({ job, action, events });
+
+  // From a finalized block at the deadline on, the contract refuses every later settlement.
+  const current: Purpose =
+    ticket.state === 'refunded' ? 'claim' : ticket.slot >= deadline ? 'refund' : 'settle';
+  const stale = ticket.slot < job.finalizedSlot;
+  const purpose = stale && job.attempt ? job.attempt.purpose : current;
+  const finished = ticket.state === 'settled' || (ticket.state === 'refunded' && ticket.claimed);
+  if (job.attempt && (finished || job.attempt.purpose !== purpose))
+    job = closeAttempt(job, statuses.get(job.attempt.signature)?.error === null ? 'landed' : 'superseded');
+  if (ticket.state !== 'pending' && job.outcome !== ticket.state)
+    job = { ...job, outcome: ticket.state, finalizedSlot: ticket.slot, retryAt: 0 };
+  if (finished) {
+    job = { ...job, finished: true };
+    return plan({ do: 'done' });
+  }
+
+  const landed = [...job.past, ...(job.attempt ? [job.attempt] : [])].some(
+    (attempt) => attempt.purpose === purpose && statuses.get(attempt.signature)?.error === null,
+  );
+  if (landed) return plan({ do: 'wait', for: 'finality' });
+
+  const { attempt } = job;
+  if (attempt) {
+    const status = statuses.get(attempt.signature);
+    const failure = status
+      ? { end: 'failed' as const, reason: status.error!, slot: status.slot, charged: true }
+      : attempt.rejected && {
+          end: 'rejected' as const,
+          reason: attempt.rejected.reason,
+          slot: attempt.rejected.slot,
+          charged: attempt.rejected.maybeSent,
+        };
+    if (failure) {
+      // The finalized ticket must already reflect the slot that the failure was observed in.
+      if (ticket.slot < failure.slot) return plan({ do: 'wait', for: 'finality' });
+      job = closeAttempt(job, failure.end, failure.reason);
+      const counted = countFailure(job, { purpose, signature: attempt.signature, ...failure }, now, limits);
+      job = counted.job;
+      events.push(...counted.events);
+    } else if (view.finalizedBlockHeight > attempt.lastValidBlockHeight) {
+      job = closeAttempt(job, 'expired');
+      events.push({ code: 'expired', ticket: job.ticket, purpose, signature: attempt.signature });
+    } else if (purpose === 'settle' && (view.confirmedSlot >= deadline || !canSettle)) {
+      return plan({ do: 'wait', for: 'deadline' });
+    } else {
+      return plan({ do: 'send', attempt });
     }
   }
 
-  return (receipt: string): Promise<SettlementResult> => {
-    const existing = running.get(receipt);
-    if (existing) return existing;
-    const result = process(receipt).finally(() => running.delete(receipt));
-    running.set(receipt, result);
-    return result;
-  };
+  if (stale) return plan({ do: 'wait', for: 'finality' });
+  if (purpose === 'settle' && (!canSettle || job.drill !== null || job.withheld !== null))
+    return plan({ do: 'wait', for: 'deadline' });
+  if (purpose === 'settle' && view.confirmedSlot >= deadline) return plan({ do: 'wait', for: 'deadline' });
+  const failures = job.failures[purpose];
+  if (failures?.halted) {
+    if (purpose !== 'settle') job = { ...job, retryAt: now + limits.haltedCheckMs };
+    return plan({ do: 'stop', purpose, reason: failures.halted });
+  }
+  if (now < job.retryAt) return plan({ do: 'wait', for: 'retry' });
+  // The accepted slot's own hash is readable only from a later block.
+  if (purpose === 'settle' && ticket.slot <= job.purchase.acceptedSlot)
+    return plan({ do: 'wait', for: 'slot-hash' });
+  const alternate = Object.entries(failures?.reasons ?? {}).reduce(
+    (sum, [reason, count]) => sum + (unusableSlotHash.has(reason) ? count : 0),
+    0,
+  );
+  job = { ...job, finalizedSlot: ticket.slot };
+  return plan({ do: 'build', purpose, alternate });
 }

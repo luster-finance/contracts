@@ -1,0 +1,42 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "luster-settler",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-07",
+  // Without fetch_redirect_error this date refuses `redirect: "error"` before it sends anything.
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
+  // Reached only through web's Service Binding. There is no route.
+  "workers_dev": false,
+  "preview_urls": false,
+  "limits": { "cpu_ms": 30000 },
+  "triggers": { "crons": ["*/10 * * * *"] },
+  "durable_objects": { "bindings": [{ "name": "POOL_SETTLER", "class_name": "PoolSettler" }] },
+  "migrations": [{ "tag": "pool-settler", "new_sqlite_classes": ["PoolSettler"] }],
+  "r2_buckets": [{ "binding": "ECVRF_CHECKS", "bucket_name": "luster-ecvrf-checks" }],
+  "observability": {
+    "enabled": true,
+    // Covers providers with their key in the query. rpc-endpoint.ts moves a QuickNode key to a header.
+    "redact_query_string": true,
+    "traces": { "enabled": true },
+  },
+  // The secrets are SETTLER_FEE_PAYER_KEY, ECVRF_PROVER_SEED and SOLANA_RPC_URLS. They are not listed as
+  // required here, because the worker is deployed before they are stored. Until then it refuses reservations.
+  // docs/SETTLER.md explains every setting. An empty required setting refuses reservations too.
+  "vars": {
+    "SOLANA_GENESIS_HASH": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+    "ECVRF_DEPLOYMENT_ID": "",
+    "ECVRF_PUBLIC_KEY": "",
+    "SETTLER_FEE_PAYER_ADDRESS": "",
+    "CHECK_RPC_URLS": "",
+    "RPC_NAMES": "quicknode",
+    "RPC_DAILY_REQUESTS": "5000",
+    "PRIORITY_FEE_UNIT_PRICE": "0",
+    "PRIORITY_FEE_UNIT_LIMIT": "200000",
+    "PRIORITY_FEE_MAX_LAMPORTS": "0",
+    "PRIORITY_FEE_DAILY_LAMPORTS": "0",
+    "RESUME_STOP": "",
+    "MANUAL_STOP": "",
+    "REFUND_DRILL": "",
+    "PROVER_CHECK": "",
+  },
+}

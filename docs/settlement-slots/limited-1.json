@@ -1,0 +1,37 @@
+{
+  "condition": "limited",
+  "attempt": 1,
+  "slotMs": 214.7880200992063,
+  "rows": [
+    {
+      "ticket": "DVMaFHkrhkRgmW4H82Tkk2L2eKnh3pazkyq1G31LXvZG",
+      "accepted": 122,
+      "finalized": 153,
+      "notYetFinalized": 152,
+      "elapsedMs": 18057.042693000003,
+      "readable": 204,
+      "built": 205,
+      "firstSend": 205,
+      "sends": 1,
+      "transactions": 1,
+      "landed": 206,
+      "outcome": "settled",
+      "claimed": false
+    },
+    {
+      "ticket": "4bnCWR5tJqu2HSN774CHjnWoMh7K3B4RRssMkmuk8EHY",
+      "accepted": 249,
+      "finalized": 280,
+      "notYetFinalized": 279,
+      "elapsedMs": 17623.698534000003,
+      "readable": 330,
+      "built": 330,
+      "firstSend": 330,
+      "sends": 1,
+      "transactions": 1,
+      "landed": 331,
+      "outcome": "settled",
+      "claimed": false
+    }
+  ]
+}

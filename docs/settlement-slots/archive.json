@@ -1,0 +1,65 @@
+{
+  "run": "https://github.com/luster-finance/contracts/actions/runs/51225179172",
+  "commit": "e25c183233b9f6a3a011923cb1934eea02ebcaf4",
+  "ticksPerSlot": 32,
+  "judgedBy": "e25c183",
+  "files": [
+    {
+      "name": "idle-1.json",
+      "artifact": 17619070453,
+      "sha256": "8e991883221abeb0c40929d1cf7932bb6611d6d3e6cf32f536c7d6a4da7c7a51"
+    },
+    {
+      "name": "idle-devnet-1.json",
+      "artifact": 17618411903,
+      "sha256": "ad0845580012f9ed04b382cc6bbace684079ab47b2c106bda1e6789812b19685",
+      "ticksPerSlot": 38
+    },
+    {
+      "name": "load-1.json",
+      "artifact": 17618058047,
+      "sha256": "37467967852d6a380bc2cb0fe6ccc384e0ae9db91aa8851ad7d91f000763f8fa"
+    },
+    {
+      "name": "lost-1-1.json",
+      "artifact": 17618119371,
+      "sha256": "54c2d7fa99ca9bcf47d1897f95352f47c2b6f15776275a41e0a7794266cd7a6a"
+    },
+    {
+      "name": "lost-2-1.json",
+      "artifact": 17619190014,
+      "sha256": "8ed82a2208e8f701b9e88612c353205a5b97225b8dc2d1d79b1bb8d210edfa2d",
+      "stopped": "purchase 9 not accepted. Transaction simulation failed: Blockhash not found",
+      "unsavedPurchase": "not accepted"
+    },
+    {
+      "name": "lost-3-1.json",
+      "artifact": 17617767626,
+      "sha256": "0fb370f44b32cb368c8d64c64d78a41d3db85db82e3e74174d0f91876c95438b",
+      "stopped": "purchase 3 not accepted. Transaction simulation failed: Blockhash not found",
+      "unsavedPurchase": "not accepted"
+    },
+    {
+      "name": "limited-1.json",
+      "artifact": 17618965153,
+      "sha256": "43f8b065d67be5716e84b5f75c756453901203a31cf5db086e9e15cb734a1f67",
+      "stopped": "purchase 3 not accepted. Transaction simulation failed: Blockhash not found",
+      "unsavedPurchase": "not accepted"
+    },
+    {
+      "name": "slow-1.json",
+      "artifact": 17618915872,
+      "sha256": "343536e8fe946df9382f422921f5035a28b201f0fbbaa6b22cb4778d6ff25b31"
+    },
+    {
+      "name": "restart-1.json",
+      "artifact": 17618096840,
+      "sha256": "60bac4f1feb2890d5543f64839af756f7183764860bc45a37f982e9e964497b2"
+    },
+    {
+      "name": "blocked-1.json",
+      "artifact": 17619305462,
+      "sha256": "3b110786879bd740ba5f20edd5ed4d789a69eb6c32d23fdb0dc699b0d105d5cf"
+    }
+  ]
+}

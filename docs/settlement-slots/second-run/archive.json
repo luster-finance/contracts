@@ -1,0 +1,51 @@
+{
+  "run": "https://github.com/luster-finance/contracts/actions/runs/51233699794",
+  "commit": "7c849e6b0779e15b100d8251e6bb53a167064f94",
+  "files": [
+    {
+      "name": "idle-2.json",
+      "artifact": 17622342239,
+      "sha256": "d738fe52baa237bc5ae0c73f1c2ebb619120430f3b103d40afc1df633a44027a"
+    },
+    {
+      "name": "load-2.json",
+      "artifact": 17622067200,
+      "sha256": "257efc46d6938676ec8462792b446894edefaa88f6b3c53ed9e59237271e8768"
+    },
+    {
+      "name": "lost-1-2.json",
+      "artifact": 17622040748,
+      "sha256": "d87fd5945352c8516cf220f325310734fa9148df78f2d85acf3c2a0c38d025d3"
+    },
+    {
+      "name": "lost-2-2.json",
+      "artifact": 17622336049,
+      "sha256": "36c2784057985231ab0e9463d73be197d237bb3da0e9e396421529245ac45af1"
+    },
+    {
+      "name": "lost-3-2.json",
+      "artifact": 17620419088,
+      "sha256": "144e7b8dac3610783f98d6fd503f425fcaefbf0833b4eee34a1946538a2096ae"
+    },
+    {
+      "name": "limited-2.json",
+      "artifact": 17621242997,
+      "sha256": "7b4ec441a428e0d707de3e58c5c802eb678a395e9b60c150d92ee274f4405908"
+    },
+    {
+      "name": "slow-2.json",
+      "artifact": 17620678713,
+      "sha256": "590aed22642f6cf0ecc9dc7f0fe7ae16859fc2e0a5d1add8322af4987fc930e6"
+    },
+    {
+      "name": "restart-2.json",
+      "artifact": 17621842678,
+      "sha256": "9536ecb98a439f9694a23ebbed3052c64468c6f959ca0d149b19e0a979f2a21e"
+    },
+    {
+      "name": "blocked-2.json",
+      "artifact": 17621613653,
+      "sha256": "e93241cfc24c174896849ab529db15bb02c19a0f7999a4f663b09e99fcf0c050"
+    }
+  ]
+}

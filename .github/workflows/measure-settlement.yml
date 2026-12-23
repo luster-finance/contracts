@@ -1,0 +1,124 @@
+# Slots from purchase to settlement on local validators. Runs when a pull request gets the label
+# measure-settlement. It is not a required check and uses no secret. It measures only the conditions that the
+# earlier runs in docs/settlement-slots leave open. Do not rerun a job, because its attempt would not count.
+name: Measure settlement
+on:
+  pull_request:
+    types: [labeled]
+permissions:
+  contents: read
+concurrency:
+  # Another label must not cancel a running measurement.
+  group: measure-settlement-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.event.label.name == 'measure-settlement'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      conditions: ${{ steps.remaining.outputs.conditions }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # It stops here once a condition has failed.
+      - name: List the conditions without a valid attempt
+        id: remaining
+        run: |
+          conditions=$(bun scripts/measure-settlement.ts remaining docs/settlement-slots docs/settlement-slots/second-run docs/settlement-slots/third-run)
+          echo "conditions=$conditions" >> "$GITHUB_OUTPUT"
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b
+      - name: Install Agave 4.4.2
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o agave.tar.bz2
+          echo '165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  agave.tar.bz2' | sha256sum -c -
+          tar -xjf agave.tar.bz2
+          echo "$RUNNER_TEMP/solana-release/bin" >> "$GITHUB_PATH"
+      - name: Install Anchor 1.2.2
+        run: |
+          curl -fsSL --retry 3 https://github.com/otter-sec/anchor/releases/download/v1.2.2/anchor-1.2.2-x86_64-unknown-linux-gnu -o "$RUNNER_TEMP/anchor"
+          echo "e2c35a973bcfe476f3a89b120e99820f917229faf33d3e71f6625bd94199e741  $RUNNER_TEMP/anchor" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/anchor"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Build the programs once for every condition
+        run: just build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: measured-programs
+          path: |
+            target/deploy/gacha.so
+            target/deploy/payments.so
+          if-no-files-found: error
+          overwrite: true
+  measure:
+    needs: build
+    if: needs.build.outputs.conditions != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        condition: ${{ fromJSON(needs.build.outputs.conditions) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Install Agave 4.4.2
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o agave.tar.bz2
+          echo '165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  agave.tar.bz2' | sha256sum -c -
+          tar -xjf agave.tar.bz2
+          echo "$RUNNER_TEMP/solana-release/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: measured-programs
+          path: target/deploy
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Measure ${{ matrix.condition }}
+        env:
+          # The results in docs/settlement-slots are attempts 1 to 3.
+          EARLIER_ATTEMPTS: 3
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: MEASURE_ATTEMPT=$((EARLIER_ATTEMPTS + RUN_ATTEMPT)) bash scripts/measure-settlement.sh "${{ matrix.condition }}" slots
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: settlement-slots-${{ matrix.condition }}-${{ github.run_attempt }}
+          path: slots/*.json
+          overwrite: true
+  report:
+    needs: measure
+    if: always() && github.event.label.name == 'measure-settlement'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: settlement-slots-*
+          path: slots
+          merge-multiple: true
+      - name: List every purchase and apply the fixed limits
+        run: mkdir -p slots && bun scripts/measure-settlement.ts report docs/settlement-slots docs/settlement-slots/second-run docs/settlement-slots/third-run slots
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: slots-report
+          path: slots/report.md
+          overwrite: true

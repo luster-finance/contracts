@@ -1,0 +1,285 @@
+import type { CheckStore, SlotHashReading } from '../scripts/ecvrf-check';
+import type { SettlementJob } from '../scripts/ecvrf-settlement';
+import type { SettlementStore } from '../scripts/ecvrf-settler';
+import type { StopReason } from './api';
+
+/** The part of `DurableObjectStorage` that the store uses. */
+export interface SqlStorageHost {
+  sql: { exec(query: string, ...bindings: (string | number | null)[]): { toArray(): unknown[] } };
+  transactionSync<T>(run: () => T): T;
+  /** Resolves when every earlier write is on disk. */
+  sync(): Promise<void>;
+}
+
+export type StopIncident = {
+  /** Unix seconds of the incident, or one more than the last number. It stays unique if storage is lost. */
+  number: number;
+  /** Funds are not an incident, because they recover without an operator. */
+  reason: Exclude<StopReason, 'funds'>;
+  since: number;
+  ticket: string;
+  /** Slots from the purchase to the settlement, for `late`. */
+  slots: number | null;
+};
+
+/** An unused reservation counts until this many seconds after its quote expires. */
+export const RESERVATION_GRACE = 30;
+
+const schema = `
+CREATE TABLE IF NOT EXISTS jobs (
+  ticket TEXT PRIMARY KEY, revision INTEGER NOT NULL, finished INTEGER NOT NULL, outcome TEXT,
+  halted INTEGER NOT NULL, judged INTEGER NOT NULL DEFAULT 0, published INTEGER NOT NULL DEFAULT 0,
+  accepted_slot INTEGER NOT NULL, draft TEXT, job TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS unsaved (ticket TEXT PRIMARY KEY, slot INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS readings (
+  ticket TEXT NOT NULL, source TEXT NOT NULL, reading TEXT NOT NULL, PRIMARY KEY (ticket, source)
+);
+CREATE TABLE IF NOT EXISTS reservations (request_id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS stops (
+  number INTEGER PRIMARY KEY, reason TEXT NOT NULL, since INTEGER NOT NULL, ticket TEXT NOT NULL,
+  slots INTEGER, resumed_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS drills (number INTEGER PRIMARY KEY, since_slot INTEGER NOT NULL, ticket TEXT);
+CREATE TABLE IF NOT EXISTS numbers (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+`;
+
+type Named =
+  | 'watchUntil'
+  | 'scannedAt'
+  | 'fundsSince'
+  | 'manualSince'
+  | 'requestLimitSince'
+  | 'stateVersion'
+  | 'stateWritten'
+  | `proverCheck:${string}`;
+
+export function createPoolStore(storage: SqlStorageHost) {
+  const all = <T>(query: string, ...bindings: (string | number | null)[]) =>
+    storage.sql.exec(query, ...bindings).toArray() as T[];
+  for (const statement of schema.split(';')) if (statement.trim()) all(statement);
+
+  const read = (name: string) =>
+    all<{ value: number }>('SELECT value FROM numbers WHERE name = ?', name)[0]?.value ?? 0;
+  const write = (name: string, value: number) =>
+    void all(
+      'INSERT INTO numbers VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value',
+      name,
+      value,
+    );
+  const tickets = (where: string) =>
+    all<{ ticket: string }>(`SELECT ticket FROM jobs WHERE ${where} ORDER BY rowid`).map(
+      ({ ticket }) => ticket,
+    );
+
+  const settlement: SettlementStore = {
+    async load(ticket) {
+      const [row] = all<{ job: string }>('SELECT job FROM jobs WHERE ticket = ?', ticket);
+      return row ? (JSON.parse(row.job) as SettlementJob) : null;
+    },
+    async save(next) {
+      const saved = storage.transactionSync(() => {
+        const [row] = all<{ revision: number }>('SELECT revision FROM jobs WHERE ticket = ?', next.ticket);
+        if ((row?.revision ?? 0) !== next.revision - 1) return false;
+        if (!row && next.drill !== null) {
+          // One drill number withholds one settlement, even when two workers see two purchases.
+          const [taken] = all(
+            'UPDATE drills SET ticket = ? WHERE number = ? AND ticket IS NULL RETURNING number',
+            next.ticket,
+            next.drill,
+          );
+          if (!taken) return false;
+        }
+        const halted = Object.values(next.failures).some((failures) => failures.halted !== null);
+        all(
+          `INSERT INTO jobs (ticket, revision, finished, outcome, halted, accepted_slot, job)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (ticket) DO UPDATE SET revision = excluded.revision, finished = excluded.finished,
+             outcome = excluded.outcome, halted = excluded.halted, job = excluded.job`,
+          next.ticket,
+          next.revision,
+          Number(next.finished),
+          next.outcome,
+          Number(halted),
+          next.purchase.acceptedSlot,
+          JSON.stringify(next),
+        );
+        return true;
+      });
+      // The caller sends the transaction next, so it must already be on disk.
+      if (saved) await storage.sync();
+      return saved;
+    },
+    unfinished: async () => tickets('finished = 0'),
+  };
+
+  const checks: Omit<CheckStore, 'publish'> = {
+    unpublished: async () => tickets('published = 0'),
+    loadJob: settlement.load,
+    readings: async (ticket) =>
+      all<{ reading: string }>('SELECT reading FROM readings WHERE ticket = ? ORDER BY rowid', ticket).map(
+        ({ reading }) => JSON.parse(reading) as SlotHashReading,
+      ),
+    async addReading(ticket, reading) {
+      all('INSERT OR IGNORE INTO readings VALUES (?, ?, ?)', ticket, reading.source, JSON.stringify(reading));
+    },
+    loadDraft: async (ticket) =>
+      all<{ draft: string | null }>('SELECT draft FROM jobs WHERE ticket = ?', ticket)[0]?.draft ?? null,
+    async saveDraft(ticket, body) {
+      all('UPDATE jobs SET draft = ? WHERE ticket = ? AND draft IS NULL', body, ticket);
+      await storage.sync();
+    },
+    async markPublished(ticket) {
+      storage.transactionSync(() => {
+        // The public file holds both, and each is about 55 KB.
+        all('UPDATE jobs SET published = 1, draft = NULL WHERE ticket = ?', ticket);
+        all('DELETE FROM readings WHERE ticket = ?', ticket);
+      });
+    },
+  };
+
+  const activeStops = () =>
+    all<StopIncident>(
+      'SELECT number, reason, since, ticket, slots FROM stops WHERE resumed_at IS NULL ORDER BY number',
+    );
+  const touchState = () => write('stateVersion', read('stateVersion') + 1);
+
+  return {
+    settlement,
+    checks,
+    number: (name: Named) => read(name),
+    setNumber: (name: Named, value: number) => write(name, value),
+
+    countUnfinished: () =>
+      all<{ n: number }>(
+        'SELECT (SELECT count(*) FROM jobs WHERE finished = 0) + (SELECT count(*) FROM unsaved) AS n',
+      )[0].n,
+    /** Tickets with a final outcome that has not been compared with the stop conditions. */
+    unjudged: () => tickets('outcome IS NOT NULL AND judged = 0'),
+    /** Unfinished tickets on which a purpose stopped, and no open `limit` incident. */
+    unreportedHalts: () =>
+      tickets(
+        `finished = 0 AND halted = 1 AND NOT EXISTS (SELECT 1 FROM stops WHERE stops.ticket = jobs.ticket
+           AND reason = 'limit' AND resumed_at IS NULL)`,
+      ),
+    /** Tickets with a final outcome and no public record. */
+    awaitingRecord: () => tickets('outcome IS NOT NULL AND published = 0'),
+
+    /** Accepted slots of the purchases whose landing slot is not known yet. */
+    openAdmissions: () =>
+      all<{ slot: number }>(
+        'SELECT accepted_slot AS slot FROM jobs WHERE judged = 0 UNION ALL SELECT slot FROM unsaved',
+      ).map(({ slot }) => slot),
+
+    /** Pending tickets without a job, because they are unsupported or could not be read. */
+    unsaved: () => all<{ ticket: string }>('SELECT ticket FROM unsaved').map(({ ticket }) => ticket),
+    addUnsaved(ticket: string, slot: number) {
+      all('INSERT OR IGNORE INTO unsaved VALUES (?, ?)', ticket, slot);
+    },
+    dropUnsaved(ticket: string) {
+      all('DELETE FROM unsaved WHERE ticket = ?', ticket);
+    },
+
+    activeStops,
+
+    /** Save when the manual stop was switched on or off. Returns whether it changed. */
+    setManualStop(active: boolean, now: number) {
+      return storage.transactionSync(() => {
+        if (active === read('manualSince') > 0) return false;
+        write('manualSince', active ? now : 0);
+        touchState();
+        return true;
+      });
+    },
+
+    /** Purchases up to `slot` were accepted before the drill was configured and are settled as usual. */
+    openDrill(number: number, slot: number) {
+      all('INSERT OR IGNORE INTO drills VALUES (?, ?, NULL)', number, slot);
+    },
+    drillSlot: (number: number) =>
+      all<{ slot: number }>(
+        'SELECT since_slot AS slot FROM drills WHERE number = ? AND ticket IS NULL',
+        number,
+      )[0]?.slot ?? null,
+    knowsDrill: (number: number) => all('SELECT 1 FROM drills WHERE number = ?', number).length > 0,
+
+    /** Save an incident together with the judgement of its ticket. */
+    addStop({ reason, ticket, slots, now }: Omit<StopIncident, 'number' | 'since'> & { now: number }) {
+      return storage.transactionSync(() => {
+        const last =
+          all<{ number: number | null }>('SELECT max(number) AS number FROM stops')[0]?.number ?? 0;
+        const number = Math.max(now, last + 1);
+        all('INSERT INTO stops VALUES (?, ?, ?, ?, ?, NULL)', number, reason, now, ticket, slots);
+        if (reason !== 'limit') all('UPDATE jobs SET judged = 1 WHERE ticket = ?', ticket);
+        touchState();
+        return { number, reason, since: now, ticket, slots } satisfies StopIncident;
+      });
+    },
+    markJudged(ticket: string) {
+      all('UPDATE jobs SET judged = 1 WHERE ticket = ?', ticket);
+    },
+    /** End every open incident if `number` is still the latest one. */
+    resume(number: number, now: number) {
+      return storage.transactionSync(() => {
+        if (activeStops().at(-1)?.number !== number) return false;
+        all('UPDATE stops SET resumed_at = ? WHERE resumed_at IS NULL', now);
+        touchState();
+        return true;
+      });
+    },
+
+    /** Drop reservations past their grace, and count the open ones other than `except`. */
+    countReservations(now: number, except?: string) {
+      all('DELETE FROM reservations WHERE expires_at + ? <= ?', RESERVATION_GRACE, now);
+      return all<{ n: number }>(
+        'SELECT count(*) AS n FROM reservations WHERE request_id IS NOT ?',
+        except ?? null,
+      )[0].n;
+    },
+    /** Returns the expiry that is kept, which is the later one for a repeated ID. */
+    reserve(requestId: string, expiresAt: number) {
+      all(
+        `INSERT INTO reservations VALUES (?, ?)
+         ON CONFLICT (request_id) DO UPDATE SET expires_at = max(expires_at, excluded.expires_at)`,
+        requestId,
+        expiresAt,
+      );
+      return all<{ expires_at: number }>(
+        'SELECT expires_at FROM reservations WHERE request_id = ?',
+        requestId,
+      )[0].expires_at;
+    },
+
+    /** Count one request before it is sent. The write is on disk before the request leaves the object. */
+    countRequest(source: string, day: number) {
+      const name = `requests:${source}:${day}`;
+      all('INSERT INTO numbers VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET value = value + 1', name);
+      all('DELETE FROM numbers WHERE name GLOB ? AND name <> ?', `requests:${source}:*`, name);
+    },
+    requests: (source: string, day: number) => read(`requests:${source}:${day}`),
+
+    /** Save when the request limit was reached or passed. Returns whether it changed. */
+    setRequestLimit(active: boolean, now: number) {
+      return storage.transactionSync(() => {
+        if (active === read('requestLimitSince') > 0) return false;
+        write('requestLimitSince', active ? now : 0);
+        touchState();
+        return true;
+      });
+    },
+
+    /** Take a priority fee from the day's budget, or refuse it when it does not fit. */
+    spendPriorityFee(day: number, lamports: number, dailyLimit: number) {
+      return storage.transactionSync(() => {
+        const name = `priorityFee:${day}`;
+        const spent = read(name);
+        if (spent + lamports > dailyLimit) return false;
+        all("DELETE FROM numbers WHERE name LIKE 'priorityFee:%' AND name <> ?", name);
+        write(name, spent + lamports);
+        return true;
+      });
+    },
+  };
+}
+
+export type PoolStore = ReturnType<typeof createPoolStore>;

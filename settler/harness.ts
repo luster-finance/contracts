@@ -1,0 +1,114 @@
+// Shared setup of the *.harness.ts files, which run the bundled worker in workerd.
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Keypair } from '@solana/web3.js';
+import bs58 from 'bs58';
+import { createTestHarness, type TestHarnessOptions } from 'wrangler';
+import { gachaProgram, poolAddress } from '../client/gacha.mjs';
+import { createFakeChain, recordedPurchase, recordedSeed, type Call } from './fake-chain.ts';
+
+export const pool = poolAddress.toBase58();
+export const genesisHash = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+const feePayer = Keypair.fromSeed(Buffer.alloc(32, 9));
+export const secrets = {
+  SETTLER_FEE_PAYER_KEY: bs58.encode(feePayer.secretKey),
+  ECVRF_PROVER_SEED: recordedSeed,
+  SOLANA_RPC_URLS: 'https://settle.example/',
+};
+const vars = {
+  ECVRF_DEPLOYMENT_ID: recordedPurchase.deployment,
+  ECVRF_PUBLIC_KEY: recordedPurchase.publicKey,
+  SETTLER_FEE_PAYER_ADDRESS: feePayer.publicKey.toBase58(),
+  CHECK_RPC_URLS: 'https://check.example/',
+  RPC_NAMES: 'settle check',
+};
+
+/** Return a response to replace the chain's answer. */
+type Intercept = (request: Request, call: Call) => Promise<Response | void> | Response | void;
+
+/** One test file runs one worker, because every purchase uses the same recorded ticket. */
+export async function startHarness() {
+  const chain = await createFakeChain(genesisHash);
+  const calls: { host: string; method: string }[] = [];
+  let intercept: Intercept = () => {};
+  const realFetch = globalThis.fetch;
+  // The worker's outbound requests arrive at the global `fetch` of this process.
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const request = new Request(input, init);
+    const { hostname } = new URL(request.url);
+    if (hostname === '127.0.0.1' || hostname === 'localhost') return realFetch(input, init);
+    const call = (await request.clone().json()) as Call;
+    calls.push({ host: hostname, method: call.method });
+    const replaced = await intercept(request, call);
+    if (replaced) return replaced;
+    const result = await chain.answer(call);
+    return result === undefined
+      ? new Response('', { status: 504 })
+      : Response.json({ jsonrpc: '2.0', id: call.id, result });
+  }) as typeof fetch;
+
+  const options = (
+    changes: Record<string, string> = {},
+    stored: Partial<typeof secrets> = {},
+  ): TestHarnessOptions => ({
+    root: import.meta.dirname,
+    workers: [
+      {
+        config: {
+          name: 'web',
+          main: 'harness-web.ts',
+          compatibility_date: '2026-12-07',
+          services: [{ binding: 'SETTLER', service: 'luster-settler', entrypoint: 'SettlerEntrypoint' }],
+        },
+      },
+      { configPath: 'wrangler.jsonc', vars: { ...vars, ...changes }, secrets: { ...secrets, ...stored } },
+    ],
+  });
+  const server = createTestHarness(options());
+  const settler = () => server.getWorker('luster-settler');
+  const instance = { name: pool };
+
+  return {
+    server,
+    chain,
+    calls,
+    intercept: (next: Intercept) => void (intercept = next),
+    listen: () => server.listen(),
+    /** Deploy with other settings. */
+    deploy: (changes: Record<string, string> = {}, stored: Partial<typeof secrets> = {}) =>
+      server.update(options(changes, stored)),
+    async close() {
+      await server.close();
+      globalThis.fetch = realFetch;
+    },
+    async call(method: 'status' | 'reserve', argument: unknown) {
+      const response = await server.fetch('/', { method: 'POST', body: JSON.stringify([method, argument]) });
+      return (await response.json()) as { state: string; reason?: string; expiresAt?: number };
+    },
+    kick: () => settler().scheduled({ cron: '*/10 * * * *', scheduledTime: new Date() }),
+    evict: () => settler().evictDurableObject('PoolSettler', instance),
+    storage: () => settler().getDurableObjectStorage('PoolSettler', instance),
+    logged: () => JSON.stringify(server.getLogs()),
+    events: () => server.getLogs().map(({ message }) => String(message)),
+    async bucket() {
+      return ((await settler().getEnv()) as unknown as { ECVRF_CHECKS: R2Like }).ECVRF_CHECKS;
+    },
+    /** A public JSON file, or null. */
+    async file(kind: 'ecvrf-checks' | 'settler-state', name: string) {
+      const key = `${kind}/${genesisHash}/${gachaProgram.toBase58()}/${name}.json`;
+      const object = await (await this.bucket()).get(key);
+      return object ? (JSON.parse(await object.text()) as Record<string, never>) : null;
+    },
+  };
+}
+type R2Like = Parameters<typeof import('./checks.ts').recordPublisher>[0];
+
+export const reservation = (n: number) => ({
+  pool,
+  requestId: n.toString(16).padStart(32, '0'),
+  expiresAt: Math.floor(Date.now() / 1_000) + 90,
+});
+
+export async function until(condition: () => boolean | Promise<boolean>, ms: number) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await condition()) return true;
+  return false;
+}

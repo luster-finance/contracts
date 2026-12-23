@@ -21,11 +21,13 @@
   },
   "scripts": {
     "generate:clients": "bun scripts/emit-clients.ts",
-    "typecheck": "tsc --noEmit",
-    "lint": "oxlint --deny-warnings client/*.mts scripts/*.ts tests/unit/ tests/e2e/ indexer/*.ts",
-    "format:check": "oxfmt --check client/*.mts scripts/*.ts tests/unit/ tests/e2e/ indexer/*.ts && cargo fmt --all --check",
+    "generate:settler-types": "bash scripts/wrangler-local.sh wrangler types settler/worker-configuration.d.ts --config settler/wrangler.jsonc --include-runtime false --strict-vars false && oxfmt --write settler/worker-configuration.d.ts",
+    "test:settler": "bash scripts/wrangler-local.sh node --test --test-timeout=60000 settler/*.harness.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p settler",
+    "lint": "oxlint --deny-warnings client/*.mts scripts/*.ts tests/unit/ tests/e2e/ indexer/*.ts settler/*.ts",
+    "format:check": "oxfmt --check client/*.mts scripts/*.ts tests/unit/ tests/e2e/ indexer/*.ts settler/*.ts && cargo fmt --all --check",
     "check": "bun scripts/check-names.ts && bun run format:check && bun run lint && bun run typecheck && bun scripts/emit-clients.ts --check",
-    "format": "oxfmt --write client/*.mts scripts/*.ts tests/unit/ tests/e2e/ indexer/*.ts && cargo fmt --all && bun run generate:clients",
+    "format": "oxfmt --write client/*.mts scripts/*.ts tests/unit/ tests/e2e/ indexer/*.ts settler/*.ts && cargo fmt --all && bun run generate:clients",
     "hooks:install": "lefthook install"
   },
   "devDependencies": {
@@ -35,6 +37,7 @@
     "lefthook": "2.2.2",
     "oxfmt": "0.78.0",
     "oxlint": "1.93.0",
-    "typescript": "~5.9.3"
+    "typescript": "~5.9.3",
+    "wrangler": "4.172.1"
   }
 }
