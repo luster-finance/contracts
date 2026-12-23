@@ -157,7 +157,7 @@ mod slot_hash_tests {
             sysvar((489..=1000).rev().filter(|slot| slot % 3 != 1)),
             sysvar([1000]),
         ] {
-            for slot in 480..=1010 {
+            for slot in 480u64..=1010 {
                 let rows = usize::from_le_bytes(data[..8].try_into().unwrap());
                 let present = data[8..8 + rows * ROW]
                     .chunks(ROW)

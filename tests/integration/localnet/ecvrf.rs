@@ -433,7 +433,9 @@ fn slot_hash(net: &Localnet, slot: u64) -> [u8; 32] {
     eventually(&format!("finalized hash of slot {slot}"), || {
         let account = net.account(sysvar::slot_hashes::ID, "finalized");
         let (count, rows) = account.data.split_first_chunk::<8>().unwrap();
-        rows.chunks_exact(40)
+        rows.as_chunks::<40>()
+            .0
+            .iter()
             .take(usize::from_le_bytes(*count))
             .find(|row| row[..8] == slot.to_le_bytes())
             .map(|row| row[8..].try_into().unwrap())

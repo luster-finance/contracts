@@ -19,9 +19,9 @@ Anchor writes binaries to `target/deploy`, IDLs to `target/idl` and TypeScript t
 
 The Gacha build emits `gacha.so`, `gacha.json` and `gacha.ts` under those directories. The rename retains program `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` and program data `kPhuD7dnhfyWMHMxzdhdo325XcwxcFtvrrXmwxV2MhY`. Reproduce the IDL and address comparison with `bun test tests/unit/gacha-abi.test.ts`.
 
-The Gacha ABI check, also run by `just test-unit` and `just verify`, loads the IDL from commit `43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25`, the last version with the ORAO and MagicBlock routes. Every instruction, account, event and error code that remains must match it. CI checks out the full history. In a shallow clone, run `git fetch --unshallow origin` before rerunning the check.
+The Gacha ABI check, also run by `just test-unit` and `just verify`, loads the IDL from commit `43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25`, the last version with the ORAO and MagicBlock routes. Every instruction, account, event and error code that remains must match it, except for the `slot_hash` appended to the settlement record and `EcvrfDelivered`, and the added `EntropyUnavailable` error. CI checks out the full history. In a shallow clone, run `git fetch --unshallow origin` before rerunning the check.
 
-For [ECVRF](LUS-97-design.md), the pool admin fixes one public key and deployment ID per pool. The prover and relayer can run separately. Gacha verifies the proof with Agave curve and hashing syscalls and commits the result atomically with Core custody transfer. Run `just verify` with Agave 4.4.2 to match CI and the local test validator. Coordinate the quote issuer, SDK, indexer history start slot and Web routing before opening sales.
+For [ECVRF](LUS-97-design.md), the pool admin fixes one public key and deployment ID per pool. The prover and relayer can run separately. Gacha reads the admission slot's bank hash with `sol_get_sysvar`, verifies the proof with Agave curve and hashing syscalls and commits the result atomically with Core custody transfer. Run `just verify` with Agave 4.4.2 to match CI and the local test validator. Coordinate the quote issuer, SDK, indexer history start slot and Web routing before opening sales.
 
 ## Cluster cutover
 

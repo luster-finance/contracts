@@ -3,13 +3,33 @@
 | Run from the repository root | What the command proves |
 | --- | --- |
 | `just test-unit` | Host Rust tests exercise fee rounding, weighted selection, tier exhaustion and quote-version transitions. Offline Bun tests in `tests/unit/` check the public SDK's signed quote bytes and replay boundaries. |
-| `just test-integration` | Builds the SBF programs and runs the [Rust tests](../tests/integration/contracts.rs) in LiteSVM 0.18.4 with signature verification. Covers authority, custody, ECVRF admission guards, and settlement and refund at the slots around the deadline. |
+| `just test-integration` | Builds the SBF programs and runs the [Rust tests](../tests/integration/contracts.rs) in LiteSVM 0.18.4 with signature verification. Covers authority, custody, ECVRF admission guards, the admission slot hash, and settlement and refund at the slots around the deadline. |
 | `just test-e2e` | Builds the SBF programs and starts one Agave validator with Metaplex Core. Runs all seven [TypeScript marketplace outcomes](../tests/e2e/outcomes.ts) and the [Rust draw test](../tests/integration/localnet/main.rs) against the SQLite-backed indexer. |
 | `just verify` | CI entry point. Runs naming, formatting, lint, types, generated client checks, indexer and script tests, host tests, Anchor builds, LiteSVM and the validator suite. |
 
 The integration crate uses Rust 1.98.0 and its own lockfile. Its default Cargo test run exercises LiteSVM. The validator runner explicitly selects the localnet test and provisions its services.
 
-The deadline test loads the recorded [fixed purchase and proof](../tests/fixtures/ecvrf-contract.json) into LiteSVM with a real Core asset. It submits settlement and refund at the deadline minus one, the deadline, and the deadline plus one. Before the deadline the proof delivers the asset and refund returns `InvalidState` (7017). From the deadline on, settlement returns `InvalidState` and refund succeeds. To check that the test catches a regression, use a disposable checkout and change `slot < t.deadline_slot` to `slot <= t.deadline_slot` in `ecvrf::settle`. The case at the deadline slot then fails.
+The deadline test loads the recorded [fixed purchase and proof](../tests/fixtures/ecvrf-contract.json) into LiteSVM with a real Core asset. It submits settlement and refund at the deadline minus one, the deadline, and the deadline plus one. Before the deadline the proof delivers the asset and refund returns `InvalidState` (7017). A refund of that settled purchase at the deadline still returns `InvalidState`. From the deadline on, settlement returns `InvalidState` and refund succeeds. To check that the test catches a regression, use a disposable checkout and change `slot < t.deadline_slot` to `slot <= t.deadline_slot` in `ecvrf::settle`. The case at the deadline slot then fails.
+
+The slot hash tests write chosen SlotHashes rows into LiteSVM and settle a weighted purchase with a proof made for each input.
+
+| Case | Expected result |
+| --- | --- |
+| The admission slot is missing, newer than every row, or older than 512 full rows | `EntropyUnavailable` (7020). Accounts are unchanged. |
+| Slots around the admission slot were skipped | The proof for the admission slot's own row settles. |
+| The same slot has another hash | The first proof returns `WrongProof`. The proof for the new hash settles with another output. |
+| A 256-slot deadline, at its last slot | The row is still present and the proof settles. |
+| A 257-slot deadline | `create_machine` and `update_machine` return `InvalidPolicy`. So does `request_ecvrf` on a machine whose stored policy is over the limit. |
+
+LiteSVM has no Ed25519 precompile in this setup, so these tests write the admitted ticket as account state. The localnet suite covers the signed admission. It simulates one signed purchase and then lands it in a later slot, and checks that the two admissions have different seeds. It also sends a purchase and its settlement in one transaction, which returns `EntropyUnavailable`.
+
+To check that the tests catch a regression, make one of these changes in a disposable checkout, run `just test-integration`, and expect the named test to fail.
+
+| Change | Failing test |
+| --- | --- |
+| Leave `slot_hash` out of the digest in `ecvrf::vrf_input` | `another_hash_for_the_same_slot_is_another_draw` |
+| Change `MAX_TIMEOUT_SLOTS` to 257 | `a_deadline_over_256_slots_is_refused_at_setup_and_admission` |
+| Add an account to `settle_ecvrf` in the IDL | The ABI check in `bun test tests/unit/gacha-abi.test.ts` |
 
 The validator harness verifies fixture hashes and provides ephemeral wallets, RPC and indexer ports. Set `DEMO_NFT_LOCAL_PORT` for concurrent runs. `anchor run test` invokes `just test-e2e`, which builds and provisions its own local validator, authorities, and HTTP service. No pre-existing RPC, indexer, or signing wallet is required.
 
@@ -28,8 +48,9 @@ The [SDK contract check](../tests/e2e/draw-sdk.ts) reads the live accounts and r
 | SDK path | Live check |
 | --- | --- |
 | `initializeInventory`, `initializePaidInstruction`, `updatePaidConfigInstruction`, `seedInstruction` | Initialization, quote signer and treasury rotation, and the first inventory seed compare the SDK instruction with the Rust instruction. |
-| `encodeEcvrfQuote`, `requestEcvrfInstructions` | Fixed and weighted purchases in SOL, SPL and Token-2022 match independently built Rust bytes and are submitted. |
-| `settleEcvrfInstruction`, `verifyEcvrfFinalizedDelivery`, `verifyEcvrfFinalizedAward` | Proof delivery, finalized admission and proof replay, and rejection of changed proofs, outputs, commitments and candidates. |
+| `encodeEcvrfQuote`, `requestEcvrfInstructions` | Completed purchases match independently built Rust bytes: the fixed pool in SOL only, and weighted machines in SPL and Token-2022 only. No test completes a fixed-pool purchase paid in tokens. |
+| `settleEcvrfInstruction`, `verifyEcvrfFinalizedDelivery`, `verifyEcvrfFinalizedAward` | Proof delivery, finalized admission and proof replay, and rejection of changed proofs, outputs, commitments, slot hashes and candidates. |
+| `readEcvrfSlotHash` | Two connections to the local validator return the recorded hash. [Offline tests](../tests/unit/ecvrf-slot-hash.test.ts) cover every pair of source results. |
 | `refundEcvrfInstruction`, `claimTicketInstruction` | Timeout refunds and SOL, SPL and Token-2022 claims use SDK-built instructions. |
 | `encodeBuybackOffer`, `selectSerial`, `replayMachineDraw` | Offers match the independently built Ed25519 instruction. The live settlement builder checks the selected asset and [offline replay tests](../tests/unit/draw.test.ts) cover weighted and fixed selection. |
 
@@ -71,11 +92,11 @@ The Gacha cases are in the [ECVRF](../tests/integration/localnet/ecvrf.rs) and [
 | `initialize` | Upgrade authority | LiteSVM inventory initialization + Gacha: buyer rejected with no pool or Core collection; authority creates both, and the Core collection is named `Luster Coin Pack`. | Authority transfer. |
 | `seed` | Pool admin | LiteSVM inventory + Gacha: non-admin leaves first asset absent and pool unchanged; admin seeds serials 1–100 and unlocks the full mask. | Out-of-order serial. |
 | `configure_ecvrf` | Fixed pool or machine admin | ECVRF localnet: rejects a non-admin and a zero, non-canonical or mixed-order key and creates no config. The admin enrolls one key for the fixed pool and one for the machine. | Second enrollment for one pool. |
-| `request_ecvrf` | Buyer and quote signer | LiteSVM: an unsealed, sold-out or occupied fixed pool returns 7002, 7003 or 7005. ECVRF and Machine localnet: a wrong signer, program, buyer, request, treasury, mint, amount or expiry, a missing signature, a stale quote, a transfer-fee mint, and a paused, empty or occupied machine leave every balance and account unchanged. Two concurrent fixed purchases admit one. Escrow receives the exact price. | Token mints with other extensions. |
-| `settle_ecvrf` | Any payer for the recorded buyer | LiteSVM: accepts the proof one slot before the deadline and returns 7017 at the deadline and one slot after. ECVRF localnet: rejects another ticket's proof, another key's proof, malformed proof points, and a substituted asset. Fixed, standalone and collection prizes reach the buyer, and a second settlement fails. A paused machine still delivers. | Two payers settling different pools in one slot. |
-| `refund_ecvrf` | Anyone from the deadline slot | LiteSVM: returns 7017 one slot before the deadline and succeeds at the deadline and one slot after. ECVRF localnet: fixed SOL and weighted Token-2022 tickets are refunded once, the pool reopens and the stock is unchanged. | Refund of a collection-backed prize draw. |
-| `create_machine` | Upgrade authority and payer | Machine / poolCreated: regular wallet rejected, two independent machines created paused. | Distinct funding payer. |
-| `update_machine` | Machine admin | Machine / poolUpdated: invalid weights rejected; pause does not prevent settlement. | Admin and quote-key rotation. |
+| `request_ecvrf` | Buyer and quote signer | LiteSVM: an unsealed, sold-out or occupied fixed pool returns 7002, 7003 or 7005. ECVRF and Machine localnet: a wrong signer, program, buyer, request, treasury, mint, amount or expiry, a missing signature, a stale quote, a transfer-fee mint, and a paused, empty or occupied machine leave every balance and account unchanged. Two concurrent fixed purchases admit one. Escrow receives the exact price. LiteSVM: a stored deadline over 256 slots returns `InvalidPolicy`. The request ID of a pending, settled or refunded purchase cannot be used again. | Token mints with other extensions. |
+| `settle_ecvrf` | Any payer for the recorded buyer | LiteSVM: accepts the proof one slot before the deadline and returns 7017 at the deadline and one slot after. Returns 7020 without the admission slot's hash. ECVRF localnet: settlement in the admission slot returns 7020. Rejects another ticket's proof, another key's proof, malformed proof points, and a substituted asset. Fixed, standalone and collection prizes reach the buyer, and a second settlement fails. A paused machine still delivers. | Two payers settling different pools in one slot. |
+| `refund_ecvrf` | Anyone from the deadline slot | LiteSVM: returns 7017 one slot before the deadline and succeeds at the deadline and one slot after. A settled purchase returns 7017 at the deadline. ECVRF localnet: fixed SOL and weighted Token-2022 tickets are refunded once, the pool reopens and the stock is unchanged. | Refund of a collection-backed prize draw. |
+| `create_machine` | Upgrade authority and payer | Machine / poolCreated: regular wallet rejected, two independent machines created paused. LiteSVM: a 257-slot deadline returns `InvalidPolicy`. | Distinct funding payer. |
+| `update_machine` | Machine admin | Machine / poolUpdated: invalid weights rejected; pause does not prevent settlement. LiteSVM: a 257-slot deadline returns `InvalidPolicy`. | Admin and quote-key rotation. |
 | `set_ticket_price` | Machine admin | Machine / priceChanged: rejects non-admin, zero price and pending draw; repricing invalidates an outstanding quote. | Maximum price. |
 | `register_prize` | Machine admin and payer | Machine / prizeRegistered: rejects unsafe update authority, admits slot 127 and transfers Core ownership. ECVRF localnet registers a collection-backed prize. | Assets with plugins. |
 | `remove_prize` | Machine admin and payer | Machine / prizeRemoved: rejects mismatched asset and pending draw; releases asset to admin. | Separate rent payer. |

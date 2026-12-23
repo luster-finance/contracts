@@ -494,6 +494,14 @@ fn ecvrf_settlement_and_refund_switch_at_the_deadline_slot() {
             assert_eq!(settled.slot_hash, slot_hash);
             assert_eq!(settled.output, hex(&fixed["output"]));
             assert_eq!(settled.commitment, hex(&fixed["commitment"]));
+            // The deadline does not reopen a settled purchase.
+            branch.warp_to_slot(deadline);
+            branch.expire_blockhash();
+            rejected(
+                submit(&mut branch, &authority, refund.clone()),
+                invalid_state,
+            );
+            assert!(outcome(&branch) == (TicketState::Won, Some(slot), buyer, vec![receipt]));
         } else {
             rejected(
                 submit(&mut branch, &authority, settle.clone()),
@@ -509,9 +517,15 @@ fn ecvrf_settlement_and_refund_switch_at_the_deadline_slot() {
 
 const PROVER: SecretKey = SecretKey([79; 32]);
 const DEPLOYMENT: [u8; 32] = [97; 32];
+const REQUEST_ID: [u8; 16] = [7; 16];
 const ENTROPY_UNAVAILABLE: u32 = 7020;
 const WRONG_PROOF: u32 = 7007;
 const INVALID_POLICY: u32 = 7009;
+const DRAW_IN_PROGRESS: u32 = 7010;
+const PAUSED: u32 = 7011;
+const INVALID_STATE: u32 = 7017;
+/// `SystemError::AccountAlreadyInUse`, from creating a ticket at an existing address.
+const TICKET_EXISTS: u32 = 0;
 
 fn policy(timeout_slots: u64) -> gacha::machine::Policy {
     gacha::machine::Policy {
@@ -564,6 +578,56 @@ fn create_machine(authority: Pubkey, mint: Pubkey, id: u64, timeout: u64) -> (Pu
     (pool, create)
 }
 
+fn configure_machine(admin: Pubkey, pool: Pubkey) -> Instruction {
+    ix(
+        gacha::ID,
+        gacha::accounts::ConfigureEcvrf {
+            admin,
+            ecvrf_config: pda(gacha::ID, &[b"ecvrf-config", pool.as_ref()]),
+            pool,
+            inventory: None,
+            machine: Some(pool),
+            system_program: system_program::ID,
+        },
+        gacha::instruction::ConfigureEcvrf {
+            deployment: DEPLOYMENT,
+            public_key: PROVER.public_key().0,
+        },
+    )
+}
+
+/// A purchase from a machine with an empty quote, and its ticket address.
+fn request_machine(buyer: Pubkey, pool: Pubkey, request_id: [u8; 16]) -> (Pubkey, Instruction) {
+    let receipt = pda(
+        gacha::ID,
+        &[b"ticket", pool.as_ref(), buyer.as_ref(), &request_id],
+    );
+    let request = ix(
+        gacha::ID,
+        gacha::accounts::RequestEcvrf {
+            buyer,
+            receipt,
+            record: pda(gacha::ID, &[b"ecvrf-record", receipt.as_ref()]),
+            ecvrf_config: pda(gacha::ID, &[b"ecvrf-config", pool.as_ref()]),
+            instructions: sysvar::instructions::ID,
+            inventory: None,
+            config: None,
+            machine: Some(pool),
+            payment_mint: None,
+            buyer_token: None,
+            escrow_token: None,
+            token_program: None,
+            system_program: system_program::ID,
+        },
+        gacha::instruction::RequestEcvrf {
+            pool_key: pool,
+            request_id,
+            quote: vec![],
+        },
+    );
+    (receipt, request)
+}
+
 fn read<T: AccountDeserialize>(svm: &LiteSVM, address: Pubkey) -> T {
     T::try_deserialize(&mut svm.get_account(&address).unwrap().data.as_slice()).unwrap()
 }
@@ -576,6 +640,7 @@ struct Purchase {
     pool: Pubkey,
     receipt: Pubkey,
     record: Pubkey,
+    wallet: Keypair,
     buyer: Pubkey,
     prize: Pubkey,
     asset: Pubkey,
@@ -589,12 +654,17 @@ impl Purchase {
         };
         use mpl_core::instructions::{CreateV2, CreateV2InstructionArgs};
 
-        let (mut svm, authority, buyer) = fixture();
+        let (mut svm, authority, wallet) = fixture();
         let admin = authority.pubkey();
-        let buyer = buyer.pubkey();
+        let buyer = wallet.pubkey();
         let mint = currency(&mut svm);
         let (pool, create) = create_machine(admin, mint, 7, timeout);
-        submit(&mut svm, &authority, create).unwrap();
+        submit_all(
+            &mut svm,
+            &[&authority],
+            &[create, configure_machine(admin, pool)],
+        )
+        .unwrap();
         let asset = Keypair::new();
         let prize = pda(gacha::ID, &[b"prize", pool.as_ref(), &[0], &[0]]);
         let create_asset = CreateV2 {
@@ -638,7 +708,7 @@ impl Purchase {
 
         // LiteSVM runs without the Ed25519 program, so the admission is stored as state.
         let mut machine: Machine = read(&svm, pool);
-        let request_id = [7; 16];
+        let request_id = REQUEST_ID;
         let (receipt, bump) = Pubkey::find_program_address(
             &[b"ticket", pool.as_ref(), buyer.as_ref(), &request_id],
             &gacha::ID,
@@ -720,6 +790,7 @@ impl Purchase {
             pool,
             receipt,
             record,
+            wallet,
             buyer,
             prize,
             asset: asset.pubkey(),
@@ -731,6 +802,7 @@ impl Purchase {
         Self {
             svm: self.svm.clone(),
             authority: self.authority.insecure_clone(),
+            wallet: self.wallet.insecure_clone(),
             ..*self
         }
     }
@@ -775,7 +847,33 @@ impl Purchase {
         submit(&mut self.svm, &self.authority, settle)
     }
 
+    fn refund(&mut self) -> TransactionResult {
+        let refund = ix(
+            gacha::ID,
+            gacha::accounts::RefundEcvrf {
+                receipt: self.receipt,
+                record: self.record,
+                inventory: None,
+                machine: Some(self.pool),
+            },
+            gacha::instruction::RefundEcvrf {},
+        );
+        submit(&mut self.svm, &self.authority, refund)
+    }
+
+    /// Requests a purchase for the same buyer. The authority pays the transaction fee, so a
+    /// rejection leaves the buyer's balance unchanged.
+    fn request(&mut self, request_id: [u8; 16]) -> TransactionResult {
+        let (_, request) = request_machine(self.buyer, self.pool, request_id);
+        submit_all(&mut self.svm, &[&self.authority, &self.wallet], &[request])
+    }
+
     fn reject(&mut self, slot_hash: [u8; 32], code: u32) {
+        self.unchanged(code, |draw| draw.settle(slot_hash));
+    }
+
+    /// Expects `act` to fail with `code` and to change none of the purchase's accounts.
+    fn unchanged(&mut self, code: u32, act: impl FnOnce(&mut Self) -> TransactionResult) {
         let watched = [
             self.pool,
             self.receipt,
@@ -785,7 +883,7 @@ impl Purchase {
             self.buyer,
         ];
         let before = watched.map(|address| self.svm.get_account(&address));
-        rejected(self.settle(slot_hash), code);
+        rejected(act(self), code);
         let after = watched.map(|address| self.svm.get_account(&address));
         assert_eq!(after, before);
         self.svm.expire_blockhash();
@@ -882,7 +980,35 @@ fn a_256_slot_deadline_settles_until_its_last_slot() {
     last.at(accepted + 255, &full(accepted + 255));
     last.win(bank_hash(accepted));
     late.at(accepted + 256, &full(accepted + 256));
-    late.reject(bank_hash(accepted), 7017);
+    late.reject(bank_hash(accepted), INVALID_STATE);
+}
+
+#[test]
+fn a_finished_purchase_is_neither_refunded_nor_requested_again() {
+    use gacha::machine::{Ticket, TicketState};
+
+    let accepted = 1000;
+    let deadline = accepted + 96;
+    let mut won = Purchase::new(96, accepted);
+    let mut refunded = won.fork();
+    let another_id = [8; 16];
+
+    won.at(deadline - 1, &ledger([accepted]));
+    won.unchanged(TICKET_EXISTS, |draw| draw.request(REQUEST_ID));
+    // A new ID passes account creation and reaches the state of the machine.
+    won.unchanged(DRAW_IN_PROGRESS, |draw| draw.request(another_id));
+    won.win(bank_hash(accepted));
+    refunded.at(deadline, &ledger([accepted]));
+    refunded.refund().unwrap();
+
+    for (mut draw, state) in [(won, TicketState::Won), (refunded, TicketState::Refunded)] {
+        draw.at(deadline, &ledger([accepted]));
+        draw.unchanged(INVALID_STATE, Purchase::refund);
+        draw.unchanged(TICKET_EXISTS, |draw| draw.request(REQUEST_ID));
+        // `create_machine` leaves the machine paused.
+        draw.unchanged(PAUSED, |draw| draw.request(another_id));
+        assert!(read::<Ticket>(&draw.svm, draw.receipt).state == state);
+    }
 }
 
 #[test]
@@ -915,56 +1041,8 @@ fn a_deadline_over_256_slots_is_refused_at_setup_and_admission() {
     assert_eq!(svm.get_account(&pool), before);
     submit(&mut svm, &authority, update(256)).unwrap();
 
-    let ecvrf_config = pda(gacha::ID, &[b"ecvrf-config", pool.as_ref()]);
-    let configure = ix(
-        gacha::ID,
-        accounts::ConfigureEcvrf {
-            admin,
-            ecvrf_config,
-            pool,
-            inventory: None,
-            machine: Some(pool),
-            system_program: system_program::ID,
-        },
-        instruction::ConfigureEcvrf {
-            deployment: DEPLOYMENT,
-            public_key: PROVER.public_key().0,
-        },
-    );
-    submit(&mut svm, &authority, configure).unwrap();
-    let request_id = [7; 16];
-    let receipt = pda(
-        gacha::ID,
-        &[
-            b"ticket",
-            pool.as_ref(),
-            buyer.pubkey().as_ref(),
-            &request_id,
-        ],
-    );
-    let request = ix(
-        gacha::ID,
-        accounts::RequestEcvrf {
-            buyer: buyer.pubkey(),
-            receipt,
-            record: pda(gacha::ID, &[b"ecvrf-record", receipt.as_ref()]),
-            ecvrf_config,
-            instructions: sysvar::instructions::ID,
-            inventory: None,
-            config: None,
-            machine: Some(pool),
-            payment_mint: None,
-            buyer_token: None,
-            escrow_token: None,
-            token_program: None,
-            system_program: system_program::ID,
-        },
-        instruction::RequestEcvrf {
-            pool_key: pool,
-            request_id,
-            quote: vec![],
-        },
-    );
+    submit(&mut svm, &authority, configure_machine(admin, pool)).unwrap();
+    let (receipt, request) = request_machine(buyer.pubkey(), pool, REQUEST_ID);
     // Setup refuses 257 slots, so that machine is stored directly. An accepted deadline reaches
     // quote parsing.
     for (timeout, code) in [
