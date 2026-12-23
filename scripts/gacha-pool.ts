@@ -58,9 +58,10 @@ export const checkInventory = (plan: PoolPlan) =>
  */
 export function openMintJournal(directory: string, genesisHash: string, program: PublicKey) {
   const path = join(directory, 'inventory-mints', `${genesisHash}-${program.toBase58()}.json`);
+  // Before anything is sent, because a signature that cannot be saved is noticed too late.
+  mkdirSync(dirname(path), { recursive: true });
   const signatures: Record<string, string> = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
   const save = () => {
-    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path + '.tmp', JSON.stringify(signatures, null, 2));
     renameSync(path + '.tmp', path);
   };

@@ -1,7 +1,8 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import clusters from '../client/clusters.json' with { type: 'json' };
 
 const base = 'https://testnet.luster.finance/inventory';
 const directory = mkdtempSync(join(tmpdir(), 'luster-metadata-'));
@@ -38,11 +39,18 @@ function save(file: string, change: { name?: string; attributes?: Record<string,
 const script = resolve('scripts/gacha-devnet.ts');
 const workspace = join(directory, 'workspace');
 const recordPath = join(workspace, 'client/inventory-devnet.json');
+const journalFolder = join(workspace, '.demo');
+const answersPath = join(directory, 'answers.json');
 const offline = join(directory, 'offline.ts');
-// The live metadata comes from the folder of this test, and every other request fails.
+// The live metadata comes from the folder of this test. A Devnet method gets the answer from the file, if there is one.
+// Every other request fails.
 writeFileSync(
   offline,
-  `globalThis.fetch = async (uri) => {
+  `import { existsSync, readFileSync } from 'node:fs';
+  const answers = existsSync('${answersPath}') ? JSON.parse(readFileSync('${answersPath}', 'utf8')) : {};
+  globalThis.fetch = async (uri, init) => {
+    const { id, method } = init?.body ? JSON.parse(init.body) : {};
+    if (method in answers) return Response.json({ jsonrpc: '2.0', id, result: answers[method] });
     if (!String(uri).startsWith('${base}/')) throw new Error('Blocked request to ' + uri);
     const type = String(uri).endsWith('.webp') ? 'image/webp' : 'application/json';
     const file = Bun.file(${JSON.stringify(directory)} + String(uri).slice(${base.length}));
@@ -70,7 +78,7 @@ const check = () => run('metadata', directory);
 beforeEach(() => {
   mkdirSync(join(directory, 'images'), { recursive: true });
   mkdirSync(join(workspace, 'client'), { recursive: true });
-  rmSync(recordPath, { force: true });
+  for (const path of [recordPath, answersPath, journalFolder]) rmSync(path, { recursive: true, force: true });
   writeFileSync(join(directory, 'images/coin.webp'), 'RIFF\0\0\0\0WEBP');
   save('collection', { name: 'Luster Coin Pack' });
   for (let serial = 1; serial <= 100; serial++) save(String(serial).padStart(2, '0'));
@@ -130,5 +138,27 @@ test.each(['initialize', 'seed', 'verify'])('%s stops at the record of another p
   writeFileSync(recordPath, JSON.stringify({ program: '11111111111111111111111111111111' }));
   const { code, stderr } = await run(command, ...(command === 'verify' ? [] : [program, program]));
   expect(stderr).toContain('records the coins of another program ID. Rename that record first');
+  expect(code).not.toBe(0);
+});
+
+test.each(['initialize', 'seed'])('%s sends nothing when its journal has no folder', async (command) => {
+  const approved = (await check()).stdout.trim().split(' ').at(-1)!;
+  const account = { executable: true, owner: '11111111111111111111111111111111', lamports: 1, rentEpoch: 0 };
+  writeFileSync(
+    answersPath,
+    JSON.stringify({
+      getGenesisHash: clusters.devnet.genesisHash,
+      getAccountInfo: { context: { slot: 1 }, value: { ...account, data: ['', 'base64'] } },
+    }),
+  );
+  // With a folder the command gets as far as the key, which this test does not have.
+  expect((await run(command, program, approved)).stderr).toContain('Set PRIVATE_KEY or DEMO_PAYER');
+  expect(existsSync(join(journalFolder, 'inventory-mints'))).toBe(true);
+
+  rmSync(journalFolder, { recursive: true });
+  writeFileSync(journalFolder, 'a file in place of the folder');
+  const { code, stderr } = await run(command, program, approved);
+  expect(stderr).toMatch(/EEXIST|ENOTDIR/);
+  expect(stderr).not.toContain('Set PRIVATE_KEY or DEMO_PAYER');
   expect(code).not.toBe(0);
 });
