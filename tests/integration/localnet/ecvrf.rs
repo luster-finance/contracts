@@ -1377,6 +1377,100 @@ pub fn run(net: &Localnet) {
     );
 }
 
+fn admit(net: &Localnet, order: &Order) -> (Tx, Ticket) {
+    let tx = net.send(&net.buyer, &[], &order.request);
+    let tx = net.success(&tx.signature, "finalized");
+    let ticket = order.admitted(net, &tx);
+    (tx, ticket)
+}
+
+fn deliver(net: &Localnet, order: &Order, ticket: &Ticket) -> Tx {
+    let (proof, output) = order.proof_output(net, ticket);
+    let selection = order.select(net, ticket, &output);
+    let sent = net.send(
+        &net.admin,
+        &[],
+        &[order.deliver_ix(net, proof.0, selection)],
+    );
+    let tx = net.success(&sent.signature, "finalized");
+    order.delivered(net, &tx, selection.0, selection.1, (proof, output));
+    tx
+}
+
+/// The recovery build has no close instruction, so the ticket stays.
+fn reject_close(net: &Localnet, order: &Order) {
+    let refused = net.reject(
+        &net.admin,
+        &[],
+        &[order.close_ix(net)],
+        1,
+        anchor_lang::error::ErrorCode::InstructionFallbackNotFound.into(),
+        &[order.receipt, order.record],
+    );
+    refused.report(
+        "close rejected on recovery ELF",
+        json!({"error":"InstructionFallbackNotFound"}),
+    );
+}
+
+/// Every build since the update refuses an ID without the quote's expiry and a quote over an hour long.
+fn reject_request_ids(net: &Localnet, pool: Pubkey, currency: Currency, nonce: [u8; 16]) {
+    let now = chain_time(net, "confirmed");
+    let untimed = Order::with_nonce(net, pool, currency, &net.admin, PRICE, now + 60, nonce);
+    let long = Order::with_expiry(net, pool, currency, &net.admin, PRICE, now + 3_660);
+    for (order, error, name) in [
+        (
+            untimed,
+            InventoryError::InvalidRequestId,
+            "InvalidRequestId",
+        ),
+        (long, InventoryError::QuoteTtlTooLong, "QuoteTtlTooLong"),
+    ] {
+        assert_eq!(
+            net.accounts(&[order.receipt, order.record], "confirmed"),
+            vec![None, None]
+        );
+        let refused = net.reject(
+            &net.admin,
+            &[&net.buyer],
+            &order.request,
+            2,
+            error.into(),
+            &order.watched(net),
+        );
+        refused.report(
+            "purchase ID or expiry rejected",
+            json!({"receipt":order.receipt.to_string(),"error":name}),
+        );
+    }
+}
+
+/// Runs on a validator that starts with the recovery build, without the previous ELF.
+pub fn recovery_build(net: &Localnet) {
+    initialize(net, false);
+    let token = mint(net, spl_token_interface::ID, false);
+    let machine = create_machine(net, 94, token, PRICE, 256);
+    register_asset(net, machine, 0, 0);
+    let policy = net.read::<Machine>(machine, "confirmed").policy;
+    net.send(
+        &net.admin,
+        &[],
+        &[
+            update_machine(net, machine, policy, false),
+            configuration(machine, net.admin(), KEY.public_key().0),
+        ],
+    );
+    let mut nonce = request_id();
+    nonce[..8].copy_from_slice(&(-1_i64).to_le_bytes());
+    reject_request_ids(net, machine, token, nonce);
+
+    let order = Order::new(net, machine, token, &net.admin, PRICE);
+    let (_, ticket) = admit(net, &order);
+    let won = deliver(net, &order, &ticket);
+    claim(net, order.receipt, token, &won, false);
+    reject_close(net, &order);
+}
+
 pub fn upgrade_rehearsal(net: &Localnet) {
     use std::{process::Command, time::Instant};
 
@@ -1394,26 +1488,6 @@ pub fn upgrade_rehearsal(net: &Localnet) {
             .status()
             .unwrap();
         assert!(status.success(), "localnet loader stage {stage}");
-    }
-
-    fn admit(net: &Localnet, order: &Order) -> (Tx, Ticket) {
-        let tx = net.send(&net.buyer, &[], &order.request);
-        let tx = net.success(&tx.signature, "finalized");
-        let ticket = order.admitted(net, &tx);
-        (tx, ticket)
-    }
-
-    fn deliver(net: &Localnet, order: &Order, ticket: &Ticket) -> Tx {
-        let (proof, output) = order.proof_output(net, ticket);
-        let selection = order.select(net, ticket, &output);
-        let sent = net.send(
-            &net.admin,
-            &[],
-            &[order.deliver_ix(net, proof.0, selection)],
-        );
-        let tx = net.success(&sent.signature, "finalized");
-        order.delivered(net, &tx, selection.0, selection.1, (proof, output));
-        tx
     }
 
     initialize(net, false);
@@ -1506,6 +1580,8 @@ pub fn upgrade_rehearsal(net: &Localnet) {
     began = Instant::now();
     fixed.close(net, &net.admin, &fixed_proof, false, false);
     prior_order.close(net, &net.admin, &prior_proof, true, false);
+    // The old build admitted this negative ID. Its ticket is gone, and the ID stays unusable.
+    reject_request_ids(net, machine, token, prior_order.nonce);
     trial.close(net, &net.admin, &won_proof, false, false);
     let drain = solana_system_interface::instruction::transfer(
         &net.buyer(),
@@ -1544,64 +1620,13 @@ pub fn upgrade_rehearsal(net: &Localnet) {
     claim(net, open_win.receipt, token, &won, false);
     let refunded = open_refund.refund(net, &r, false);
     claim(net, open_refund.receipt, Currency::Sol, &refunded, true);
-    let unsupported = ix(
-        DRAW,
-        accounts::CloseEcvrfTicket {
-            receipt: open_refund.receipt,
-            record: open_refund.record,
-            buyer: net.buyer(),
-            event_authority: pda(DRAW, &[b"__event_authority"]),
-            program: DRAW,
-        },
-        instruction::CloseEcvrfTicket {},
-    );
-    net.reject(
-        &net.admin,
-        &[],
-        &[unsupported],
-        1,
-        anchor_lang::error::ErrorCode::InstructionFallbackNotFound.into(),
-        &[open_refund.receipt, open_refund.record],
-    );
+    reject_close(net, &open_refund);
     let prior_restored = net.sdk_output(
         "ecvrf restore proof",
         json!({"receipt":prior_order.receipt.to_string(),"purchaseSignature":weighted_tx.signature}),
     );
     assert_eq!(prior_restored, prior_proof);
-    let mismatched = Order::with_nonce(
-        net,
-        machine,
-        token,
-        &net.admin,
-        PRICE,
-        chain_time(net, "confirmed") + 60,
-        prior_order.nonce,
-    );
-    assert_eq!(mismatched.receipt, prior_order.receipt);
-    net.reject(
-        &net.admin,
-        &[&net.buyer],
-        &mismatched.request,
-        2,
-        InventoryError::InvalidRequestId.into(),
-        &mismatched.watched(net),
-    );
-    let long = Order::with_expiry(
-        net,
-        pool(),
-        Currency::Sol,
-        &net.admin,
-        PRICE,
-        chain_time(net, "confirmed") + 3_660,
-    );
-    net.reject(
-        &net.admin,
-        &[&net.buyer],
-        &long.request,
-        2,
-        InventoryError::QuoteTtlTooLong.into(),
-        &long.watched(net),
-    );
+    reject_request_ids(net, machine, token, prior_order.nonce);
     began = Instant::now();
     let resumed = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
     let (tx, _) = admit(net, &resumed);

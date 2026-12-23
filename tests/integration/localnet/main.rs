@@ -21,3 +21,10 @@ fn ecvrf_upgrade_and_recovery() {
     ecvrf::upgrade_rehearsal(&Localnet::from_env());
     println!("E2E PASS ecvrf_upgrade_and_recovery: recovered buffer, normal and recovery upgrade, pending purchases and proof restoration");
 }
+
+#[test]
+#[ignore = "requires the recovery Gacha and its own validator from scripts/test-validator.sh"]
+fn ecvrf_recovery_build() {
+    ecvrf::recovery_build(&Localnet::from_env());
+    println!("E2E PASS ecvrf_recovery_build: purchase, delivery and claim, absent close instruction, purchase ID and expiry rules");
+}

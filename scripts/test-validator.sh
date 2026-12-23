@@ -3,7 +3,10 @@ set -euo pipefail
 bash scripts/require-agave.sh
 suite=ecvrf_purchases_proof_delivery_and_refunds
 gacha_elf=target/deploy/gacha.so
-if [[ $# -gt 0 ]]; then
+if [[ "$*" == --recovery-build ]]; then
+  suite=ecvrf_recovery_build
+  gacha_elf=target/deploy/gacha-recovery.so
+elif [[ $# -gt 0 ]]; then
   if [[ $# -ne 1 || ! -f "$1" ]]; then
     echo 'Pass the previous deployed Gacha ELF' >&2
     exit 1
@@ -91,7 +94,7 @@ grep -Fq "E2E PASS $suite:" "$scratch/test.log"
 
 if [[ "$suite" == ecvrf_purchases_proof_delivery_and_refunds ]]; then
   bun scripts/measure-vrf-costs.ts --test-log "$scratch/test.log"
-else
+elif [[ "$suite" == ecvrf_upgrade_and_recovery ]]; then
   GACHA_READ_RPC="$rpc" bun --env-file=/dev/null scripts/count-ecvrf-closures.ts 1 | tee "$scratch/count.log"
   bun --env-file=/dev/null -e 'import { strict as assert } from "node:assert"; const x = await Bun.file(Bun.argv[1]).json(); assert.equal(x.count, 4); assert.equal(x.unreadableTransactions, 0)' "$scratch/count.log"
 fi
