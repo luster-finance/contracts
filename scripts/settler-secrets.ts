@@ -35,12 +35,19 @@ function secretNames(output: string) {
 }
 
 /** Run Wrangler with `input` on its standard input. Its output is returned and never printed. */
-type Wrangler = (args: string[], input?: string) => Promise<{ code: number; output: string }>;
+type Wrangler = (
+  args: string[],
+  input?: string,
+) => Promise<{ code: number; output: string; errors?: string }>;
 type Ports = { genesisHash(): Promise<string>; wrangler: Wrangler; print(line: string): void };
 
 /** A stored value is never replaced. Another prover seed would break the pool that registered its key. */
 async function requireAbsent(names: readonly string[], wrangler: Wrangler) {
   const listed = await wrangler(['secret', 'list', '--format', 'json']);
+  if (/more than one account/i.test(`${listed.output}${listed.errors ?? ''}`))
+    throw new Error(
+      'The login has more than one Cloudflare account. Set CLOUDFLARE_ACCOUNT_ID to one of them.',
+    );
   const stored = listed.code === 0 ? secretNames(listed.output) : null;
   if (!stored) throw new Error('Wrangler could not list the secrets of the worker');
   const taken = names.filter((name) => stored.includes(name));
@@ -102,6 +109,8 @@ export async function registerRpcUrl(
     print,
   }: Omit<Ports, 'genesisHash'> & { genesisHash(endpoint: RpcEndpoint): Promise<string> },
 ) {
+  // Bun would print every request with its headers, and one of them carries the key.
+  if (env.BUN_CONFIG_VERBOSE_FETCH) throw new Error('Unset BUN_CONFIG_VERBOSE_FETCH first');
   const value = quickNodeUrl(env);
   await requireAbsent([RPC_SECRET], wrangler);
   const genesis = await genesisHash(parseRpcEndpoint(value)).catch(() => null);
@@ -114,14 +123,23 @@ export async function registerRpcUrl(
 
 const root = join(import.meta.dirname, '..');
 /** Everything else stays here. Bun loads the `.env` file of the current directory into this process. */
-const passedVariables = ['PATH', 'HOME', 'USER', 'LANG', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME'];
+const passedVariables = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LANG',
+  'TMPDIR',
+  'XDG_CONFIG_HOME',
+  'XDG_CACHE_HOME',
+  'CLOUDFLARE_ACCOUNT_ID',
+];
 
 export function wranglerRunner(command = join(root, 'node_modules/.bin/wrangler')): Wrangler {
   return (args, input = '') =>
     new Promise((resolve, reject) => {
       const child = spawn(command, [...args, '--config', join(root, 'settler/wrangler.jsonc')], {
         cwd: root,
-        stdio: ['pipe', 'pipe', 'ignore'],
+        stdio: ['pipe', 'pipe', 'pipe'],
         env: {
           ...Object.fromEntries(passedVariables.map((name) => [name, process.env[name]])),
           WRANGLER_LOG: 'log',
@@ -134,11 +152,13 @@ export function wranglerRunner(command = join(root, 'node_modules/.bin/wrangler'
         },
       });
       let output = '';
+      let errors = '';
       child.stdout.on('data', (data) => (output += data));
+      child.stderr.on('data', (data) => (errors += data));
       child.on('error', () => reject(new Error('Wrangler did not start')));
       // A command that fails early closes its input, which is not an error of its own.
       child.stdin.on('error', () => {});
-      child.on('close', (code) => resolve({ code: code ?? 1, output }));
+      child.on('close', (code) => resolve({ code: code ?? 1, output, errors }));
       child.stdin.end(input);
     });
 }

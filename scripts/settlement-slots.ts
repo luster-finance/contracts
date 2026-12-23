@@ -15,6 +15,12 @@ export const validity = {
   attempts: 3,
 } as const;
 
+/** Decided before any measurement, when only the way to run it was still open. */
+export const running = { decidedAt: '2026-12-23 10:48 JST' } as const;
+
+/** Added while the measurement of `measuredCommit` was running, so that measurement does not use it. */
+export const later = { decidedAt: '2026-12-23 11:15 JST', measuredCommit: 'e25c183' } as const;
+
 /** The finality delay of the public clusters, in slots. */
 const CLUSTER_FINALITY = 2;
 const NOMINAL_SLOT_MS = 200;
@@ -106,7 +112,7 @@ export type Result = {
   /** Null when the attempt stopped before it measured anything. */
   slotMs: number | null;
   rows: Row[];
-  /** False until every purchase was tried. An attempt that crashed keeps it. */
+  /** False until every purchase was tried. An attempt that crashed or was cancelled keeps it. */
   finished: boolean;
 };
 
@@ -137,6 +143,9 @@ export type Verdict = 'passed' | 'failed' | 'not valid' | 'informative';
 export function judge({ condition: name, slotMs, rows, finished }: Result): Verdict {
   const condition: Condition = conditions[name];
   if (condition.expected === null) return 'informative';
+  // An accepted purchase is saved before its settlement. The settler runs in the same process, so a crash can
+  // be its own fault, and no length of the slots excuses it.
+  if (!finished) return rows.length ? 'failed' : 'not valid';
   const lengths = rows.map((row) => slotsOf(row).slotMs).filter((ms) => ms !== null);
   if (
     slotMs === null ||
@@ -144,10 +153,9 @@ export function judge({ condition: name, slotMs, rows, finished }: Result): Verd
     lengths.some((ms) => ms > validity.purchaseSlotMs)
   )
     return 'not valid';
-  if (rows.some((row) => failureOf(row, condition) !== null)) return 'failed';
-  // The measurement itself broke. A purchase that never ended is a row of its own and fails above.
-  if (!finished) return 'not valid';
-  return rows.length === condition.purchases ? 'passed' : 'failed';
+  // A run that ended early must not pass on the purchases it did complete.
+  const complete = rows.length === condition.purchases;
+  return complete && rows.every((row) => failureOf(row, condition) === null) ? 'passed' : 'failed';
 }
 
 /**
@@ -232,7 +240,13 @@ export function report(results: Result[], expected: readonly ConditionName[] = [
           condition.limit ?? 'none',
           rows.filter(({ outcome }) => outcome === 'refunded').length,
           rows.filter((row) => failureOf(row, condition)).length + condition.purchases - rows.length,
-          result === deciding || !deciding ? judge(result) : `${judge(result)}, does not count`,
+          [
+            judge(result),
+            result.finished ? '' : 'stopped early',
+            result === deciding || !deciding ? '' : 'does not count',
+          ]
+            .filter(Boolean)
+            .join(', '),
         ]),
       );
       details.push(
@@ -270,7 +284,11 @@ export function report(results: Result[], expected: readonly ConditionName[] = [
       '',
       `Rule fixed at ${rule.decidedAt}, before any measurement: \`${rule.formula}\`. The finality wait is measured for each purchase. Limits: ${rule.normalLimit} normally, ${rule.lostSendsLimit} after one or two lost sends.`,
       '',
-      `Validity fixed at ${validity.decidedAt}, before any measurement: a condition counts only if its slots last ${validity.averageSlotMs / 1_000} seconds or less on average, and no purchase saw slots longer than ${validity.purchaseSlotMs / 1_000} seconds. A condition that is not valid is measured again at most twice, in the same workflow run. An attempt that stops without a result counts as not valid. The first valid attempt decides, and every attempt stays listed.`,
+      `Validity fixed at ${validity.decidedAt}, before any measurement: a condition counts only if its slots last ${validity.averageSlotMs / 1_000} seconds or less on average, and no purchase saw slots longer than ${validity.purchaseSlotMs / 1_000} seconds. A condition that is not valid is measured again at most twice. The first valid attempt decides, and every attempt stays listed.`,
+      '',
+      `Decided at ${running.decidedAt}, before any measurement: only the first workflow run counts, a repeated attempt belongs to the same run, and an attempt without a result counts as one of the three.`,
+      '',
+      `Added at ${later.decidedAt}, while the measurement of ${later.measuredCommit} was running, and not used for it: an attempt that stops after its first accepted purchase has failed, whether it broke or was cancelled. One that stops before is not valid.`,
       '',
       'A condition with the limit `none` has no slot standard. It passes when every purchase ends as a settlement, or as a refund whose principal was claimed. `idle-devnet` is informative and neither passes nor fails.',
       '',

@@ -133,6 +133,19 @@ test('another cluster, a failed request and a stored value leave everything unch
   }
 });
 
+test('verbose requests and a login with several accounts stop with a reason', async () => {
+  const verbose = rpcFixture();
+  await expect(registerRpcUrl({ ...web, BUN_CONFIG_VERBOSE_FETCH: 'curl' }, verbose.ports)).rejects.toThrow(
+    'Unset BUN_CONFIG_VERBOSE_FETCH',
+  );
+  expect([verbose.calls, verbose.tried]).toEqual([[], []]);
+  const { ports, tried } = rpcFixture();
+  const errors = 'More than one account available but unable to select one in non-interactive mode.';
+  const wrangler = async () => ({ code: 1, output: '', errors });
+  await expect(registerRpcUrl(web, { ...ports, wrangler })).rejects.toThrow('CLOUDFLARE_ACCOUNT_ID');
+  expect(tried).toEqual([]);
+});
+
 test('missing values and any other form of URL stop before Wrangler runs', async () => {
   for (const changes of [
     { RPC_URL: undefined },

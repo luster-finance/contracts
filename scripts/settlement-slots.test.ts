@@ -74,8 +74,12 @@ test('the report lists every purchase and fails an incomplete or empty run', () 
   expect(complete.markdown).toContain(
     '| idle | 1 | 30/30 | 201.2 | 200.0 | 45 | 32 | 15 | 48 | 0 | 0 | passed |',
   );
-  for (const decided of ['2026-12-23 10:10 JST', '2026-12-23 10:34 JST'])
-    expect(complete.markdown).toContain(decided);
+  // What was added later must not read as fixed before the measurement.
+  const paragraph = (text: string) => complete.markdown.split('\n').find((line) => line.includes(text))!;
+  for (const decided of ['2026-12-23 10:10 JST', '2026-12-23 10:34 JST', '2026-12-23 10:48 JST'])
+    expect(paragraph(decided)).toContain('before any measurement');
+  expect(paragraph('2026-12-23 11:15 JST')).toContain('not used for it');
+  expect(paragraph('2026-12-23 11:15 JST')).not.toContain('before any measurement');
   expect(complete.markdown.match(/\| ticket \| 45 \| 32 \| 15 \| 31–32 \| 200.0 \| 45 \|/g)).toHaveLength(30);
   expect(report([result({ rows: result().rows.slice(1) })]).passed).toBe(false);
   expect(report([]).passed).toBe(false);
@@ -104,13 +108,22 @@ test('long slots make a condition invalid, on average or for one purchase', () =
   expect(report([withOne(300)]).markdown).toContain('slots took 300 ms instead of 200');
 });
 
-test('an attempt that broke counts as not valid, and one with a failed purchase stays failed', () => {
+test('an attempt that stopped has failed once a purchase was accepted, and is not valid before that', () => {
   const started = result({ slotMs: null, rows: [], finished: false });
   expect(judge(started)).toBe('not valid');
-  expect(judge(result({ rows: result().rows.slice(5), finished: false }))).toBe('not valid');
-  const failed = result({ rows: [row({ outcome: 'pending', landed: null, elapsedMs: null })] });
-  expect(judge(failed)).toBe('failed');
-  expect(judge({ ...failed, finished: false })).toBe('failed');
+  const open = row({ outcome: 'pending', landed: null, elapsedMs: null });
+  for (const slotMs of [201, 400]) {
+    // The process ended during the settlement of the last accepted purchase.
+    expect(judge(result({ slotMs, rows: [row(), open], finished: false }))).toBe('failed');
+    expect(judge(result({ slotMs, rows: [open], finished: false }))).toBe('failed');
+    // Every saved purchase had settled, and the run still did not end by itself.
+    expect(judge(result({ slotMs, rows: result().rows.slice(5), finished: false }))).toBe('failed');
+  }
+  expect(judge(result({ rows: [open] }))).toBe('failed');
+  const cancelled = report([result({ rows: [row(), open], finished: false }), result({ attempt: 2 })]);
+  expect(cancelled.passed).toBe(false);
+  expect(cancelled.markdown).toContain('| failed, stopped early |');
+  expect(cancelled.markdown).toContain('unresolved');
   expect(report([started, result({ attempt: 2 })]).passed).toBe(true);
 });
 

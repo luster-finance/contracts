@@ -323,6 +323,19 @@ async function measure(name: ConditionName, upstream: string, output: string) {
       const status = await direct.getSignatureStatus(signature);
       const accepted = status.value!.slot;
       const until = Date.now() + PURCHASE_TIMEOUT_MS;
+      // Saved now, so the purchase stays in the result if this process ends before its settlement.
+      const measured = (landed: number | null, changes: Pick<Row, 'outcome' | 'claimed'>): Row => ({
+        ticket,
+        accepted,
+        finalized: slots.whenFinalized(accepted),
+        notYetFinalized: slots.beforeFinalized(accepted),
+        elapsedMs: landed === null ? null : slots.elapsed(accepted, landed),
+        ...observe(ticket),
+        landed,
+        ...changes,
+      });
+      rows.push(measured(null, { outcome: 'pending', claimed: false }));
+      save(false);
       let job = await host.store.settlement.load(ticket);
       while (!job?.finished && Date.now() < until) {
         await sleep(200);
@@ -332,14 +345,7 @@ async function measure(name: ConditionName, upstream: string, output: string) {
       const landed = job?.outcome
         ? (await readEcvrfDraw(direct, { ticket: new PublicKey(ticket) })).data.updatedSlot
         : null;
-      rows.push({
-        ticket,
-        accepted,
-        finalized: slots.whenFinalized(accepted),
-        notYetFinalized: slots.beforeFinalized(accepted),
-        elapsedMs: landed === null ? null : slots.elapsed(accepted, landed),
-        ...observe(ticket),
-        landed,
+      rows[i] = measured(landed, {
         outcome: job?.outcome ?? 'pending',
         claimed: job?.outcome === 'refunded' && job.finished,
       });

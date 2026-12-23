@@ -70,7 +70,7 @@ The URL of every request can appear in Cloudflare's logs and traces. `redact_que
 
 QuickNode is the only supported provider with its key in the path. The check does not recognize every key, such as one with fewer than eight characters. Use a different host for every URL. A second URL of the same host is reported as a fault of `CHECK_RPC_URLS`.
 
-The worker shares its QuickNode account with web. Both stop when the free period ends, so replace the RPC before that. To change it, run `W secret put SOLANA_RPC_URLS` and enter the new URL at the prompt. Accepted purchases continue without a gap. Then confirm that `status` answers `open`.
+The worker shares its QuickNode account with web. Both stop when the free period ends, so replace the RPC before that. To change it, run `W secret put SOLANA_RPC_URLS` and enter the new URL at the prompt. Accepted purchases continue without a gap. For another provider, also change its name in `RPC_NAMES` and run `W deploy`, or the public records keep the old name. Then confirm that `status` answers `open`.
 
 Requests fail on a redirect, so a key never reaches another host. This needs the `fetch_redirect_error` flag until the compatibility date is 2026-12-22 or later.
 
@@ -82,7 +82,7 @@ A refund with its claim and record needs about 75 requests, counted in [refund.h
 
 ## First deployment
 
-Run every command from the repository root with a Wrangler login for the right account. `W` stands for `bunx wrangler --config settler/wrangler.jsonc`.
+Run every command from the repository root with a Wrangler login for the right account. `W` stands for `bunx wrangler --config settler/wrangler.jsonc`. If the login has more than one Cloudflare account, set `CLOUDFLARE_ACCOUNT_ID` first.
 
 | Step | Command | It worked when |
 | --- | --- | --- |
@@ -161,4 +161,4 @@ The settlement of a purchase must happen within 96 slots, so a purchase that is 
 
 `bun run test:settler` runs the bundled worker in `workerd` with a stand-in for web and for the RPC. It carries the recorded purchase through a settlement and through a refund drill, and covers the alarm, a restart that keeps the storage, the conditional R2 write and the log lines. `scripts/wrangler-local.sh` keeps Wrangler's files inside `.demo/`. After a change to `settler/wrangler.jsonc`, run `bun run generate:settler-types`.
 
-The label `measure-settlement` on a pull request measures the slots from purchase to settlement on local validators. [Conditions and limits](../scripts/settlement-slots.ts) To repeat one condition whose slots were too long, rerun only its job. The report keeps every attempt, and the first valid one decides. Add the label once. Only the first workflow run counts, and at most three attempts of it. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally.
+The label `measure-settlement` on a pull request measures the slots from purchase to settlement on local validators. [Conditions and limits](../scripts/settlement-slots.ts) To repeat one condition whose slots were too long, rerun only its job. The report keeps every attempt, and the first valid one decides. Add the label once. Only the first workflow run counts, and at most three attempts of it. Attempts are numbered for the whole run. If several conditions are not valid, wait until all have ended and rerun them together with **Re-run failed jobs**. An attempt that stops after its first accepted purchase has failed and is not repeated. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally.
