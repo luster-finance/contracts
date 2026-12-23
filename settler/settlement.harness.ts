@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { recordedPurchase } from './fake-chain.ts';
+import { REQUESTS_PER_SETTLEMENT } from './guard.ts';
 import { pool, reservation, startHarness, until } from './harness.ts';
 
 const { ticket, accepted, slotHash } = recordedPurchase;
@@ -62,4 +63,10 @@ test('every request was counted for its RPC', async () => {
   assert.ok(await until(async () => (await counted('settle')) === count('settle'), 5_000));
   assert.equal(await counted('check'), count('check'));
   assert.equal(count('check'), 1);
+});
+
+test('the requests of a settlement fit into its share of the reserve', () => {
+  const used = calls.filter(({ host }) => host === 'settle.example').length;
+  console.log(`requests of one settlement: ${used}`);
+  assert.ok(used <= REQUESTS_PER_SETTLEMENT, `${used} requests`);
 });

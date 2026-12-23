@@ -2,7 +2,7 @@
 
 `luster-settler` settles fixed-pool purchases paid in SOL. Web reserves each purchase through a Service Binding before it signs the quote. The worker has no route, no `workers.dev` address and no preview URL. [File map](STRUCTURE.md#fixed-pool-settlement-off-chain)
 
-Use it only while quotes go to a limited set of buyers. Fix [LUS-184](https://linear.app/luster-finance/issue/LUS-184) before everyone can request one.
+Everyone can request a quote, so unused reservations must not close the pool. [What reservations hold back](#what-reservations-hold-back) lists the limits that remain.
 
 It decides nothing by the price of a purchase. The first Devnet price is 120,000 lamports.
 
@@ -18,12 +18,69 @@ Bind `SETTLER` to service `luster-settler`, entrypoint `SettlerEntrypoint`. Copy
 | `stopped`, `late` | A settlement landed 73 or more slots after its purchase. |
 | `stopped`, `refunded` | A purchase missed its deadline and was refunded. |
 | `stopped`, `limit` | A transaction failed too often, an operator set `MANUAL_STOP`, or the RPC requests of the day cannot carry one more purchase. |
-| `stopped`, `funds` | The fee payer holds less than 329,600 + 30,000 × (open reservations + unfinished tickets + 1) lamports. It opens again by itself after a top-up. |
-| `unavailable` | The RPC, a setting or an argument is unusable, the RPC serves no transaction history, the pool registered another deployment ID or prover key, or a purchase is unconfirmed after more than 72 slots. |
+| `stopped`, `funds` | The fee payer holds less than [the required balance](#what-reservations-hold-back). It opens again by itself after a top-up or when reservations end. |
+| `unavailable` | The RPC, a setting or an argument is unusable, the RPC serves no transaction history, the pool registered another deployment ID or prover key, or a purchase is unconfirmed after more than 72 slots. Also for a new `requestId` after 30 others in the same minute. |
 
 A reservation needs an expiry at most 120 seconds ahead and ends 30 seconds after it. A purchase and its reservation both count until then.
 
+The limit of 30 counts all buyers together from the start of each minute, and a restart keeps it. A repeated `requestId` is not counted again. One buyer who uses all 30 keeps others from getting a quote, so web's limits per buyer and per IP address must be much lower.
+
+After a failed read, calls answer `unavailable` for three seconds without another one. Reservations share one balance for ten seconds. The slot is read only when the last reading cannot show whether a purchase is older than 72 slots.
+
 The 30,000 lamports cover two transactions each for settlement, refund and claim at 5,000 lamports. If you raise the priority fee, change `PURCHASE_RESERVE` in [settler/guard.ts](../settler/guard.ts) to 6 × (5,000 + `PRIORITY_FEE_MAX_LAMPORTS`). With a unit price above 0 and a smaller reserve, reservations are refused and nothing is settled. Refunds and claims continue.
+
+## What reservations hold back
+
+The contract accepts a purchase only after the previous one was settled or refunded. However many quotes are open, only some of them can still become purchases, so the reserve has an upper limit. The values are in [settler/guard.ts](../settler/guard.ts).
+
+| Step | Value |
+| --- | --- |
+| Time in which an open quote can be accepted | 120 seconds, and 30 more for different clocks |
+| Passes in that time, at least 3 seconds apart | 150 ÷ 3 + 1 = 51 |
+| Transactions | One for each pass, and all 6 of the last purchase: 57 |
+| Fees for all reservations | at most 57 × 5,000 = 285,000 lamports |
+| RPC requests for all reservations | at most 51 × 50 + 200 = 2,750 |
+
+- **Required balance:** 329,600 + the smaller of 30,000 × (open reservations + 1) and 285,000 + 30,000 × unfinished tickets.
+- **Required requests:** the smaller of 200 × (open reservations + 1) and 2,750, + 200 × unfinished tickets.
+
+One settled purchase makes 49 requests, counted in [settlement.harness.ts](../settler/settlement.harness.ts) with a lost send and the reads of a start.
+
+**Condition.** A slot takes at least 188 ms. A refund then occupies the pool for at least six passes and costs at most six transactions, so it is never dearer for its time than settlements. Devnet has about 250 ms. On a cluster with shorter slots, raise the reserve first. [worst-case.test.ts](../settler/worst-case.test.ts) runs the real settler against settlements, failures and refunds in several orders. It passes at 188, 250 and 400 ms. At 100 ms, refunds cost more than the reserve.
+
+### Fees of one purchase
+
+| Course | Lamports |
+| --- | --- |
+| Settled at once | 5,000 |
+| Refunded without a landed settlement | 10,000, for the refund and the claim |
+| Most expensive | 30,000, for two transactions each |
+
+A settlement that expires without a readable status counts as paid. After two, only the refund follows. A refund or claim that expires is always repeated, because lost sends alone must not hold back the buyer's money. Its fees stay limited: the contract allows a refund while the ticket is pending and a claim while it is unclaimed. One that passed its preflight therefore fails on chain only after another one succeeded, and then nothing is repeated. In case the RPC reports a false preflight, the wait between them doubles from 10 seconds to 10 minutes.
+
+### Purchases from a full balance
+
+The approved balance is 829,600 lamports. The pool accepts this many purchases before it answers `funds`, if each is settled at once:
+
+| Situation | Required balance | Purchases |
+| --- | --- | --- |
+| One at a time, and the previous reservation has ended | 359,600 | 95 |
+| The previous reservation is still open | 389,600 | 89 |
+| Many open reservations and one unfinished purchase | 644,600 | 38 |
+
+A refund without a landed settlement costs as much as two settlements, and the most expensive one as much as six. The first refund also stops the pool until an operator resumes it. Accepted purchases continue after `funds`.
+
+### Balance
+
+Below 479,600 lamports, the log shows `balance-warning` with the balance whenever a new value is read. `low-balance` appears only when the pool stops. Neither reaches anyone by itself, so look at the log or read the balance: `solana balance <SETTLER_FEE_PAYER_ADDRESS> -u devnet`. With one purchase at a time, (balance − 359,600) ÷ 5,000 + 1 more purchases are accepted, rounded down.
+
+To top up on Devnet, up to 829,600 lamports. **Do not repeat it without the owner's approval.**
+
+1. Request only the missing amount for the fee payer from the RPC: `solana airdrop <missing SOL> <address> -u devnet`. Whether Devnet still accepts this is not confirmed.
+2. If it is refused, a person requests SOL at [faucet.solana.com](https://faucet.solana.com/) for a wallet of their own and sends only the missing amount. The page allows two requests every eight hours. Its amount for one request and any daily limit are not confirmed.
+3. Read the balance again, and confirm that `status` answers `open`. No deployment or resume is needed.
+
+Do not send the faucet's full amount to the fee payer. A leaked key could then lose more than approved.
 
 ## Settings
 
@@ -44,7 +101,7 @@ Variables in [settler/wrangler.jsonc](../settler/wrangler.jsonc):
 | `SETTLER_FEE_PAYER_ADDRESS` | Must match the stored key. |
 | `CHECK_RPC_URLS` | Keyless RPC URLs that only compare the slot hash. |
 | `RPC_NAMES` | One published name for each URL, secrets first. With one RPC, records say `single-source` and never `match`. |
-| `RPC_DAILY_REQUESTS` | Required, now 5,000. Requests to one RPC in one UTC day. |
+| `RPC_DAILY_REQUESTS` | Required. Requests to one RPC in one UTC day. The value is only in `settler/wrangler.jsonc`. [Effect](#daily-rpc-requests) |
 | `PRIORITY_FEE_UNIT_PRICE` | Micro-lamports per compute unit. Defaults to 0. |
 | `PRIORITY_FEE_UNIT_LIMIT` | Compute units requested with a priority fee. Defaults to 200,000. |
 | `PRIORITY_FEE_MAX_LAMPORTS` | Required, now 0. Limit for one transaction. |
@@ -76,9 +133,31 @@ Requests fail on a redirect, so a key never reaches another host. This needs the
 
 ### Daily RPC requests
 
-Every request counts for its RPC, also after a 429 or a timeout, and the count survives a restart. New reservations stop when fewer than 200 × (open reservations + unfinished tickets + 1) requests are left. Accepted purchases continue past the limit. The pool opens again at midnight UTC, unless a numbered stop is active. After a 429, a log line can name `transport` instead of `rateLimit`. The count belongs to the name in `RPC_NAMES`, so a new name starts at 0 on the same day.
+Every request counts for its RPC, also after a 429 or a timeout, and the count survives a restart. New reservations stop when fewer than [the required requests](#what-reservations-hold-back) are left. Accepted purchases continue past the limit. The pool opens again at midnight UTC, unless a numbered stop is active. The count belongs to the name in `RPC_NAMES`, so a new name starts at 0 on the same day.
 
-A refund with its claim and record needs about 75 requests, counted in [refund.harness.ts](../settler/refund.harness.ts). Watching one reservation adds up to 40. The rest of the 200 is left for retries.
+To change the limit, edit `RPC_DAILY_REQUESTS` and run `W deploy`. Below 2,750 the pool still opens, with room for fewer reservations at once. Below 200 it never opens.
+
+| Use | Requests to the settling RPC |
+| --- | --- |
+| No buyers | about 375 a day, from the cron run every ten minutes and the scan for refunds every 50 minutes |
+| `status` | one balance every five minutes, and about five requests after the worker's memory was cleared |
+| One quote that is not used | about 45, because the pool is read every three seconds for 150 seconds |
+| One purchase with its reservation | about 95. A refund needs about 75 instead of 50, counted in [refund.harness.ts](../settler/refund.harness.ts). |
+| Reservations without a gap | 1,230 to 1,560 an hour |
+
+These are calculated, except for the counts of one settlement and one refund. The limit is therefore reached by about (limit − 575) ÷ 95 separate purchases, or by reservations without a gap in (limit − 2,750) ÷ 1,560 hours if there are many, and in (limit − 400) ÷ 1,230 hours if one follows another. One buyer who reserves every two minutes is enough for the last case. Web's limits per buyer and per IP address slow this down and do not prevent it.
+
+The RPC account is a QuickNode trial with 10 million credits a month and 30 credits for each Solana request. That is about 11,000 requests a day, shared with web. When they run out, web's stock display stops too.
+
+**Which limit was reached.** Search the worker's log for `code`:
+
+| Log line | Meaning |
+| --- | --- |
+| `request-limit` with `requests` and `limit` | The worker's own daily limit. `status` answers `stopped`, `limit`, and the state file shows `requestLimitSince`. Requests still succeed. `request-limit-ended` follows after midnight UTC. |
+| `queue-unavailable` and `admission-unavailable` with a `reason`, without `request-limit` | The RPC refuses or fails. `status` answers `unavailable`. |
+| `reservation-limit` | 30 new reservations in one minute. |
+
+The `reason` is `rateLimit` for a 429, and `transport` for a 403, a timeout or another failure. A 429 can also appear as `transport`. QuickNode documents 429 for its limits per second. **Its answer after the credits run out is not confirmed.** If the second line continues for more than a few minutes, check the credits in the QuickNode dashboard.
 
 ## First deployment
 
@@ -120,7 +199,13 @@ An older number resumes nothing, so an incident that you have not read cannot be
 
 The request limit is not an incident. It appears as `requestLimitSince` in the state file and as `request-limit` in the log, and it needs no resume.
 
-**Lost storage.** If the Durable Object loses its storage, stops and used drill numbers are gone, and reservations open again even while the state file still says `stopped`. Before anything else, set `MANUAL_STOP` to `1`, empty `REFUND_DRILL` and deploy. The worker finds pending purchases and unclaimed refunds on chain. It does not look for settled draws without a record. While only a record is missing, the second RPC is read once a minute, so an unreadable one can stay unread in the 512 slots. Compare the last state file with the chain before you end the manual stop.
+**Lost storage.** If the Durable Object loses its storage, stops and used drill numbers are gone, and reservations open again even while the state file still says `stopped`. Act in this order:
+
+1. Save the last state file before any deployment, because the first change of state replaces it: `bunx wrangler r2 object get luster-ecvrf-checks/settler-state/<genesis hash>/<program>/<pool>.json --remote --file settler-state-before.json`. Open the copy, and check that it names the pool.
+2. Set `MANUAL_STOP` to `1`, empty `REFUND_DRILL` and run `W deploy`.
+3. Compare the copy with the chain before you end the manual stop.
+
+The worker finds pending purchases and unclaimed refunds on chain. It does not look for settled draws without a record. While only a record is missing, the second RPC is read once a minute, so an unreadable one can stay unread in the 512 slots.
 
 `MANUAL_STOP` set to `1` stops reservations until it is empty again. An automatic stop stays in place either way.
 
@@ -173,6 +258,6 @@ Ten conditions were measured on local validators on 2026-12-23. [Conditions and 
 
 The first deployment therefore checks five test purchases on Devnet.
 
-The measured commits are `e25c183`, `7c849e6` and `0d29553`. Since then, two fixes changed the settler: it refuses reservations while the RPC serves no history, and it does not repeat a settlement after its deadline. Neither changes a settlement that is on time. In the files of `client/` that the settler uses, only the program ID has changed, from `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` to `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6`, and in the program itself. The measurement was not repeated with the new ID.
+The measured commits are `e25c183`, `7c849e6` and `0d29553`. Since then, fixes changed when reservations are refused, how expired or unreadable transactions are followed up, and when lost refunds are searched for. A settlement that is on time takes the same steps, and the pool is still read every three seconds. In the files of `client/` that the settler uses, only the program ID has changed, from `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` to `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6`, and in the program itself. The measurement was not repeated with the new ID.
 
 The results are in `docs/settlement-slots/`, `second-run/` and `third-run/` as they were uploaded. An `archive.json` in each names the run, artifacts and SHA-256. The report lists every purchase, the reasons for each later run and the times of all decisions: `bun scripts/measure-settlement.ts report docs/settlement-slots docs/settlement-slots/second-run docs/settlement-slots/third-run <output directory>`. The label `measure-settlement` on a pull request makes that last attempt. Do not rerun its job. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally. `load` needs Linux and four cores.

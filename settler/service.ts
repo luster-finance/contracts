@@ -8,16 +8,29 @@ import {
 } from '../scripts/ecvrf-settler';
 import { createEcvrfWatch, type Alarm } from '../scripts/ecvrf-watch';
 import type { SettlerApi, Stop } from './api';
-import { fitsRequests, judgeOutcome, LATE_SLOTS, requiredBalance, validReservation } from './guard';
+import {
+  admissionAge,
+  BALANCE_WARNING,
+  fitsRequests,
+  judgeOutcome,
+  PASS_SECONDS,
+  requiredBalance,
+  RESERVATIONS_PER_MINUTE,
+  validReservation,
+} from './guard';
 import type { PoolStore, StopIncident } from './store';
 
-const INTERVAL_MS = 3_000;
+const INTERVAL_MS = PASS_SECONDS * 1_000;
 /** While only stopped or unsupported tickets remain, a pass every three seconds would use up the RPC quota. */
 const SLOW_INTERVAL_MS = 60_000;
 /** Seconds between two scans for refunds that no saved state knows about. */
 const SCAN_INTERVAL = 50 * 60;
 /** A status is public, so its reads must not depend on how often web asks. */
 const BALANCE_AGE_MS = 5 * 60_000;
+/** Reservations share a balance this long. Only this worker spends from the wallet, and it counts its fees. */
+const RESERVATION_BALANCE_AGE_MS = 10_000;
+/** After a failed read, nothing is read again for new calls this long. */
+const PAUSE_MS = 3_000;
 
 /** Budgets start again at midnight UTC. */
 export const utcDay = (now: number) => Math.floor(now / 86_400_000);
@@ -31,6 +44,8 @@ export type ServiceEvent =
   | { code: 'request-limit-ended' }
   | { code: 'slow-settlement'; ticket: string; slots: number }
   | { code: 'low-balance'; balance: number; required: number }
+  | { code: 'balance-warning'; balance: number }
+  | { code: 'reservation-limit'; limit: number }
   | { code: 'wrong-cluster' | 'wrong-pool-config' | 'no-history' }
   | {
       code: 'pass-failed' | 'admission-unavailable' | 'state-file-unavailable' | 'outcome-unavailable';
@@ -94,6 +109,12 @@ type Ports = {
 
 const unavailable = { state: 'unavailable' } as const;
 
+/** Callers that arrive during a read wait for its end instead of starting another one. */
+function shared(read: () => Promise<void>) {
+  let running: Promise<void> | null = null;
+  return () => (running ??= read().finally(() => (running = null)));
+}
+
 /** The drill number of a new purchase, or null. The store lets each number match once. */
 export function drillOf(store: PoolStore, drill: Ports['config']['drill'], purchase: Purchase) {
   if (!drill || drill.buyer !== purchase.buyer) return null;
@@ -108,7 +129,14 @@ export function createPoolService(ports: Ports) {
   let rightTarget = false;
   let writing = false;
   let announced = false;
-  let balance: { value: number; at: number } | null = null;
+  let pausedUntil = 0;
+  let judgeAgainAt = 0;
+  let fullMinute = 0;
+  let warned: number | null = null;
+  /** `at` is the time before the read, so its age is never too low. */
+  let slot: { value: number; at: number } | null = null;
+  /** `finished` is the number of finished tickets before the read. */
+  let balance: { value: number; at: number; finished: number } | null = null;
 
   const watch = createEcvrfWatch({
     clock,
@@ -137,10 +165,11 @@ export function createPoolService(ports: Ports) {
         return moving || store.unjudged().length > 0;
       },
       async recover() {
-        if (seconds() < store.number('scannedAt') + SCAN_INTERVAL) return true;
-        const complete = await settler.recover();
-        if (complete) store.setNumber('scannedAt', seconds());
-        return complete;
+        if (seconds() >= store.number('scannedAt') + SCAN_INTERVAL) {
+          if (!(await settler.recover())) return false;
+          store.setNumber('scannedAt', seconds());
+        }
+        return (store.number('scannedAt') + SCAN_INTERVAL) * 1_000;
       },
     },
     checkAll: ports.checkAll,
@@ -249,8 +278,10 @@ export function createPoolService(ports: Ports) {
     for (const incident of store.activeStops()) report({ code: 'stopped', ...incident });
   }
 
-  const openPurchases = (except?: string) =>
-    store.countReservations(seconds(), except) + store.countUnfinished();
+  const openPurchases = (except?: string) => ({
+    reservations: store.countReservations(seconds(), except),
+    unfinished: store.countUnfinished(),
+  });
 
   /** Whether the day's requests can carry one more purchase. Accepted ones continue either way. */
   function requestsFit(except?: string) {
@@ -301,71 +332,127 @@ export function createPoolService(ports: Ports) {
     return { state: 'stopped', since: store.number('fundsSince'), reason: 'funds' };
   }
 
+  const readSlot = shared(async () => {
+    const at = clock.now();
+    slot = { value: await chain.finalizedSlot(), at };
+  });
+
+  const readBalance = shared(async () => {
+    const at = clock.now();
+    const finished = store.countFinished();
+    const value = await chain.feePayerBalance();
+    balance = { value, at, finished };
+    if (value >= BALANCE_WARNING || value === warned) return;
+    warned = value;
+    report({ code: 'balance-warning', balance: value });
+  });
+
+  /** The pool registers both values once, and a check for every reservation would double its requests. */
+  const readTarget = shared(async () => {
+    const cluster = await chain.rightCluster();
+    const registered = cluster && (await chain.rightPool());
+    rightTarget = registered && (await chain.servesHistory());
+    if (rightTarget) return;
+    pausedUntil = clock.now() + PAUSE_MS;
+    report({ code: registered ? 'no-history' : cluster ? 'wrong-pool-config' : 'wrong-cluster' });
+  });
+
+  /** An outcome that stays unread leaves its ticket among the open admissions, which age below. */
+  const judgeNow = shared(async () => {
+    await judge();
+    if (store.unjudged().length) judgeAgainAt = clock.now() + PAUSE_MS;
+  });
+
+  /** The oldest purchase without a known landing slot decides. */
+  function oldestAdmission() {
+    const open = store.openAdmissions();
+    if (!open.length) return 'early';
+    return admissionAge(Math.min(...open), slot && { value: slot.value, ageMs: clock.now() - slot.at });
+  }
+
   /**
-   * Read what an answer depends on, or refuse at once. A reservation reads the balance and the slot itself.
-   * A status can use a balance of the last five minutes.
+   * Read what an answer depends on, or refuse at once. `decide` runs without an `await` after the last
+   * check. Otherwise two calls could count the same balance, or a purchase found meanwhile could be missed.
    */
-  async function readFunds(balanceAge: number, except?: string): Promise<number | Stop | typeof unavailable> {
+  async function admit<T>(
+    balanceAge: number,
+    requestId: string | undefined,
+    decide: (funds: number) => T,
+  ): Promise<T | Stop | typeof unavailable> {
     // A stop is an answer even while the RPC is down.
     await applyConfig();
-    const early = stopped() ?? requestStop(except);
+    const early = stopped() ?? requestStop(requestId);
     if (early) return early;
     if (config.issues.length) return unavailable;
-    if (ports.limited()) return unavailable;
-    // The pool registers both values once, so one comparison per process is enough. The history is read with
-    // it, because a check for every reservation would double its requests.
-    if (!rightTarget) {
-      const cluster = await chain.rightCluster();
-      const registered = cluster && (await chain.rightPool());
-      rightTarget = registered && (await chain.servesHistory());
-      if (!rightTarget) {
-        report({ code: registered ? 'no-history' : cluster ? 'wrong-pool-config' : 'wrong-cluster' });
+    if (requestId !== undefined) {
+      const minute = Math.floor(seconds() / 60);
+      if (!store.admitArrival(requestId, minute, RESERVATIONS_PER_MINUTE)) {
+        if (fullMinute !== minute) report({ code: 'reservation-limit', limit: RESERVATIONS_PER_MINUTE });
+        fullMinute = minute;
         return unavailable;
       }
     }
+    if (ports.limited() || clock.now() < pausedUntil) return unavailable;
+    if (!rightTarget) await readTarget();
+    if (!rightTarget) return unavailable;
     if (config.drill && !store.knowsDrill(config.drill.number))
       store.openDrill(config.drill.number, await chain.finalizedSlot());
-    if (store.unjudged().length) await judge();
-    const open = store.openAdmissions();
-    if (open.length || balanceAge === 0) {
-      const slot = await chain.finalizedSlot();
+    if (store.unjudged().length && clock.now() >= judgeAgainAt) await judgeNow();
+    // Each read can outlast what the other one showed.
+    for (let reads = 0; reads < 5; reads++) {
+      const age = oldestAdmission();
       // Until then the purchase can still settle in time, and the screen must not say that nothing is known.
-      if (open.some((accepted) => slot - accepted >= LATE_SLOTS)) return stopped() ?? unavailable;
+      if (age === 'late') return stopped() ?? unavailable;
+      if (age === null) await readSlot();
+      // While no ticket has finished since the read, the fees paid since then belong to tickets that still
+      // count with their whole reserve.
+      else if (
+        !balance ||
+        clock.now() - balance.at >= balanceAge ||
+        balance.finished !== store.countFinished()
+      )
+        await readBalance();
+      else return decide(balance.value);
     }
-    if (!balance || clock.now() - balance.at >= balanceAge)
-      balance = { value: await chain.feePayerBalance(), at: clock.now() };
-    return balance.value;
+    return unavailable;
+  }
+
+  function refuse(error: unknown) {
+    pausedUntil = clock.now() + PAUSE_MS;
+    report({ code: 'admission-unavailable', reason: failureReason(error) });
+    return unavailable;
   }
 
   const api: SettlerApi = {
     async status(requested) {
       if (requested !== pool) return unavailable;
       try {
-        const funds = await readFunds(BALANCE_AGE_MS);
-        if (typeof funds !== 'number') return funds;
-        return stopped() ?? requestStop() ?? lowFunds(funds) ?? { state: 'open' };
+        return await admit(
+          BALANCE_AGE_MS,
+          undefined,
+          (funds) => stopped() ?? requestStop() ?? lowFunds(funds) ?? ({ state: 'open' } as const),
+        );
       } catch (error) {
-        report({ code: 'admission-unavailable', reason: failureReason(error) });
-        return unavailable;
+        return refuse(error);
       }
     },
 
     async reserve(input) {
       if (!validReservation(input, pool, seconds())) return unavailable;
       try {
-        const funds = await readFunds(0, input.requestId);
-        if (typeof funds !== 'number') return funds;
-        // No `await` until the reservation is saved, or two calls could count the same balance.
-        const refused = stopped() ?? requestStop(input.requestId) ?? lowFunds(funds, input.requestId);
-        if (refused) return refused;
-        // The reads can outlast a quote that was about to expire.
-        if (input.expiresAt <= seconds()) return unavailable;
-        const expiresAt = store.reserve(input.requestId, input.expiresAt);
-        await watch.reserve(expiresAt * 1_000);
-        return stopped() ?? { state: 'reserved', expiresAt };
+        const { requestId } = input;
+        const answer = await admit(RESERVATION_BALANCE_AGE_MS, requestId, (funds) => {
+          const refused = stopped() ?? requestStop(requestId) ?? lowFunds(funds, requestId);
+          if (refused) return refused;
+          // The reads can outlast a quote that was about to expire.
+          if (input.expiresAt <= seconds()) return unavailable;
+          return { state: 'reserved', expiresAt: store.reserve(requestId, input.expiresAt) } as const;
+        });
+        if (answer.state !== 'reserved') return answer;
+        await watch.reserve(answer.expiresAt * 1_000);
+        return stopped() ?? (oldestAdmission() === 'early' ? answer : unavailable);
       } catch (error) {
-        report({ code: 'admission-unavailable', reason: failureReason(error) });
-        return unavailable;
+        return refuse(error);
       }
     },
   };

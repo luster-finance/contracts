@@ -39,7 +39,9 @@ function fixture() {
     progress: new Map<string, SettlementProgress>(),
     resumed: [] as string[],
     alarm: null as number | null,
-    reads: { balance: 0, slot: 0 },
+    reads: { balance: 0, slot: 0, target: 0, head: 0, outcome: 0 },
+    recoveries: 0,
+    recovered: true,
     duringBalance: null as null | (() => void | Promise<void>),
     duringAlarm: null as null | (() => void),
     background: [] as Promise<void>[],
@@ -67,7 +69,10 @@ function fixture() {
       },
       settler: {
         advanceAll: async () => s.progress,
-        recover: async () => true,
+        async recover() {
+          s.recoveries++;
+          return s.recovered;
+        },
         async resume(ticket) {
           s.resumed.push(ticket);
           const job = (await store.settlement.load(ticket))!;
@@ -76,19 +81,26 @@ function fixture() {
       },
       checkAll: async () => {},
       chain: {
-        rightCluster: read(() => true),
+        rightCluster: read(() => {
+          s.reads.target++;
+          return true;
+        }),
         rightPool: read(() => s.rightPool),
         servesHistory: read(() => s.history),
         async readPurchase(ticket) {
           if (s.failure) throw s.failure;
           return s.tickets.get(ticket)!;
         },
-        queueHead: read(() => null),
+        queueHead: read(() => {
+          s.reads.head++;
+          return null;
+        }),
         finalizedSlot: read(() => {
           s.reads.slot++;
           return s.slot;
         }),
         async readOutcome(ticket) {
+          s.reads.outcome++;
           if (s.failure) throw s.failure;
           return { outcome: s.outcomes.get(ticket)! };
         },
@@ -236,6 +248,7 @@ test('an unconfirmed purchase keeps the pool open for 72 slots and then makes it
   expect((await service.status(pool)).state).toBe('open');
   expect((await service.reserve(request(1))).state).toBe('reserved');
   s.slot++;
+  s.now += 250;
   expect((await service.status(pool)).state).toBe('unavailable');
   expect((await service.reserve(request(2))).state).toBe('unavailable');
 });
@@ -295,10 +308,11 @@ test('each open reservation and unsettled ticket needs 30,000 lamports more', as
   expect(await service.reserve(request(1))).toEqual({ state: 'stopped', since: start, reason: 'funds' });
   expect(s.events).toContainEqual({ code: 'low-balance', balance: 389_599, required: 389_600 });
   s.balance++;
-  s.now += 5_000;
+  s.now += 10_000;
   expect((await service.reserve(request(1))).state).toBe('reserved');
   expect((await service.reserve(request(2))).state).toBe('stopped');
   s.balance += 30_000;
+  s.now += 10_000;
   expect((await service.reserve(request(2))).state).toBe('reserved');
   // Low funds are no incident, so nothing has to be resumed.
   expect(stops(s.events)).toEqual([]);
@@ -355,12 +369,13 @@ test('an RPC that fails, times out or answers 429 makes the pool unavailable wit
     s.failure = null;
     s.limited = true;
     expect(await service.reserve(request(1))).toEqual({ state: 'unavailable' });
-    expect(s.reads).toEqual({ balance: 0, slot: 0 });
+    expect(s.reads.balance).toBe(0);
     s.limited = false;
+    // The next read waits three seconds, or everyone who asks would use up the requests of the day.
+    s.now += 2_999;
+    expect(await service.reserve(request(1))).toEqual({ state: 'unavailable' });
+    s.now += 1;
     expect((await service.reserve(request(1))).state).toBe('reserved');
-    // Every reservation reads both again.
-    expect((await service.reserve(request(2))).state).toBe('reserved');
-    expect(s.reads).toEqual({ balance: 2, slot: 2 });
   }
 });
 
@@ -538,7 +553,7 @@ test('a wrong setting refuses reservations, but a stop is still named', async ()
   const service = boot({ issues: ['MANUAL_STOP'], manualStop: null });
   expect(await service.reserve(request(1))).toEqual({ state: 'unavailable' });
   expect(await service.status(pool)).toEqual({ state: 'unavailable' });
-  expect(s.reads).toEqual({ balance: 0, slot: 0 });
+  expect(s.reads).toMatchObject({ balance: 0, slot: 0 });
   expect(store.countReservations(start)).toBe(0);
   await settle('late', 80);
   await service.wake();
@@ -560,6 +575,7 @@ test('a pool that registered another deployment or key takes no reservation', as
   expect(s.events).toContainEqual({ code: 'wrong-pool-config' });
   expect(store.countReservations(start)).toBe(0);
   s.rightPool = true;
+  s.now += 3_000;
   expect((await service.reserve(request(1))).state).toBe('reserved');
 });
 
@@ -572,6 +588,7 @@ test('an RPC without transaction history takes no reservation until it serves on
   expect(s.events).toContainEqual({ code: 'no-history' });
   expect(store.countReservations(start)).toBe(0);
   s.history = true;
+  s.now += 3_000;
   expect((await service.reserve(request(1))).state).toBe('reserved');
 });
 
@@ -588,6 +605,7 @@ test('a pending ticket without a job closes the pool after 72 slots, and its ref
     s.slot = first + 72;
     expect((await service.reserve(request(1))).state).toBe('reserved');
     s.slot++;
+    s.now += 250;
     expect((await service.status(pool)).state).toBe('unavailable');
     expect((await boot().reserve(request(2))).state).toBe('unavailable');
 
@@ -629,4 +647,202 @@ test('a stopped settlement keeps three seconds, and a record alone waits a minut
   await settle('stuck', 20);
   await service.wake();
   expect(s.alarm).toBe(s.now + 60_000);
+});
+
+test('a purchase found while the balance is read closes the pool before the reservation is saved', async () => {
+  const { s, boot, save, request, store } = fixture();
+  const service = boot();
+  s.slot = accepted + 73;
+  s.duringBalance = async () => {
+    s.duringBalance = null;
+    await save('pending');
+  };
+  expect(await service.reserve(request(1))).toEqual({ state: 'unavailable' });
+  expect(store.countReservations(start)).toBe(0);
+});
+
+test('a purchase found while the alarm is set still refuses the quote', async () => {
+  const { s, boot, request, store } = fixture();
+  s.slot = accepted + 73;
+  s.duringAlarm = () => {
+    s.duringAlarm = null;
+    store.addUnsaved('head', accepted);
+  };
+  expect(await boot().reserve(request(1))).toEqual({ state: 'unavailable' });
+});
+
+test('1,000 unused reservations never stop a pool that can pay for the purchases they allow', async () => {
+  const { s, boot, request, store } = fixture();
+  s.balance = 329_600 + 285_000;
+  const service = boot();
+  for (let n = 0; n < 1_000; n++) {
+    if (n && n % 30 === 0) s.now += 60_000;
+    expect((await service.reserve(request(n, 120))).state).toBe('reserved');
+  }
+  // 34 minutes, and one balance for every ten seconds at most.
+  expect(s.reads.balance).toBeLessThanOrEqual(34);
+  expect(s.reads.slot).toBe(0);
+  // All of them at once, as if there were no limit per minute.
+  for (let n = 0; n < 1_000; n++) store.reserve(id(n), Math.floor(s.now / 1_000) + 120);
+  s.now += 60_000;
+  expect((await service.reserve(request(2_000))).state).toBe('reserved');
+  s.balance--;
+  s.now += 10_000;
+  expect(await service.reserve(request(2_001))).toMatchObject({ state: 'stopped', reason: 'funds' });
+});
+
+test('an accepted purchase needs its own fees next to the full reserve', async () => {
+  const { s, boot, save, request, store } = fixture();
+  for (let n = 0; n < 1_000; n++) store.reserve(id(n), start + 120);
+  await save('accepted');
+  s.balance = 329_600 + 285_000 + 29_999;
+  const service = boot();
+  expect((await service.reserve(request(2_000))).state).toBe('stopped');
+  s.balance++;
+  s.now += 10_000;
+  expect((await service.reserve(request(2_000))).state).toBe('reserved');
+});
+
+test('the requests kept for reservations have a limit, also when the day allows fewer', async () => {
+  for (const [dailyRequests, reservations, used, state] of [
+    [10_000, 1_000, 7_250, 'reserved'],
+    [10_000, 1_000, 7_251, 'stopped'],
+    // Below the full reserve, the pool stays open for as many reservations as fit.
+    [1_000, 4, 0, 'reserved'],
+    [1_000, 5, 0, 'stopped'],
+    [200, 0, 0, 'reserved'],
+    [199, 0, 0, 'stopped'],
+  ] as const) {
+    const { store, boot, request } = fixture();
+    for (let n = 0; n < reservations; n++) store.reserve(id(n), start + 120);
+    for (let n = 0; n < used; n++) store.countRequest('settle', today);
+    expect((await boot({ dailyRequests }).reserve(request(2_000))).state).toBe(state);
+  }
+});
+
+test('the pool takes 30 new reservations a minute, and a refused one reads nothing', async () => {
+  const { s, boot, request, store } = fixture();
+  s.now = Math.ceil(start / 60) * 60_000;
+  const service = boot();
+  const reserve = async (n: number, on = service) => (await on.reserve(request(n))).state;
+  for (let n = 1; n <= 29; n++) expect(await reserve(n)).toBe('reserved');
+  // A repeated call is the same purchase.
+  for (let n = 0; n < 50; n++) expect(await reserve(1)).toBe('reserved');
+  expect(await reserve(30)).toBe('reserved');
+  s.now += 20_000;
+  const before = structuredClone(s.reads);
+  expect(await reserve(31)).toBe('unavailable');
+  // The count is saved, so a restart does not reset it.
+  expect(await reserve(31, boot())).toBe('unavailable');
+  expect(s.reads).toEqual(before);
+  expect(store.countReservations(Math.floor(s.now / 1_000))).toBe(30);
+  expect(s.events.filter(({ code }) => code === 'reservation-limit')).toHaveLength(2);
+  expect(await reserve(30)).toBe('reserved');
+  expect((await service.status(pool)).state).toBe('open');
+  s.now += 39_999;
+  expect(await reserve(31)).toBe('unavailable');
+  s.now += 1;
+  expect(await reserve(31)).toBe('reserved');
+  // A reservation of the last minute is still the same one.
+  for (let n = 32; n <= 60; n++) expect(await reserve(n)).toBe('reserved');
+  expect(await reserve(2)).toBe('reserved');
+  expect(await reserve(61)).toBe('unavailable');
+});
+
+test('a call that failed keeps its place among the 30', async () => {
+  const { s, boot, request } = fixture();
+  s.now = Math.ceil(start / 60) * 60_000;
+  const service = boot();
+  s.failure = new RpcFailure('transport');
+  expect((await service.reserve(request(1))).state).toBe('unavailable');
+  s.failure = null;
+  s.now += 3_000;
+  for (let n = 2; n <= 30; n++) expect((await service.reserve(request(n))).state).toBe('reserved');
+  expect((await service.reserve(request(1))).state).toBe('reserved');
+  expect((await service.reserve(request(31))).state).toBe('unavailable');
+});
+
+test('calls at the same moment share their reads', async () => {
+  const { s, boot, save, request } = fixture();
+  await save('pending');
+  const service = boot();
+  const calls = Array.from({ length: 20 }, (_, n) => [service.reserve(request(n)), service.status(pool)]);
+  await Promise.all(calls.flat());
+  expect(s.reads).toMatchObject({ balance: 1, slot: 1, target: 1 });
+});
+
+test('repeated status calls next to an open purchase read the slot only when it matters', async () => {
+  const { s, boot, save } = fixture();
+  await save('pending');
+  const service = boot();
+  // From 10 to 72 slots after the purchase, at 250 ms per slot, with four calls a second.
+  for (; s.slot <= accepted + 72; s.slot++, s.now += 250)
+    expect((await service.status(pool)).state).toBe('open');
+  expect(s.reads.slot).toBeLessThan(12);
+  expect((await service.status(pool)).state).toBe('unavailable');
+  const before = s.reads.slot;
+  for (let i = 0; i < 100; i++, s.now += 250) await service.status(pool);
+  expect(s.reads.slot).toBe(before);
+  expect(s.reads.balance).toBe(1);
+});
+
+test('a finished ticket makes the saved balance unusable', async () => {
+  const { s, boot, save, settle, request } = fixture();
+  await save('ticket');
+  s.balance = 329_600 + 60_000;
+  const service = boot();
+  expect((await service.reserve(request(1))).state).toBe('reserved');
+  // Its fees left the wallet after the balance was read, and it no longer counts as unfinished.
+  s.balance -= 30_000;
+  await settle('ticket', 10);
+  expect(await service.reserve(request(2))).toMatchObject({ state: 'stopped', reason: 'funds' });
+});
+
+test('an unreadable outcome is not read again for every call', async () => {
+  const { s, boot, settle } = fixture();
+  const service = boot();
+  await service.status(pool);
+  await settle('ticket', 10);
+  s.failure = new RpcFailure('transport');
+  for (let i = 0; i < 20; i++) await service.status(pool);
+  expect(s.reads.outcome).toBe(1);
+});
+
+test('the scan for lost refunds is repeated every 50 minutes in one process', async () => {
+  const { s, boot } = fixture();
+  const service = boot();
+  await service.kick();
+  expect(s.recoveries).toBe(1);
+  const wakeUntil = async (end: number) => {
+    while (s.alarm !== null && s.alarm <= end) {
+      s.now = s.alarm;
+      await service.wake();
+    }
+  };
+  const first = s.now;
+  await wakeUntil(first + 50 * 60_000 - 1);
+  expect(s.recoveries).toBe(1);
+  await wakeUntil(first + 50 * 60_000);
+  expect(s.recoveries).toBe(2);
+  // A refused scan is repeated every minute, although the pool has nothing else to do.
+  s.recovered = false;
+  await wakeUntil(first + 100 * 60_000);
+  expect(s.recoveries).toBe(3);
+  await wakeUntil(first + 103 * 60_000);
+  expect(s.recoveries).toBe(6);
+});
+
+test('a low balance is logged before it stops the pool, once for each value', async () => {
+  const { s, boot, request } = fixture();
+  const service = boot();
+  const warnings = () => s.events.filter(({ code }) => code === 'balance-warning');
+  s.balance = 479_600;
+  await service.reserve(request(1));
+  expect(warnings()).toEqual([]);
+  s.balance--;
+  for (let n = 2; n < 5; n++) {
+    s.now += 10_000;
+    expect((await service.reserve(request(n))).state).toBe('reserved');
+  }
+  expect(warnings()).toEqual([{ code: 'balance-warning', balance: 479_599 }]);
 });
