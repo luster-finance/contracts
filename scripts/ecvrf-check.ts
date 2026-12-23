@@ -234,8 +234,9 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
       );
       if (!job.outcome) return;
       const readings = new Map((await store.readings(ticket)).map((reading) => [reading.source, reading]));
-      if (readings.size < names.length && (await chain.finalizedSlot()) <= acceptedSlot + READABLE_SLOTS)
-        return;
+      // A reading under a former name of an RPC does not replace the one that the record will name.
+      const missing = names.some((name) => !readings.has(name));
+      if (missing && (await chain.finalizedSlot()) <= acceptedSlot + READABLE_SLOTS) return;
       await draft(
         ticket,
         job,

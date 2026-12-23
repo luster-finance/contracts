@@ -462,6 +462,18 @@ test('the pool must have registered the configured deployment and the public key
   expect(await connect([connection]).rightPool()).toBe(false);
 });
 
+test('the settling RPC must serve the newest transaction of the pool', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1');
+  const chain = connect([connection]);
+  const signatures = spyOn(connection, 'getSignaturesForAddress');
+  expect(await chain.servesHistory()).toBe(true);
+  expect(signatures).toHaveBeenCalledWith(poolAddress, { limit: 1 }, 'finalized');
+  spyOn(connection, 'getTransaction').mockResolvedValue(null);
+  expect(await chain.servesHistory()).toBe(false);
+  signatures.mockResolvedValue([]);
+  expect(await chain.servesHistory()).toBe(false);
+});
+
 test('a refund is built without a prover seed, a deployment or the purchase transaction', async () => {
   const { connection } = await rpc('http://127.0.0.1:1', { slot: deadline + 1 });
   const chain = connect([connection], { proverSeed: null, deployment: null });
@@ -551,6 +563,7 @@ test('failed reads never carry the RPC URL', async () => {
     'getAccountInfo',
     'getAccountInfoAndContext',
     'getMultipleAccountsInfoAndContext',
+    'getSignaturesForAddress',
   ] as const)
     spyOn(connection, method).mockImplementation(fail);
   const chain = connect([connection]);
@@ -561,6 +574,7 @@ test('failed reads never carry the RPC URL', async () => {
     chain.readPurchase(fixed.ticket),
     chain.readAdmission(fixed.ticket),
     chain.rightPool(),
+    chain.servesHistory(),
     chain.sources[0].read(),
     chain.readPrograms(),
     chain.build('settle', purchased, {

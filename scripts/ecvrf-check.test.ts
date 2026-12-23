@@ -231,6 +231,23 @@ test('a recovered second RPC completes the record', async () => {
   expect(record().outcome.comparison).toBe('match');
 });
 
+test('a reading under a former RPC name does not end the retries of the present one', async () => {
+  const { s, checker, record } = fixture();
+  // The settling RPC was called `former` when it was read.
+  s.down.add('own');
+  s.down.add('public');
+  const data = Buffer.from(sysvar(s.slot, fixed.slotHash)).toString('base64');
+  const { slotHash } = fixed;
+  s.readings.push({ source: 'former', status: 'found', contextSlot: s.slot, slotHash, data });
+  s.down.delete('public');
+  await checker.check(ticket);
+  expect(s.files.size).toBe(0);
+  s.down.clear();
+  await checker.check(ticket);
+  expect(record().slotHashes.map(({ source }: SlotHashReading) => source)).toEqual(['own', 'public']);
+  expect(record().outcome.comparison).toBe('match');
+});
+
 test('a different or missing row in any source is a mismatch with a warning', async () => {
   for (const hash of ['ab'.repeat(32), null]) {
     const { s, checker, record } = fixture();

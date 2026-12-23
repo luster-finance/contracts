@@ -240,6 +240,20 @@ test('only the fee payer, the settling RPC and the genesis hash stop refunds', (
   ]);
 });
 
+test('the fingerprint changes with what a saved read depends on, and with nothing else', () => {
+  const of = (changes: Record<string, string>) => readConfig({ ...env, ...changes }).fingerprint;
+  const same = of({});
+  expect(Number.isSafeInteger(same)).toBe(true);
+  expect(of({ RESUME_STOP: '5', RPC_DAILY_REQUESTS: '7' })).toBe(same);
+  const changed = [
+    of({ SOLANA_RPC_URLS: 'https://other.example/?api-key=1' }),
+    of({ SOLANA_RPC_URLS: 'https://other.example/?api-key=2' }),
+    of({ ECVRF_DEPLOYMENT_ID: '77'.repeat(32) }),
+    of({ SOLANA_GENESIS_HASH: mainnet }),
+  ];
+  expect(new Set([same, ...changed]).size).toBe(5);
+});
+
 test('a drill on another cluster is off and refuses reservations', () => {
   const config = readConfig({ ...env, SOLANA_GENESIS_HASH: mainnet, REFUND_DRILL: `3:${buyer}` });
   expect([config.drill, config.issues]).toEqual([null, ['REFUND_DRILL']]);

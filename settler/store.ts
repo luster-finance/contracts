@@ -2,6 +2,7 @@ import type { CheckStore, SlotHashReading } from '../scripts/ecvrf-check';
 import type { SettlementJob } from '../scripts/ecvrf-settlement';
 import type { SettlementStore } from '../scripts/ecvrf-settler';
 import type { StopReason } from './api';
+import { RESERVATION_GRACE } from './guard';
 
 /** The part of `DurableObjectStorage` that the store uses. */
 export interface SqlStorageHost {
@@ -22,9 +23,6 @@ export type StopIncident = {
   slots: number | null;
 };
 
-/** An unused reservation counts until this many seconds after its quote expires. */
-export const RESERVATION_GRACE = 30;
-
 const schema = `
 CREATE TABLE IF NOT EXISTS jobs (
   ticket TEXT PRIMARY KEY, revision INTEGER NOT NULL, finished INTEGER NOT NULL, outcome TEXT,
@@ -36,6 +34,7 @@ CREATE TABLE IF NOT EXISTS readings (
   ticket TEXT NOT NULL, source TEXT NOT NULL, reading TEXT NOT NULL, PRIMARY KEY (ticket, source)
 );
 CREATE TABLE IF NOT EXISTS reservations (request_id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS arrivals (request_id TEXT PRIMARY KEY, minute INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS stops (
   number INTEGER PRIMARY KEY, reason TEXT NOT NULL, since INTEGER NOT NULL, ticket TEXT NOT NULL,
   slots INTEGER, resumed_at INTEGER
@@ -52,6 +51,16 @@ type Named =
   | 'requestLimitSince'
   | 'stateVersion'
   | 'stateWritten'
+  // What the last status calls read. Times are in milliseconds.
+  | 'readsFingerprint'
+  | 'targetAt'
+  | 'balanceValue'
+  | 'balanceAt'
+  | 'balanceFinished'
+  | 'slotValue'
+  | 'slotAt'
+  | 'statusFailures'
+  | 'statusRetryAt'
   | `proverCheck:${string}`;
 
 export function createPoolStore(storage: SqlStorageHost) {
@@ -154,6 +163,8 @@ export function createPoolStore(storage: SqlStorageHost) {
       all<{ n: number }>(
         'SELECT (SELECT count(*) FROM jobs WHERE finished = 0) + (SELECT count(*) FROM unsaved) AS n',
       )[0].n,
+    /** Tickets that will cost nothing more. */
+    countFinished: () => all<{ n: number }>('SELECT count(*) AS n FROM jobs WHERE finished = 1')[0].n,
     /** Tickets with a final outcome that has not been compared with the stop conditions. */
     unjudged: () => tickets('outcome IS NOT NULL AND judged = 0'),
     /** Unfinished tickets on which a purpose stopped, and no open `limit` incident. */
@@ -235,6 +246,25 @@ export function createPoolStore(storage: SqlStorageHost) {
         'SELECT count(*) AS n FROM reservations WHERE request_id IS NOT ?',
         except ?? null,
       )[0].n;
+    },
+    /**
+     * Count a new request ID in its minute, and refuse it once `limit` others came first. An ID that was
+     * counted in this minute or has a reservation is a repeated call.
+     */
+    admitArrival(requestId: string, minute: number, limit: number) {
+      return storage.transactionSync(() => {
+        all('DELETE FROM arrivals WHERE minute <> ?', minute);
+        const [known] = all(
+          `SELECT 1 FROM arrivals WHERE request_id = ? UNION ALL
+           SELECT 1 FROM reservations WHERE request_id = ?`,
+          requestId,
+          requestId,
+        );
+        if (known) return true;
+        if (all<{ n: number }>('SELECT count(*) AS n FROM arrivals')[0].n >= limit) return false;
+        all('INSERT INTO arrivals VALUES (?, ?)', requestId, minute);
+        return true;
+      });
     },
     /** Returns the expiry that is kept, which is the later one for a repeated ID. */
     reserve(requestId: string, expiresAt: number) {

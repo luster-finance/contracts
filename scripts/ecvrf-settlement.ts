@@ -27,7 +27,7 @@ export type PastAttempt = {
 
 type Failures = {
   reasons: Record<string, number>;
-  /** Transactions that failed on chain, or that a failed one cannot be ruled out for. */
+  /** Transactions that failed on chain, or for which a failure cannot be ruled out. */
   charged: number;
   halted: string | null;
 };
@@ -71,9 +71,9 @@ export type SettlementLimits = {
   maxSameFailures: number;
   /** Transactions built after one that failed on chain, per purpose. Each failure costs its full fee. */
   maxRebuildsAfterLanding: number;
-  /** Wait after the first failed refund or claim. It doubles with every further failure. */
+  /** Wait after the first failed refund or claim, or the second expired one. It doubles every time. */
   retryDelayMs: number;
-  /** How often a stopped refund or claim is read again, in case someone else completed it. */
+  /** How often a stopped refund or claim is read again, and the longest wait after an expired one. */
   haltedCheckMs: number;
   /** How often an unsupported ticket is read and reported again. */
   unsupportedCheckMs: number;
@@ -243,6 +243,22 @@ export function planSettlement(
     } else if (view.finalizedBlockHeight > attempt.lastValidBlockHeight) {
       job = closeAttempt(job, 'expired');
       events.push({ code: 'expired', ticket: job.ticket, purpose, signature: attempt.signature });
+      if (purpose === 'settle') {
+        // It may have failed on chain without a readable status. Stopping early only leads to the refund.
+        const counted = countFailure(job, { purpose, reason: 'Expired', charged: true }, now, limits);
+        job = counted.job;
+        events.push(...counted.events.filter(({ code }) => code === 'halted'));
+      } else {
+        // Never stop here, or lost sends alone would hold back the buyer's money. The contract allows a
+        // refund or a claim until one of them succeeds. One that passed its preflight therefore fails on
+        // chain only after another one succeeded, and the finalized ticket then ends the purpose. The
+        // growing wait limits the fees even if the RPC reports a false preflight.
+        const expired = job.past.filter((past) => past.purpose === purpose && past.end === 'expired').length;
+        if (expired > 1) {
+          const wait = Math.min(limits.retryDelayMs * 2 ** (expired - 2), limits.haltedCheckMs);
+          job = { ...job, retryAt: now + wait };
+        }
+      }
     } else if (purpose === 'settle' && (view.confirmedSlot >= deadline || !canSettle)) {
       return plan({ do: 'wait', for: 'deadline' });
     } else {

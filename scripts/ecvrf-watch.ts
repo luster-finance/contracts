@@ -22,8 +22,11 @@ type Ports = {
     /** Keep the later of the stored time and `until`. */
     extendWatch(until: number): Promise<void>;
   };
-  /** `advanceAll` returns whether another pass can move a ticket. */
-  settler: { advanceAll(): Promise<boolean>; recover(): Promise<boolean> };
+  /**
+   * `advanceAll` returns whether another pass can move a ticket. `recover` returns the time of its next scan,
+   * true when it needs no other one, or false when it has to be repeated soon.
+   */
+  settler: { advanceAll(): Promise<boolean>; recover(): Promise<boolean | number> };
   checkAll(): Promise<void>;
   /** Whether any ticket is unfinished or any record unpublished. */
   hasWork(): Promise<boolean>;
@@ -42,7 +45,8 @@ export function createEcvrfWatch(ports: Ports) {
   async function recover() {
     if (recoverAt === null || clock.now() < recoverAt) return;
     recoverAt = clock.now() + RECOVERY_RETRY_MS;
-    if (await settler.recover()) recoverAt = null;
+    const next = await settler.recover();
+    if (next !== false) recoverAt = next === true ? null : next;
   }
 
   function check() {
@@ -90,7 +94,8 @@ export function createEcvrfWatch(ports: Ports) {
       const [settled] = await Promise.allSettled([settler.advanceAll(), recover()]);
       if (settled.status === 'rejected') return;
       const over = await idle().catch(() => false);
-      if (over) await alarm.clear();
+      if (over && recoverAt === null) await alarm.clear();
+      else if (over) await alarm.set(Math.max(recoverAt!, clock.now() + intervalMs));
       else if (!settled.value) await alarm.set(clock.now() + slowIntervalMs);
       // A reservation can arrive after `idle` read the time and before the alarm was changed.
       if (await reserved()) await setWithin();

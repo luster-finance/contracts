@@ -60,6 +60,8 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
     events: [] as SettlementEvent[],
     fees: 0,
     down: false,
+    /** The RPC answers, but it finds no status of any transaction. */
+    forgetful: false,
     /** Calls that the RPC answers with 429. */
     limited: new Set<keyof SettlementChain>(),
     queue: [...tickets],
@@ -123,6 +125,7 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
     },
     async readStatuses(signatures) {
       up();
+      if (w.forgetful) return new Map();
       return new Map(signatures.flatMap((id) => (statuses.has(id) ? [[id, statuses.get(id)!]] : [])));
     },
     async confirmedSlot() {
@@ -711,6 +714,54 @@ test('the landed failures of one ticket stay within the configured number of reb
   expect(w.fees).toBe(20_000);
 });
 
+test('settlements that expire without a status count as possible fees, and the refund still runs', async () => {
+  const { w, start, run, store } = world({ validity: 20 });
+  w.forgetful = true;
+  w.faults.settle = Array(9).fill({ fail: 'WrongAsset' });
+  await run(start(store, { maxRebuildsAfterLanding: 1 }), 20);
+  expect(purposes(w)).toEqual(['settle', 'settle', 'refund', 'claim']);
+  expect(w.read('ticket')).toMatchObject({ state: 'refunded', claimed: true });
+  expect(w.fees).toBe(20_000);
+});
+
+test('refunds and claims that never arrive are repeated until they do, with a growing wait', async () => {
+  for (const purpose of ['refund', 'claim'] as const) {
+    const { w, start, run, store } = world();
+    w.forgetful = true;
+    w.slot = deadline + 1;
+    w.faults[purpose] = Array(10_000).fill('ignore');
+    const settler = start(store, { maxRebuildsAfterLanding: 1 });
+    // Two hours without one arrival. A transaction expires after 150 blocks, or 37.5 seconds.
+    await run(settler, 2_400);
+    const built = purposes(w).filter((name) => name === purpose).length;
+    expect(built).toBeGreaterThan(10);
+    expect(built).toBeLessThan(20);
+    expect((await store.load('ticket'))?.failures).toEqual({});
+    w.faults[purpose] = [];
+    await run(settler, 230);
+    expect(w.read('ticket')).toMatchObject({ state: 'refunded', claimed: true });
+    expect(w.fees).toBe(10_000);
+  }
+});
+
+test('a refund that loses to another one costs one fee, although its failure is never seen', async () => {
+  const { w, start, run, chain, store } = world();
+  w.forgetful = true;
+  w.slot = deadline + 1;
+  w.faults.refund = [{ slow: 3 }];
+  const settler = start(store, { maxRebuildsAfterLanding: 1 });
+  await settler.advance('ticket');
+  const options = { fromSlot: 0, alternate: 0, admission: null };
+  const other = (await chain.build('refund', purchaseOf('ticket'), options))!;
+  const attempt = { ...other, purpose: 'refund' as const, preflightPassed: false, rejected: null };
+  await chain.send(attempt, { skipPreflight: false });
+  await run(settler, 20);
+  expect(w.read('ticket')).toMatchObject({ state: 'refunded', claimed: true });
+  expect(purposes(w)).toEqual(['refund', 'refund', 'claim']);
+  // The refund that failed, the other one and the claim.
+  expect(w.fees).toBe(15_000);
+});
+
 test('a rejection after an unknown send counts as a possible fee', async () => {
   const { w, start, run, store } = world();
   w.faults.settle = ['drop', { reject: 'WrongAsset' }, 'drop', { reject: 'InvalidPolicy' }, 'drop'];
@@ -863,6 +914,82 @@ test('429 on every read does not hold back the saved transaction', async () => {
   w.pass(12);
   expect(w.read('ticket').state).toBe('settled');
   expect(w.builds).toHaveLength(1);
+});
+
+test('a failed read after the known deadline does not send the settlement again', async () => {
+  const { w, start } = world();
+  w.faults.settle = ['ignore'];
+  const settler = start();
+  w.slot = deadline - 6;
+  await settler.advance('ticket');
+  w.pass(6);
+  expect(await settler.advance('ticket')).toEqual({ status: 'waiting', for: 'deadline' });
+  w.limited.add('readTicket');
+  for (let i = 0; i < 3; i++) {
+    expect(await settler.advance('ticket')).toEqual({ status: 'unavailable', reason: 'rateLimit' });
+    w.pass(2);
+  }
+  expect(signatures(w)).toEqual(['settle-1']);
+  w.limited.clear();
+  for (let i = 0; i < 8; i++) {
+    await settler.advance('ticket');
+    w.pass(4);
+  }
+  expect(w.read('ticket')).toMatchObject({ state: 'refunded', claimed: true });
+  // Only the refund and the claim cost a fee.
+  expect(w.fees).toBe(10_000);
+});
+
+test('unreadable statuses alone do not hold back the refund and the claim', async () => {
+  // The settlement is lost, or it lands and fails without the settler seeing why.
+  for (const fault of ['ignore', { fail: 'WrongAsset' }] as const) {
+    const { w, start, run, store } = world({ validity: 60 });
+    w.faults.settle = Array(40).fill(fault);
+    const settler = start();
+    await settler.advance('ticket');
+    w.limited.add('readStatuses');
+    w.pass(12);
+    // The first refund expires, and the next one replaces it.
+    w.faults.refund = Array(6).fill('ignore');
+    await run(settler, 25);
+    expect(w.read('ticket')).toMatchObject({ state: 'refunded', claimed: true });
+    expect(purposes(w)).toEqual(['settle', 'refund', 'refund', 'claim']);
+    expect(w.fees).toBe(fault === 'ignore' ? 10_000 : 15_000);
+    expect(await store.unfinished()).toEqual([]);
+  }
+});
+
+test('unreadable statuses do not send a settlement after its deadline', async () => {
+  const { w, start } = world();
+  w.faults.settle = ['ignore'];
+  const settler = start();
+  w.slot = deadline - 6;
+  await settler.advance('ticket');
+  w.limited.add('readStatuses');
+  w.lag = 8;
+  w.pass(6);
+  for (let i = 0; i < 2; i++) {
+    expect(await settler.advance('ticket')).toEqual({ status: 'unavailable', reason: 'rateLimit' });
+    w.pass(1);
+  }
+  expect(signatures(w)).toEqual(['settle-1']);
+});
+
+test('a refund that already landed is not repeated in a loop while statuses are unreadable', async () => {
+  const { w, start, chain } = world();
+  w.slot = deadline + 1;
+  const settler = start();
+  await settler.advance('ticket');
+  w.limited.add('readStatuses');
+  w.lag = 20;
+  w.pass(2);
+  let sends = 0;
+  chain.send = async () => {
+    if (++sends > 5) throw new Error('loop');
+    return { status: 'duplicate' };
+  };
+  expect(await settler.advance('ticket')).toMatchObject({ purpose: 'refund', signature: 'refund-1' });
+  expect(sends).toBeLessThan(3);
 });
 
 test('429 on the send repeats the same transaction', async () => {

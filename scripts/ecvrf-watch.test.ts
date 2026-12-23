@@ -11,7 +11,7 @@ function fixture() {
     alarmsSet: 0,
     passes: 0,
     recoveries: 0,
-    recoverable: true,
+    recoverable: true as boolean | number,
     head: null as string | null,
     headFails: false,
     work: [] as string[],
@@ -134,6 +134,34 @@ test('a start scans for lost refunds and repeats a refused scan with its own bac
   s.recoverable = true;
   for (let i = 0; i < 40; i++) await fire();
   expect(s.recoveries).toBe(3);
+});
+
+test('a scan that succeeded is repeated at the time it names, also after the watch went idle', async () => {
+  const { s, watch, fire } = fixture();
+  const next = s.now + 50 * 60_000;
+  s.recoverable = next;
+  await watch.start();
+  await fire();
+  expect(s.recoveries).toBe(1);
+  // The idle pool sleeps until the next scan and does not forget it.
+  expect(s.alarm).toBe(next);
+  s.recoverable = next + 50 * 60_000;
+  await fire();
+  expect(s.recoveries).toBe(2);
+  expect(s.alarm).toBe(next + 50 * 60_000);
+});
+
+test('an idle watch keeps its alarm for the retry of a refused scan', async () => {
+  const { s, watch, fire } = fixture();
+  s.recoverable = false;
+  await watch.start();
+  const retry = s.now + 60_000;
+  await fire();
+  expect(s.alarm).toBe(retry);
+  s.recoverable = true;
+  await fire();
+  expect(s.recoveries).toBe(2);
+  expect(s.alarm).toBeNull();
 });
 
 test('a check that hangs on its RPC does not hold up settlement', async () => {
