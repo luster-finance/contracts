@@ -17,6 +17,7 @@ import {
   readProgram,
   recoverUpgradeBuffer,
   upgradePeakCosts,
+  verifyGachaBuild,
   writeUpgradeBuffer,
 } from '../../scripts/deploy-gacha.ts';
 import { gachaProgram } from '../../client/gacha.mjs';
@@ -31,6 +32,7 @@ const stage = process.argv[2];
 const normal = 'target/deploy/gacha.so';
 const recovery = 'target/deploy/gacha-recovery.so';
 const prior = process.env.LUS162_PREVIOUS_ELF!;
+const priorSpend = 1_713_553_043;
 const sha256 = (binary: Buffer) => createHash('sha256').update(binary).digest('hex');
 const [oldBytes, normalBytes, recoveryBytes] = [prior, normal, recovery].map((path) => readFileSync(path));
 assert.equal(oldBytes.length, 555_576);
@@ -58,7 +60,7 @@ const target = {
   binary: recoveryStage ? recovery : normal,
   sha256: hashes[recoveryStage ? 2 : 1],
   previousSha256: hashes[recoveryStage ? 1 : 0],
-  spent: 1_700_853_043,
+  spent: priorSpend,
   totalLimit: 50_000_000_000,
   recovery: recoveryStage ? undefined : { binary: recovery, sha256: hashes[2] },
 };
@@ -120,7 +122,10 @@ if (stage === 'recover-partial') {
   assert(partial && partial.binary.subarray(0, firstChunk.length).equals(firstChunk));
   assert.equal(partial.lamports, lamports);
   const funded = await payerBalance();
-  await recoverUpgradeBuffer(target);
+  // The selected build was replaced by an ELF with a different size and hash.
+  const rebuilt = { ...target, binary: recovery, sha256: hashes[2] };
+  assert.notEqual(recoveryBytes.length, partial.binary.length);
+  await recoverUpgradeBuffer(rebuilt);
   const after = await payerBalance();
   const [closed] = await connection.getSignaturesForAddress(buffer.publicKey, { limit: 1 }, 'finalized');
   assert(closed && closed.err === null && closed.signature !== createSignature);
@@ -139,6 +144,47 @@ if (stage === 'recover-partial') {
     lamports,
     fee: landed.meta.fee,
   });
+
+  const foreignBuffer = Keypair.generate();
+  const foreignKey = join(scratch, 'foreign.json');
+  writeFileSync(foreignKey, JSON.stringify(Array.from(foreignBuffer.secretKey)), { mode: 0o600, flag: 'wx' });
+  const foreignAuthority = Keypair.generate().publicKey;
+  const foreignSpace = 38;
+  const foreignLamports = await rent(foreignSpace);
+  const foreignSignature = await sendAndConfirmTransaction(
+    connection,
+    new Transaction().add(
+      SystemProgram.createAccount({
+        fromPubkey: admin.publicKey,
+        newAccountPubkey: foreignBuffer.publicKey,
+        lamports: foreignLamports,
+        space: foreignSpace,
+        programId: LOADER,
+      }),
+      new TransactionInstruction({
+        programId: LOADER,
+        keys: [
+          { pubkey: foreignBuffer.publicKey, isSigner: false, isWritable: true },
+          { pubkey: foreignAuthority, isSigner: false, isWritable: false },
+        ],
+        data: initialize.data,
+      }),
+    ),
+    [admin, foreignBuffer],
+    { commitment: 'finalized' },
+  );
+  const beforeRejected = await payerBalance();
+  await assert.rejects(
+    recoverUpgradeBuffer({ ...target, bufferKey: foreignKey }),
+    /buffer belongs to another authority/,
+  );
+  assert.equal(await payerBalance(), beforeRejected);
+  const unchanged = await readBuffer(connection, foreignBuffer.publicKey);
+  assert(unchanged && unchanged.authority?.equals(foreignAuthority));
+  assert.equal(unchanged.lamports, foreignLamports);
+  console.log(
+    JSON.stringify({ stage: 'reject-foreign-buffer', foreignSignature, lamports: foreignLamports }),
+  );
 } else if (stage === 'stage-normal' || stage === 'stage-recovery') {
   await writeUpgradeBuffer(target);
   const written = await readBuffer(connection, buffer.publicKey);
@@ -148,7 +194,7 @@ if (stage === 'recover-partial') {
   const history = await connection.getSignaturesForAddress(buffer.publicKey, {}, 'finalized');
   assert(history.length > 1);
   const costs = upgradePeakCosts(
-    1_700_853_043,
+    priorSpend,
     oldBytes.length,
     normalBytes.length,
     recoveryBytes.length,
@@ -183,6 +229,7 @@ if (stage === 'recover-partial') {
   const after = await payerBalance();
   const deployed = await readProgram(connection, gachaProgram);
   assert(deployed && deployed.binary.equals(recoveryStage ? recoveryBytes : normalBytes));
+  await verifyGachaBuild(target, [target.sha256, recoveryStage ? 'recovery' : 'normal']);
   assert.equal(await readBuffer(connection, buffer.publicKey), null);
   const spill = written.lamports + deployedBefore.lamports - deployed.lamports;
   assert.equal(after - before, spill - landed.meta.fee);

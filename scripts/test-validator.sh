@@ -4,7 +4,15 @@ bash scripts/require-agave.sh
 suite=ecvrf_purchases_proof_delivery_and_refunds
 gacha_elf=target/deploy/gacha.so
 if [[ $# -gt 0 ]]; then
-  [[ $# -eq 1 && -f "$1" && $(wc -c <"$1") -eq 555576 ]]
+  if [[ $# -ne 1 || ! -f "$1" ]]; then
+    echo 'Pass the previous deployed Gacha ELF' >&2
+    exit 1
+  fi
+  prior_hash=$(shasum -a 256 <"$1")
+  if [[ ${prior_hash%% *} != d499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407 ]]; then
+    echo 'The previous Gacha ELF does not match the approved deployed SHA-256' >&2
+    exit 1
+  fi
   suite=ecvrf_upgrade_and_recovery
   gacha_elf=$1
   export LUS162_PREVIOUS_ELF="$gacha_elf"

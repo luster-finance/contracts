@@ -55,11 +55,17 @@ export interface Target extends Approval {
   costLimit?: number;
 }
 
-export interface UpgradeTarget extends Approval {
+interface GachaDeployment extends Pick<Approval, 'rpc' | 'genesisHash' | 'admin'> {
   program: PublicKey;
-  previousSha256: string;
+}
+
+interface UpgradeBufferTarget extends GachaDeployment {
   authorityKey: string;
   bufferKey: string;
+}
+
+export interface UpgradeTarget extends Approval, UpgradeBufferTarget {
+  previousSha256: string;
   /** Prior cumulative Devnet spend, including any failed writes that have already been paid. */
   spent: number;
   /** Also reserve an immediate recovery when staging the normal update. */
@@ -68,18 +74,27 @@ export interface UpgradeTarget extends Approval {
   totalLimit?: number;
 }
 
-/** The only Devnet target of the deployment and of the pool. */
-export function devnetApproval(approvedSha256 = ''): Approval & { program: PublicKey } {
-  assert.match(approvedSha256, /^[0-9a-f]{64}$/, 'Pass the approved SHA-256 of gacha.so');
+const releaseBinaries = { normal: 'target/deploy/gacha.so', recovery: 'target/deploy/gacha-recovery.so' };
+type ReleaseKind = keyof typeof releaseBinaries;
+
+function devnetGacha(): GachaDeployment {
   assert.equal(idl.address, DEVNET_PROGRAM.toBase58(), 'The client IDL names another program');
   return {
     rpc: clusters.devnet.rpc,
     genesisHash: clusters.devnet.genesisHash,
     admin: DEVNET_ADMIN,
     program: DEVNET_PROGRAM,
-    binary: 'target/deploy/gacha.so',
-    sha256: approvedSha256,
   };
+}
+
+function releaseApproval(target: GachaDeployment, approvedSha256: string, kind: ReleaseKind) {
+  assert.match(approvedSha256, /^[0-9a-f]{64}$/, 'Pass the approved SHA-256 of the Gacha ELF');
+  return { ...target, binary: releaseBinaries[kind], sha256: approvedSha256 };
+}
+
+/** The only Devnet target of the deployment and of the pool. */
+export function devnetApproval(approvedSha256 = '', kind: ReleaseKind = 'normal') {
+  return releaseApproval(devnetGacha(), approvedSha256, kind);
 }
 
 function readKey(path: string): Keypair {
@@ -143,12 +158,17 @@ export async function readProgram(connection: Connection, program: PublicKey, mi
   };
 }
 
-export async function readBuffer(connection: Connection, buffer: PublicKey) {
+export async function readBuffer(connection: Connection, buffer: PublicKey, approvedAuthority?: PublicKey) {
   const account = await connection.getAccountInfo(buffer, 'finalized');
   if (!account) return null;
   assert.ok(account.owner.equals(LOADER) && account.data.readUInt32LE(0) === 1, 'The buffer is not a buffer');
+  const authority = optionalKey(account.data, 4);
+  assert.ok(
+    !approvedAuthority || authority?.equals(approvedAuthority),
+    'The buffer belongs to another authority',
+  );
   return {
-    authority: optionalKey(account.data, 4),
+    authority,
     lamports: account.lamports,
     binary: account.data.subarray(BUFFER_HEADER),
   };
@@ -225,7 +245,7 @@ export async function report(connection: Connection, program: PublicKey, buffer:
  * environment is reduced and the user's Solana configuration is not read.
  */
 async function solana(
-  target: Target | UpgradeTarget,
+  target: Target | UpgradeBufferTarget,
   payer: Keypair | null,
   args: string[],
   stop?: AbortSignal,
@@ -293,7 +313,7 @@ async function waitForEarlierAttempt(connection: Connection, program: PublicKey,
   return deployed !== null;
 }
 
-async function checkTarget(target: Target | UpgradeTarget, payer: Keypair) {
+async function checkTarget(target: Target | UpgradeBufferTarget, payer: Keypair) {
   const { ok, output } = await solana(target, null, ['--version']);
   assert.ok(ok && output.split(' ')[1] === CLI_VERSION, `Use the Solana CLI ${CLI_VERSION}`);
   assert.ok(payer.publicKey.equals(target.admin), 'The payer is not the approved admin');
@@ -302,7 +322,7 @@ async function checkTarget(target: Target | UpgradeTarget, payer: Keypair) {
   return connection;
 }
 
-async function upgradeTarget(target: UpgradeTarget) {
+async function upgradeTarget(target: UpgradeBufferTarget) {
   const connection = await checkTarget(target, readKey(target.authorityKey));
   const buffer = readKey(target.bufferKey).publicKey;
   const deployed = await readProgram(connection, target.program);
@@ -311,8 +331,7 @@ async function upgradeTarget(target: UpgradeTarget) {
     'This program must already be owned by the approved upgrade authority',
   );
   assert.ok(!buffer.equals(target.program) && !buffer.equals(deployed.address), 'Use a separate buffer');
-  const pending = await readBuffer(connection, buffer);
-  assert.ok(!pending || pending.authority?.equals(target.admin), 'The buffer belongs to another authority');
+  const pending = await readBuffer(connection, buffer, target.admin);
   const cli = ['--keypair', target.authorityKey, '--commitment', 'finalized'];
   return { connection, buffer, deployed, pending, cli };
 }
@@ -463,14 +482,9 @@ export async function applyUpgrade(target: UpgradeTarget) {
   return signature;
 }
 
-export async function recoverUpgradeBuffer(target: UpgradeTarget) {
+export async function recoverUpgradeBuffer(target: UpgradeBufferTarget) {
   const { connection, buffer, pending, cli } = await upgradeTarget(target);
   if (!pending) return;
-  assert.equal(
-    pending.binary.length,
-    approvedBinary(target.binary, target.sha256).length,
-    'The buffer was allocated for another build',
-  );
   const result = await interruptible((stop) =>
     solana(
       target,
@@ -607,6 +621,16 @@ export async function verify(target: Approval, program: PublicKey) {
   console.log('SHA-256', sha256(deployed.binary));
 }
 
+/** Select the release by name and verify its approved bytes on the specified cluster. */
+export async function verifyGachaBuild(target: GachaDeployment, args: readonly string[]) {
+  const [approvedSha256 = '', kind = 'normal', ...extra] = args;
+  assert.ok(
+    (kind === 'normal' || kind === 'recovery') && !extra.length,
+    'Use verify <approved SHA-256> [normal|recovery]',
+  );
+  await verify(releaseApproval(target, approvedSha256, kind), target.program);
+}
+
 /** Deploy, hand the authority over and verify. A rerun continues from the state on chain. */
 export async function deploy(target: Target, payer: Keypair) {
   readBuild(target);
@@ -664,11 +688,18 @@ export async function closeBuffer(target: Target, payer: Keypair) {
 }
 
 if (import.meta.main) {
-  const [command, approvedSha256, ...rest] = Bun.argv.slice(2);
-  const { program, ...approval } = devnetApproval(approvedSha256);
-  if (command === 'write-upgrade-buffer' || command === 'upgrade' || command === 'recover-upgrade-buffer') {
+  const [command, ...args] = Bun.argv.slice(2);
+  const [approvedSha256, ...rest] = args;
+  if (command === 'recover-upgrade-buffer') {
+    assert.ok(
+      args.length === 0,
+      'Use recover-upgrade-buffer with the approved authority and buffer keypair files',
+    );
+    const { DEMO_PAYER: authorityKey, GACHA_BUFFER: bufferKey } = process.env;
+    assert.ok(authorityKey && bufferKey, 'Set DEMO_PAYER and GACHA_BUFFER to the approved keypair files');
+    await recoverUpgradeBuffer({ ...devnetGacha(), authorityKey, bufferKey });
+  } else if (command === 'write-upgrade-buffer' || command === 'upgrade') {
     const [previousSha256, spent, kind, recoverySha256, ...extra] = rest;
-    const recoveryBinary = 'target/deploy/gacha-recovery.so';
     assert.ok(
       (kind === 'normal' || kind === 'recovery') &&
         /^[0-9a-f]{64}$/.test(previousSha256 ?? '') &&
@@ -680,30 +711,28 @@ if (import.meta.main) {
     const { DEMO_PAYER: authorityKey, GACHA_BUFFER: bufferKey } = process.env;
     assert.ok(authorityKey && bufferKey, 'Set DEMO_PAYER and GACHA_BUFFER to the approved keypair files');
     const target: UpgradeTarget = {
-      ...approval,
-      program,
+      ...devnetApproval(approvedSha256, kind),
       previousSha256,
       authorityKey,
       bufferKey,
       spent: Number(spent),
-      binary: kind === 'normal' ? approval.binary : recoveryBinary,
-      recovery: kind === 'normal' ? { binary: recoveryBinary, sha256: recoverySha256 } : undefined,
+      recovery: kind === 'normal' ? { binary: releaseBinaries.recovery, sha256: recoverySha256 } : undefined,
     };
     if (command === 'write-upgrade-buffer') await writeUpgradeBuffer(target);
-    else if (command === 'recover-upgrade-buffer') await recoverUpgradeBuffer(target);
     else
       console.log(
         'Upgrade signature',
         (await applyUpgrade(target)) ?? 'already finalized or inspect the recorded slot',
       );
   } else if (command === 'verify') {
-    assert.ok(rest.length === 0, 'Use verify <approved SHA-256>');
-    await verify(approval, program);
+    await verifyGachaBuild(devnetGacha(), args);
   } else {
     assert.ok(rest.length === 0, 'Use <command> <approved SHA-256>');
     assert.ok(command === 'deploy' || command === 'close-buffer', 'Use deploy, close-buffer or verify');
     const { GACHA_PROGRAM_KEY: programKey, GACHA_BUFFER: bufferKey } = process.env;
     assert.ok(programKey && bufferKey, 'Set GACHA_PROGRAM_KEY and GACHA_BUFFER for this run');
+    const approval = devnetApproval(approvedSha256);
+    const { program } = approval;
     assert.ok(readKey(programKey).publicKey.equals(program), 'The program key is not for the approved ID');
     const target = { ...approval, programKey, bufferKey };
     await (command === 'deploy' ? deploy : closeBuffer)(target, devnetPayer());

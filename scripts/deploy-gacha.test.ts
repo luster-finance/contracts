@@ -1,12 +1,20 @@
 import { expect, test } from 'bun:test';
-import { Keypair, SystemProgram, Transaction, type TransactionInstruction } from '@solana/web3.js';
+import {
+  Keypair,
+  SystemProgram,
+  Transaction,
+  type Connection,
+  type TransactionInstruction,
+} from '@solana/web3.js';
 import {
   checkDeployBudget,
   checkHandover,
   deployFees,
   devnetApproval,
   handoverInstruction,
+  readBuffer,
   upgradePeakCosts,
+  LOADER,
   MAX_DEPLOY_FEES,
   MAX_PROGRAM_COST,
 } from './deploy-gacha.ts';
@@ -105,6 +113,27 @@ test('Devnet needs an approved hash and has one fixed program and admin', () => 
   const { program: id, admin: payer } = devnetApproval('ab'.repeat(32));
   expect(id.toBase58()).toBe('GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6');
   expect(payer.toBase58()).toBe('2KTk6hE1Gvp8WEF8bqY74D74Xxdk4N9yAMz2xwLYxjWo');
+});
+
+test('the recovery approval selects the recovery ELF', () => {
+  const sha = 'ab'.repeat(32);
+  expect(devnetApproval(sha, 'normal').binary).toBe('target/deploy/gacha.so');
+  expect(devnetApproval(sha, 'recovery').binary).toBe('target/deploy/gacha-recovery.so');
+});
+
+test('an upgrade buffer must be owned by the loader and assigned to the approved authority', async () => {
+  const data = Buffer.alloc(37);
+  data.writeUInt32LE(1);
+  data[4] = 1;
+  other.publicKey.toBuffer().copy(data, 5);
+  const account = { data, owner: LOADER, lamports: 1_000_000 };
+  const connection = { getAccountInfo: async () => account } as unknown as Connection;
+  await expect(readBuffer(connection, program.publicKey, admin.publicKey)).rejects.toThrow(
+    'another authority',
+  );
+  expect((await readBuffer(connection, program.publicKey, other.publicKey))?.lamports).toBe(account.lamports);
+  account.owner = SystemProgram.programId;
+  await expect(readBuffer(connection, program.publicKey, other.publicKey)).rejects.toThrow('not a buffer');
 });
 
 test('the pool cost covers what is missing', () => {
