@@ -16,6 +16,7 @@ import {
   assetAddress,
   classifyEcvrfPurchaseError,
   closeEcvrfTicketInstruction,
+  decodeEcvrfCloseEvent,
   decodeEcvrfClosures,
   digest,
   ecvrfConfigAddress,
@@ -29,6 +30,8 @@ import {
   requestEcvrfInstructions,
   restoreEcvrfProof,
   verifyEcvrfDelivery,
+  verifyEcvrfFinalizedAward,
+  verifyEcvrfFinalizedDelivery,
   verifyEcvrfProof,
 } from '../../client/gacha.mjs';
 import gachaIdl from '../../client/idl/gacha.json';
@@ -170,6 +173,14 @@ const accountRead = 'getMultipleAccounts';
 const transactionRead = 'getTransaction';
 const historyRead = 'getSignaturesForAddress';
 type State = 'pending' | 'won' | 'refunded';
+// Lamports sent to an address without an account leave this.
+const fundedAddress = {
+  data: ['', 'base64'],
+  owner: SystemProgram.programId.toBase58(),
+  lamports: 890_880,
+  executable: false,
+  rentEpoch: 0,
+};
 const ticketStates = { pending: { pending: {} }, won: { won: {} }, refunded: { refunded: {} } };
 async function scenario(
   state: State,
@@ -181,6 +192,7 @@ async function scenario(
     recordless = false,
     closed = false,
     accountsUnavailable = false,
+    funded = [] as readonly ('ticket' | 'record')[],
     mint = nativeMint,
     mask = fixed.masks[0],
   } = {},
@@ -403,16 +415,22 @@ async function scenario(
     switch (method) {
       case 'getMultipleAccounts':
         if (accountsUnavailable) throw new Error('Account reads are unavailable');
-        assert.deepEqual(params, [
-          [ticket.toBase58(), record.toBase58()],
-          { commitment: 'finalized', encoding: 'base64' },
+        assert.deepEqual(params[1], { commitment: 'finalized', encoding: 'base64' });
+        const accounts = new Map<unknown, unknown>([
+          [ticket.toBase58(), missing || closed ? null : ticketAccount],
+          [record.toBase58(), missing || recordless || closed ? null : recordAccount],
+          [ecvrfConfigAddress(poolAddress).toBase58(), null],
         ]);
+        for (const name of funded)
+          accounts.set((name === 'ticket' ? ticket : record).toBase58(), fundedAddress);
+        assert(Array.isArray(params[0]));
         return {
           context: { slot: accountSlot },
-          value: [
-            missing || closed ? null : ticketAccount,
-            missing || recordless || closed ? null : recordAccount,
-          ],
+          value: params[0].map((address: unknown) => {
+            const value = accounts.get(address);
+            assert(value !== undefined, `Unexpected account ${address}`);
+            return value;
+          }),
         };
       case 'getTransaction':
         assert.deepEqual(params[1], { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
@@ -432,7 +450,7 @@ async function scenario(
         throw new Error(`Unexpected RPC method ${method}`);
     }
   });
-  return { ...mock, payment, history, transactions, replies, quoteSignature };
+  return { ...mock, payment, history, transactions, replies, logs, quoteSignature };
 }
 
 const methods = (calls: Call[]) => calls.map(({ method }) => method);
@@ -550,6 +568,9 @@ test.each(['won', 'refunded'] as const)(
         yield path;
       }
     }
+    // The execution trace decides these without the program logs.
+    after.logs.clear();
+    assert.deepEqual(await verifyEcvrfProof(after.connection, first, read), { status: 'verified' });
     for (const path of leaves(first)) {
       const proof = structuredClone(first);
       const value = path
@@ -563,6 +584,17 @@ test.each(['won', 'refunded'] as const)(
       assert.notEqual(
         (await verifyEcvrfProof(after.connection, proof, read)).status,
         'verified',
+        path.join('.'),
+      );
+      const canonical = path.reduce<unknown>(
+        (section, name) => (section as Record<string, unknown>)[name],
+        first,
+      );
+      if (typeof canonical !== 'string' || !/^\d{1,15}$/.test(canonical)) continue;
+      value[field] = Number(canonical);
+      assert.deepEqual(
+        await verifyEcvrfProof(after.connection, proof, read),
+        { status: 'mismatch' },
         path.join('.'),
       );
     }
@@ -609,6 +641,133 @@ test.each([false, true])(
     }
   },
 );
+
+const truncated = ['Log truncated'];
+
+test.each([
+  ['won', purchaseSignature, 'historyUnavailable'],
+  ['won', settlementSignature, 'historyUnavailable'],
+  ['refunded', purchaseSignature, 'historyUnavailable'],
+  ['refunded', refundSignature, null],
+] as const)(
+  'a %s proof is restored and verified when the logs of transaction %s are truncated',
+  async (state, signature, beforeClose) => {
+    for (const cpi of [false, true]) {
+      const open = await scenario(state, { cpi });
+      const closed = await scenario(state, { cpi, claimed: true, closed: true });
+      const proof = await readEcvrfProof(open.connection, read);
+      open.logs.set(signature, truncated);
+      closed.logs.set(signature, truncated);
+      if (beforeClose) await assert.rejects(readEcvrfProof(open.connection, read), hasCode(beforeClose));
+      else assert.deepEqual(await readEcvrfProof(open.connection, read), proof);
+      assert.equal(
+        JSON.stringify(await restoreEcvrfProof(closed.connection, { ...read, closeSignature })),
+        JSON.stringify(proof),
+      );
+      assert.deepEqual(await verifyEcvrfProof(open.connection, proof, read), { status: 'verified' });
+      if (proof.outcome.status !== 'settled') continue;
+      const forged = structuredClone(proof);
+      assert(forged.outcome.settlement);
+      forged.outcome.settlement.slotHash = '00'.repeat(32);
+      assert.deepEqual(await verifyEcvrfProof(open.connection, forged, read), { status: 'mismatch' });
+    }
+  },
+);
+
+test.each(['ticket', 'record', 'both'] as const)(
+  'lamports sent to a closed address (%s) do not hide the result',
+  async (address) => {
+    const funded = address === 'both' ? (['ticket', 'record'] as const) : [address];
+    const options = { claimed: true, closed: true };
+    const closed = await scenario('won', options);
+    const { connection } = await scenario('won', { ...options, funded });
+    assert.deepEqual(await readEcvrfDraw(connection, read), await readEcvrfDraw(closed.connection, read));
+    const { admission, outcome } = await readEcvrfProof(connection, read);
+    assert(outcome.settlement);
+    await verifyEcvrfFinalizedAward(connection, admission, outcome.settlement);
+
+    const absent = await scenario('pending', { missing: true, funded });
+    absent.history.length = 0;
+    await assert.rejects(readEcvrfDraw(absent.connection, { ticket }), hasCode('ticketNotFound'));
+  },
+);
+
+test('a delivery is checked against history after both accounts close', async () => {
+  const { connection } = await scenario('won', { claimed: true, closed: true });
+  const { admission, candidates, outcome } = await readEcvrfProof(connection, read);
+  assert(candidates && outcome.settlement);
+  const { settlement } = outcome;
+  const winner = await verifyEcvrfFinalizedDelivery(connection, admission, settlement, candidates);
+  assert.equal(winner.asset, fixed.asset);
+
+  // Both changes replay without an error, so only the finalized history can reject them.
+  const otherSigner = Keypair.fromSeed(new Uint8Array(32).fill(3));
+  const { data } = Ed25519Program.createInstructionWithPrivateKey({
+    privateKey: otherSigner.secretKey,
+    message: hex(admission.quote),
+  });
+  const at = data.readUInt16LE(2);
+  const resigned = {
+    ...admission,
+    quoteSigner: otherSigner.publicKey.toBase58(),
+    quoteSignature: data.toString('hex', at, at + 64),
+  };
+  const moved = { ...settlement, slot: settlement.slot + 1 };
+  for (const [draw, delivered] of [
+    [resigned, settlement],
+    [admission, moved],
+  ] as const) {
+    verifyEcvrfDelivery(draw, delivered, candidates);
+    await assert.rejects(
+      verifyEcvrfFinalizedDelivery(connection, draw, delivered, candidates),
+      hasCode('transactionMismatch'),
+    );
+  }
+});
+
+test('a close event needs the event authority and the close of the same ticket as its parent', async () => {
+  const { connection } = await scenario('won', { claimed: true, closed: true });
+  const closed = await connection.getTransaction(closeSignature, {
+    maxSupportedTransactionVersion: 0,
+    commitment: 'finalized',
+  });
+  assert(closed?.meta?.innerInstructions);
+  const keys = closed.transaction.message.getAccountKeys();
+  const address = (index: number) => keys.get(index)!.toBase58();
+  const [top] = closed.transaction.message.compiledInstructions;
+  const [inner] = closed.meta.innerInstructions[0].instructions;
+  const parent = {
+    program: address(top.programIdIndex),
+    accounts: top.accountKeyIndexes.map(address),
+    data: Buffer.from(top.data),
+  };
+  const packet = {
+    program: address(inner.programIdIndex),
+    accounts: inner.accounts.map(address),
+    data: Buffer.from(bs58.decode(inner.data)),
+  };
+  assert(decodeEcvrfCloseEvent(packet, parent)?.receipt.equals(ticket));
+
+  const other = otherTicket.toBase58();
+  const claimTag = digest('global:claim_payment').subarray(0, 8);
+  const replaced = (accounts: string[], index: number) => accounts.with(index, other);
+  type Trace = Parameters<typeof decodeEcvrfCloseEvent>[0];
+  const changes: [string, Trace, Trace | undefined][] = [
+    ['another program', { ...packet, program: other }, parent],
+    ['another event authority', { ...packet, accounts: [other] }, parent],
+    ['a second event account', { ...packet, accounts: [...packet.accounts, other] }, parent],
+    ['no parent', packet, undefined],
+    ['a parent in another program', packet, { ...parent, program: other }],
+    ['a claim as its parent', packet, { ...parent, data: claimTag }],
+    ['the close of another ticket', packet, { ...parent, accounts: replaced(parent.accounts, 0) }],
+    ['the close of another record', packet, { ...parent, accounts: replaced(parent.accounts, 1) }],
+    ['a close for another buyer', packet, { ...parent, accounts: replaced(parent.accounts, 2) }],
+    ['a parent with another authority', packet, { ...parent, accounts: replaced(parent.accounts, 3) }],
+    ['a parent with another program account', packet, { ...parent, accounts: replaced(parent.accounts, 4) }],
+  ];
+  for (const [name, changedPacket, changedParent] of changes)
+    assert.equal(decodeEcvrfCloseEvent(changedPacket, changedParent), null, name);
+});
 
 test('a valid proof from another ticket or purchase is a mismatch', async () => {
   const { connection, calls } = await scenario('won', { accountsUnavailable: true });
@@ -955,12 +1114,13 @@ test('fixed admission reads Pool and config together and uses indexer reason pri
     deployment: Array(32).fill(1),
     publicKey: Array(32).fill(2),
   });
-  for (const [configured, seeded, available, pending, reason] of [
-    [false, 0, 0, true, 'unconfigured'],
-    [true, 99, 0, true, 'unsealed'],
-    [true, 100, 0, true, 'soldOut'],
-    [true, 100, 1, true, 'pending'],
-    [true, 100, 1, false, null],
+  for (const [configAccount, seeded, available, pending, reason] of [
+    [null, 0, 0, true, 'unconfigured'],
+    [fundedAddress, 0, 0, true, 'unconfigured'],
+    [config, 99, 0, true, 'unsealed'],
+    [config, 100, 0, true, 'soldOut'],
+    [config, 100, 1, true, 'pending'],
+    [config, 100, 1, false, null],
   ] as const) {
     const pool = await account('pool', {
       admin: payer,
@@ -976,7 +1136,7 @@ test('fixed admission reads Pool and config together and uses indexer reason pri
         [poolAddress.toBase58(), ecvrfConfigAddress(poolAddress).toBase58()],
         { commitment: 'finalized', encoding: 'base64' },
       ]);
-      return { context: { slot: accountSlot }, value: [pool, configured ? config : null] };
+      return { context: { slot: accountSlot }, value: [pool, configAccount] };
     });
     assert.deepEqual(await readFixedEcvrfAdmission(connection), { open: reason === null, reason });
     assert.deepEqual(methods(calls), [accountRead]);

@@ -8,6 +8,7 @@ import {
   assetAddress,
   collectionAddress,
   encodeInventoryQuote,
+  encodeTimedRequestId,
   gachaProgram,
   machineAddress,
   machinePrize,
@@ -180,4 +181,31 @@ test('Gacha addresses and signed quote bytes follow the published seeds', () => 
       Buffer.alloc(16, 5),
     ]),
   );
+});
+
+test('a timed request ID starts with the quote expiry as a little-endian i64', () => {
+  const random = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]);
+  for (const expiresAt of [2_000_000_000, 2_000_000_000n, -1n]) {
+    const id = encodeTimedRequestId(expiresAt, random);
+    expect(id).toHaveLength(16);
+    expect(id.readBigInt64LE(0)).toBe(BigInt(expiresAt));
+    expect(id.subarray(8)).toEqual(Buffer.from(random));
+  }
+  const quote = encodeInventoryQuote({
+    buyer: PublicKey.default,
+    mint: PublicKey.default,
+    treasury: PublicKey.default,
+    amount: 1n,
+    expiresAt: 2_000_000_000n,
+    requestId: Buffer.alloc(16),
+  });
+  // Gacha compares these bytes of the quote with the start of the request ID.
+  expect(encodeTimedRequestId(2_000_000_000n, random).subarray(0, 8)).toEqual(
+    Buffer.from(quote).subarray(144, 152),
+  );
+  for (const length of [7, 9, 16])
+    expect(() => encodeTimedRequestId(1n, new Uint8Array(length))).toThrow('eight random request bytes');
+  for (const inexact of [1.5, 2 ** 53, Number.NaN])
+    expect(() => encodeTimedRequestId(inexact, random)).toThrow('exact Unix timestamp');
+  expect(() => encodeTimedRequestId(1n << 63n, random)).toThrow(RangeError);
 });
