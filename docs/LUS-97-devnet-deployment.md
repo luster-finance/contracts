@@ -92,7 +92,7 @@ stat -f %z target/deploy/gacha.so
 
 ### 2. Check the keys and the metadata
 
-The scripts read the payer from `.env`. The program key and the buffer key are files outside the checkout, in the same folder with mode 700 and each with mode 600. In bash or zsh, type the two paths at the prompts, so that they do not enter the shell history, and replace them with placeholders in every record. Repeat this in every new shell:
+The scripts read the payer from `.env`. The program key and the buffer key are files outside the checkout, in the same folder with mode 700 and each with mode 600. In bash or zsh, enter these lines one at a time and type the two paths at the prompts, so that they do not enter the shell history, and replace them with placeholders in every record. Repeat this in every new shell:
 
 ```sh
 read -r GACHA_PROGRAM_KEY
@@ -104,7 +104,7 @@ Create the buffer key once, after stage 1 is approved to start and before the fi
 
 ```sh
 umask 077
-solana-keygen new --no-bip39-passphrase --silent --outfile "$GACHA_BUFFER"
+solana-keygen new --config /dev/null --no-bip39-passphrase --silent --outfile "$GACHA_BUFFER"
 ```
 
 Keep the buffer key until stage 1 is verified. Without it an interrupted deployment cannot be resumed.
@@ -117,12 +117,13 @@ This reads the live collection, 100 names and 11 images. The inventory hash must
 
 ### 3. Deploy and hand the authority over
 
-Record a finalized slot first. An indexer for this deployment starts there, because Gacha is new and Marketplace is not deployed on Devnet. If Marketplace exists by then, start at [its initialization](INDEXING.md#cursor-recovery-and-rollout) instead.
+An indexer for this deployment starts at the finalized slot that is recorded here, because Gacha is new and Marketplace is not deployed on Devnet. If Marketplace exists by then, start at [its initialization](INDEXING.md#cursor-recovery-and-rollout) instead.
 
-In the shell that has the two paths, record the output of the first three commands with the deployment. Both versions must be 4.4.2:
+In the shell that has the two paths, record the output of the first four commands with the deployment: the time, the finalized slot and the two versions, which must be 4.4.2. The script comes last:
 
 ```sh
 date
+solana --config /dev/null --keypair /dev/null --url https://api.devnet.solana.com slot --commitment finalized
 solana --version
 solana-test-validator --version
 bun scripts/deploy-gacha.ts deploy <approved SHA-256>
