@@ -184,6 +184,15 @@ A cron change reaches every location within 15 minutes, and the cron runs every 
 
 **CPU time.** The account uses Workers Paid, confirmed on 2026-12-23. `limits.cpu_ms` is 30,000. The proof and its two checks are JavaScript curve arithmetic, and the first purchase also derives up to 100 addresses. The time has not been measured. Before reservations open to buyers, read `cpuTimeMs` in Workers Logs for the cron run of step 8 and for the alarm that settles the first test purchase. Write both values here.
 
+## Deploy the version of LUS-184
+
+This version replaces the one of `caef77b` on the same storage. Secrets, the registration and the balance stay. Do this before everyone can request a quote.
+
+1. Keep a copy of the state file, with the command in [Lost storage](#automatic-stop-and-resume), and note that `status` answers `open`.
+2. Run `W deploy`. After the next cron run, the log shows no `invalid-setting`, the state file has the same stops as the copy, and `status` answers `open`.
+3. Make two test purchases, one at a time. Both are settled within 48 slots, as in step 13 above, and their records are published.
+4. Rehearse one refund with a new number in [`REFUND_DRILL`](#refund-drill), because the repeats of refunds and claims have changed. The ticket is refunded and claimed once each, and the pool stops with `refunded`. Then empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and run `W deploy`. `status` answers `open`.
+
 ## Automatic stop and resume
 
 A stop refuses new reservations and survives restarts. Purchases that were already accepted continue to their settlement, or to their refund and claim. A settlement after 49 to 72 slots only logs `slow-settlement`.
