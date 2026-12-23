@@ -1,6 +1,6 @@
 # Slots from purchase to settlement on local validators. Runs when a pull request gets the label
-# measure-settlement. It is not a required check and uses no secret. To measure one condition again, rerun
-# only its job. The report lists every attempt, also those of the earlier runs in docs/settlement-slots.
+# measure-settlement. It is not a required check and uses no secret. It measures only the conditions that the
+# earlier runs in docs/settlement-slots leave open. Do not rerun a job. After the third attempt, none counts.
 name: Measure settlement
 on:
   pull_request:

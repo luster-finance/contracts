@@ -170,13 +170,15 @@ test('the load condition counts only if its own cores were busy enough on averag
   const decided = markdown.split('\n').find((line) => line.includes('2026-12-23 11:27 JST'))!;
   expect(decided).toContain('after the first results');
   expect(decided).toContain('at least 80% busy');
-  const third = markdown.split('\n').find((line) => line.includes('Decided at 2026-12-23 12:18 JST'))!;
+  const third = markdown.split('\n').find((line) => line.includes('Decided at 2026-12-23 12:22 JST'))!;
   expect(third).toContain('after the second results');
-  expect(third).toContain('uses 24 ticks per slot');
-  expect(third).toContain('considered and rejected');
+  expect(third).toContain('uses 21 ticks per slot');
+  const chosen = markdown.split('\n').find((line) => line.startsWith('How 21 was chosen'))!;
+  expect(chosen).toContain('24 decided at 2026-12-23 12:18 JST. Neither was measured.');
+  expect(chosen).toContain('considered and rejected');
   expect(third).toContain('The first used 32 and the second 30');
   const others = Object.entries(conditions).filter(([name]) => !['load', 'idle-devnet'].includes(name));
-  expect(conditions.load.ticksPerSlot).toBe(24);
+  expect(conditions.load.ticksPerSlot).toBe(21);
   expect(others.every(([, { ticksPerSlot }]) => ticksPerSlot === 30)).toBe(true);
 });
 

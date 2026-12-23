@@ -40,7 +40,11 @@ export const slotLength = {
 export const separateCores = { decidedAt: '2026-12-23 11:27 JST', leastUsage: 0.8 } as const;
 
 /** Decided after the second results, for `load` alone. Its slots were still too long. */
-export const thirdAttempt = { decidedAt: '2026-12-23 12:18 JST', ticksPerSlot: 24 } as const;
+export const thirdAttempt = {
+  runAllowedAt: '2026-12-23 12:18 JST',
+  decidedAt: '2026-12-23 12:22 JST',
+  ticksPerSlot: 21,
+} as const;
 
 /** The finality delay of the public clusters, in slots. */
 const CLUSTER_FINALITY = 2;
@@ -64,7 +68,7 @@ export type Fault =
 export type Condition = {
   purchases: number;
   /** Validator setting. One tick lasts 6.25 ms. */
-  ticksPerSlot: 24 | 30 | 32 | 38;
+  ticksPerSlot: 21 | 30 | 32 | 38;
   fault: Fault;
   /** The most adjusted slots that pass, or null when only the final states count. */
   limit: number | null;
@@ -447,9 +451,11 @@ export function report(results: Result[], complete = false) {
       '',
       `Changed at ${separateCores.decidedAt}, after the first results: in the first attempt of \`load\`, the spinning processes shared all cores with the validator, and its slots lasted about 369 ms. The validator now has its own cores. The settler, the transfers and the same number of spinning processes share the others. The attempt counts only if those cores were at least ${separateCores.leastUsage * 100}% busy on average. The other conditions are not bound to cores.`,
       '',
-      `Decided at ${thirdAttempt.decidedAt}, after the second results: the third and last attempt of \`load\` uses ${thirdAttempt.ticksPerSlot} ticks per slot. The first used ${slotLength.firstTicksPerSlot} and the second ${slotLength.ticksPerSlot}. In the second, the validator used 80% of its two cores, one tick lasted about 8.1 ms and a slot about 243 ms. At that rate, a slot of ${thirdAttempt.ticksPerSlot} ticks lasts about 195 ms. Shorter slots make the counts larger, so this does not make the limit easier to meet. The cores, the load, the rule, the limits, the validity and the ${separateCores.leastUsage * 100}% stay unchanged. Three cores for the validator and one for the settler were considered and rejected, because fewer transfers would be sent and late readings of the slots could make the adjusted values too small.`,
+      `Decided at ${thirdAttempt.decidedAt}, after the second results: the third and last attempt of \`load\` uses ${thirdAttempt.ticksPerSlot} ticks per slot. The first used ${slotLength.firstTicksPerSlot} and the second ${slotLength.ticksPerSlot}. In the second, the validator used 80% of its two cores, and a slot lasted about 243 ms.`,
       '',
-      `Changed at ${thirdAttempt.decidedAt} as well: the rule of ${slotLength.decidedAt} that allows only one new run. The setting cannot change inside a run, so the third attempt of \`load\` gets a run of its own, and the label is added again once more. Conditions with a valid attempt are not measured again. If this attempt is not valid or fails, no fourth one follows.`,
+      `How ${thirdAttempt.ticksPerSlot} was chosen: 25 was proposed at 12:17 JST and 24 decided at ${thirdAttempt.runAllowedAt}. Neither was measured. Without load, slots of 30, 32 and 38 ticks lasted 202.0, 215.1 and 252.6 ms. A straight line through these values gives about 6.31 ms per tick and 13 ms more per slot. If the delay under load is the same for every slot, 24 ticks last about 206 ms and ${thirdAttempt.ticksPerSlot} about 187 ms. If it grows with the ticks, they last about 195 and 170 ms. With ${thirdAttempt.ticksPerSlot}, both stay below ${validity.averageSlotMs} ms. Shorter slots make the counts larger, so this does not make the limit easier to meet. The cores, the load, the rule, the limits, the validity and the ${separateCores.leastUsage * 100}% stay unchanged. Three cores for the validator and one for the settler were considered and rejected, because fewer transfers would be sent and late readings of the slots could make the adjusted values too small.`,
+      '',
+      `Changed at ${thirdAttempt.runAllowedAt}: the rule of ${slotLength.decidedAt} that allows only one new run. The setting cannot change inside a run, so the third attempt of \`load\` gets a run of its own, and the label is added again once more. Conditions with a valid attempt are not measured again. If this attempt is not valid or fails, no fourth one follows.`,
       '',
       'A condition with the limit `none` has no slot standard. It passes when every purchase ends as a settlement, or as a refund whose principal was claimed. `idle-devnet` is informative and neither passes nor fails.',
       '',
