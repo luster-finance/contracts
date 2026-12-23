@@ -16,6 +16,7 @@ import {
   ecvrfRecordAddress,
   gachaProgram,
   settleEcvrfInstruction,
+  verifyEcvrfFinalizedAward,
   type EcvrfAdmission,
 } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json';
@@ -35,7 +36,8 @@ function account(data: Buffer, owner = gachaProgram): AccountInfo<Buffer> {
   return { data, owner, executable: false, lamports: 1, rentEpoch: 0 };
 }
 
-async function accounts() {
+/** The accounts of the pending purchase, or of its settlement when `slotHash` is given. */
+async function accounts(slotHash?: string) {
   const coder = new BorshCoder(idl as unknown as Idl).accounts;
   const ticket = await coder.encode('Ticket', {
     pool,
@@ -50,10 +52,10 @@ async function accounts() {
     amount: new BN(admission.amount),
     treasury: new PublicKey(admission.proceeds),
     claimed: false,
-    state: { Pending: {} },
-    asset: PublicKey.default,
-    tier: 0,
-    position: 0,
+    state: slotHash ? { Won: {} } : { Pending: {} },
+    asset: slotHash ? new PublicKey(settlement.asset) : PublicKey.default,
+    tier: slotHash ? settlement.tier : 0,
+    position: slotHash ? settlement.position : 0,
     declared_value: new BN(0),
     buyback_amount: new BN(0),
     buyback_until: new BN(0),
@@ -71,7 +73,16 @@ async function accounts() {
     timeout: new BN(admission.timeout),
     pool_mint: new PublicKey(admission.poolMint),
     pool_price: new BN(admission.poolPrice),
-    settlement: null,
+    settlement: slotHash
+      ? {
+          proof: hex(settlement.proof),
+          output: hex(settlement.output),
+          commitment: hex(settlement.commitment),
+          prize: new PublicKey(settlement.prize),
+          slot: new BN(settlement.slot),
+          slot_hash: hex(slotHash),
+        }
+      : null,
   });
   const config = await coder.encode('EcvrfConfig', {
     deployment: hex(admission.deployment),
@@ -121,6 +132,27 @@ function purchase() {
     ],
   }).compileToV0Message();
   return { slot: accepted, transaction: { message, signatures: [] }, meta: { err: null } };
+}
+
+function delivery() {
+  const tag = createHash('sha256').update('global:settle_ecvrf').digest().subarray(0, 8);
+  const keys = Array.from({ length: 9 }, () => PublicKey.unique());
+  keys[1] = ticketAddress;
+  keys[2] = recordAddress;
+  keys[6] = new PublicKey(settlement.prize);
+  keys[8] = new PublicKey(settlement.asset);
+  const message = new TransactionMessage({
+    payerKey: keys[0],
+    recentBlockhash: PublicKey.default.toBase58(),
+    instructions: [
+      {
+        programId: gachaProgram,
+        keys: keys.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })),
+        data: Buffer.concat([tag, Buffer.from(settlement.proof, 'hex')]),
+      },
+    ],
+  }).compileToV0Message();
+  return { slot: settlement.slot, transaction: { message, signatures: [] }, meta: { err: null } };
 }
 
 /** An RPC whose finalized slot follows `slots`, one per account read. */
@@ -208,4 +240,21 @@ test('a settlement is not built before the slot hash is final or for a proof of 
   await expect(settleEcvrfInstruction(changed.connection, pool, ticketAddress, proof)).rejects.toThrow(
     'Invalid RFC 9381 proof',
   );
+});
+
+test('an award is refused when the record holds another slot hash', async () => {
+  const settled = async (slotHash: string) => {
+    const { connection } = await rpc([settlement.slot]);
+    const { ticket, record, config } = await accounts(slotHash);
+    spyOn(connection, 'getMultipleAccountsInfoAndContext').mockResolvedValue({
+      context: { slot: settlement.slot },
+      value: [ticket, record, config],
+    });
+    spyOn(connection, 'getTransaction').mockImplementation(
+      async (signature: string) => (signature === settlement.signature ? delivery() : purchase()) as never,
+    );
+    return verifyEcvrfFinalizedAward(connection, admission, settlement);
+  };
+  expect((await settled(settlement.slotHash)).award.asset).toBe(settlement.asset);
+  await expect(settled('cc'.repeat(32))).rejects.toThrow('ECVRF delivery differs from finalized receipt');
 });

@@ -382,7 +382,7 @@ export async function readEcvrfSlotHash(sources, acceptedSlot, recorded) {
     const distinct = (values) => new Set(values).size === sources.length;
     if (sources.length < 2 ||
         !distinct(sources.map(({ name }) => name)) ||
-        !distinct(sources.map(({ connection }) => connection.rpcEndpoint)))
+        !distinct(sources.map(({ connection }) => new URL(connection.rpcEndpoint).href)))
         throw new RangeError('Compare at least two different RPC sources');
     integer(acceptedSlot);
     if (recorded !== undefined)
