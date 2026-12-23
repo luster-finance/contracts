@@ -50,6 +50,7 @@ function fixture() {
     /** RPC requests of the calls below. The history takes two. */
     requests: 0,
     recoveries: 0,
+    passes: 0,
     recovered: true,
     duringBalance: null as null | (() => void | Promise<void>),
     duringAlarm: null as null | (() => void),
@@ -78,7 +79,10 @@ function fixture() {
         clear: async () => void (s.alarm = null),
       },
       settler: {
-        advanceAll: async () => s.progress,
+        async advanceAll() {
+          s.passes++;
+          return s.progress;
+        },
         async recover() {
           s.recoveries++;
           return s.recovered;
@@ -606,6 +610,54 @@ test('an RPC without transaction history takes no reservation until it serves on
   expect((await service.reserve(request(1))).state).toBe('reserved');
 });
 
+test('an RPC that stops serving history closes a running worker within ten minutes', async () => {
+  for (const first of ['status', 'reserve'] as const) {
+    const { s, boot, request } = fixture();
+    const service = boot();
+    let calls = 0;
+    const ask = {
+      status: async () => (await service.status(pool)).state,
+      reserve: async () => (await service.reserve(request(++calls))).state,
+    };
+    expect(await ask.reserve()).toBe('reserved');
+    s.history = false;
+    s.now += 599_000;
+    expect([await ask.status(), await ask.reserve()]).toEqual(['open', 'reserved']);
+    s.now += 1_000;
+    // Whichever comes first finds it, and then neither accepts anything.
+    expect(await ask[first]()).toBe('unavailable');
+    s.now += 3_000;
+    expect([await ask.status(), await ask.reserve()]).toEqual(['unavailable', 'unavailable']);
+    s.history = true;
+    s.now += 60_000;
+    expect([await ask.reserve(), await ask.status()]).toEqual(['reserved', 'open']);
+  }
+});
+
+test('an accepted purchase continues after lost history has closed a running worker', async () => {
+  const { s, store, boot, save, settle, request } = fixture();
+  const service = boot();
+  expect((await service.reserve(request(1))).state).toBe('reserved');
+  s.history = false;
+  s.now += 600_000;
+  await save('ticket');
+  s.progress.set('ticket', { status: 'sent', purpose: 'settle', signature: 'settle-1' });
+  expect(await service.reserve(request(2))).toEqual({ state: 'unavailable' });
+  const { passes } = s;
+  await service.wake();
+  expect(s.passes).toBe(passes + 1);
+  expect(s.alarm).toBe(s.now + 3_000);
+  s.now += 3_000;
+  s.progress.clear();
+  await settle('ticket', 10);
+  await service.wake();
+  // It is judged as a settlement in time, so nothing stops the pool once the history is back.
+  expect([store.unjudged(), store.activeStops()]).toEqual([[], []]);
+  s.history = true;
+  s.now += 3_000;
+  expect((await service.reserve(request(3))).state).toBe('reserved');
+});
+
 test('a pending ticket without a job closes the pool after 72 slots, and its refund stops it', async () => {
   for (const [status, first] of [
     [{ status: 'unsupported', reason: 'not-sol-payment', acceptedSlot: accepted }, accepted],
@@ -995,12 +1047,12 @@ test('a reservation in a new process reads the slot itself', async () => {
 });
 
 test('ten open pages cost no more requests than one', async () => {
-  /** One day of pages that each ask every five seconds, in pairs at the same moment. */
-  async function day(pages: number, restarts: boolean) {
+  /** Two hours of pages that each ask every five seconds, in pairs at the same moment. */
+  async function requests(pages: number, restarts: boolean) {
     const { s, boot } = fixture();
     let service = boot();
     let failed = 0;
-    for (let at = 0; at < DAY * 1_000; at += 5_000)
+    for (let at = 0; at < 2 * 3_600_000; at += 5_000)
       for (let page = 0; page < pages; page += 2) {
         s.now = start * 1_000 + at + page * 500;
         if (restarts) service = boot();
@@ -1011,9 +1063,9 @@ test('ten open pages cost no more requests than one', async () => {
     return s.requests;
   }
   for (const restarts of [false, true]) {
-    const [one, ten] = [await day(1, restarts), await day(10, restarts)];
-    if (process.env.SHOW_REQUESTS) console.log({ restarts, one, ten });
+    const [one, ten] = [await requests(1, restarts), await requests(10, restarts)];
     expect(ten).toBe(one);
-    expect(one).toBeLessThan(1_000);
+    // 24 balances and 12 checks of four requests: 864 in a day.
+    expect(one).toBe(72);
   }
-}, 30_000);
+});

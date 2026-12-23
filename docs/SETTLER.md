@@ -27,7 +27,7 @@ The limit of 30 counts all buyers together from the start of each minute, and a 
 
 After a failed read, calls answer `unavailable` for three seconds without another one. Reservations share one balance for ten seconds. The slot is read only when the last reading cannot show whether a purchase is older than 72 slots.
 
-`status` can be called by everyone, and an idle Durable Object loses its memory. It therefore uses saved reads: the balance for five minutes, and the check of the cluster, the pool and the history for ten. An RPC that fails can thus still show as `open` for that time. A reservation never relies on them and answers `unavailable`. After repeated failures the pause of `status` doubles up to one minute. A deployment with another RPC, fee payer, cluster, deployment ID or prover key discards the saved reads.
+`status` can be called by everyone, and an idle Durable Object loses its memory. It therefore uses saved reads: the balance for five minutes, and the check of the cluster, the pool and the history for ten. An RPC that fails can thus still show as `open` for that time. A reservation never relies on them. While its process runs, it reuses a balance for ten seconds and the check for ten minutes. When a read fails, it answers `unavailable`. If only the history stops, new reservations thus end within ten minutes, and accepted purchases continue. After repeated failures the pause of `status` doubles up to one minute. A deployment with another RPC, fee payer, cluster, deployment ID or prover key discards the saved reads.
 
 The 30,000 lamports cover two transactions each for settlement, refund and claim at 5,000 lamports. If you raise the priority fee, change `PURCHASE_RESERVE` in [settler/guard.ts](../settler/guard.ts) to 6 × (5,000 + `PRIORITY_FEE_MAX_LAMPORTS`). With a unit price above 0 and a smaller reserve, reservations are refused and nothing is settled. Refunds and claims continue.
 
@@ -59,6 +59,7 @@ One settled purchase makes 49 requests, counted in [settlement.harness.ts](../se
 | Most expensive                       | 30,000, for two transactions each    |
 
 A settlement that expires without a readable status counts as paid. After two, only the refund follows. A refund or claim that expires is always repeated, because lost sends alone must not hold back the buyer's money. Its fees stay limited: the contract allows a refund while the ticket is pending and a claim while it is unclaimed. One that passed its preflight therefore fails on chain only after another one succeeded, and then nothing is repeated.
+
 **Remaining risk.** If the RPC keeps reporting a false preflight, the transactions fail on chain and their status stays unreadable, each repeat costs a fee. The wait between them doubles from 10 seconds to 10 minutes, so this costs up to 65,000 lamports in the first hour and 710,000 in 24 hours, by calculation. The 500,000 lamports above the minimum would last about 17 hours. This is accepted on Devnet: nothing is paid twice, new purchases are refused meanwhile, and anyone can send the refund and the claim. Decide again before another cluster.
 
 ### Purchases from a full balance

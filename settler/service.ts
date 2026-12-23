@@ -30,7 +30,8 @@ const SCAN_INTERVAL = 50 * 60;
  * memory after about ten seconds, so a status uses saved reads. A reservation uses only those of its process.
  */
 const STATUS_BALANCE_AGE_MS = 5 * 60_000;
-const STATUS_TARGET_AGE_MS = 10 * 60_000;
+/** The cluster and the pool stay the same, but an RPC can stop serving history. Also for reservations. */
+const TARGET_AGE_MS = 10 * 60_000;
 /** Reservations share a balance this long. Only this worker spends from the wallet, and it counts its fees. */
 const RESERVATION_BALANCE_AGE_MS = 10_000;
 /** After a failed read, nothing is read again for new calls this long. For a status it doubles every time. */
@@ -133,7 +134,7 @@ export function drillOf(store: PoolStore, drill: Ports['config']['drill'], purch
 export function createPoolService(ports: Ports) {
   const { pool, store, clock, settler, chain, config, report } = ports;
   const seconds = () => Math.floor(clock.now() / 1_000);
-  let rightTarget = false;
+  let targetAt = 0;
   let writing = false;
   let announced = false;
   let pausedUntil = 0;
@@ -383,12 +384,14 @@ export function createPoolService(ports: Ports) {
     return at ? { value: store.number('balanceValue'), at, finished: store.number('balanceFinished') } : null;
   };
 
-  /** The pool registers both values once, and a check for every reservation would double its requests. */
+  /** A check for every reservation would double its requests. */
   const readTarget = shared(async () => {
     const cluster = await chain.rightCluster();
     const registered = cluster && (await chain.rightPool());
-    rightTarget = registered && (await chain.servesHistory());
-    if (rightTarget) return store.setNumber('targetAt', clock.now());
+    const right = registered && (await chain.servesHistory());
+    targetAt = right ? clock.now() : 0;
+    store.setNumber('targetAt', targetAt);
+    if (right) return;
     pause();
     report({ code: registered ? 'no-history' : cluster ? 'wrong-pool-config' : 'wrong-cluster' });
   });
@@ -431,10 +434,9 @@ export function createPoolService(ports: Ports) {
     if (ports.limited() || clock.now() < pausedUntil) return unavailable;
     const forStatus = requestId === undefined;
     if (forStatus && clock.now() < store.number('statusRetryAt')) return unavailable;
-    const checked = forStatus && clock.now() < store.number('targetAt') + STATUS_TARGET_AGE_MS;
-    if (!rightTarget && !checked) {
+    if (clock.now() >= (forStatus ? store.number('targetAt') : targetAt) + TARGET_AGE_MS) {
       await readTarget();
-      if (!rightTarget) return unavailable;
+      if (!targetAt) return unavailable;
     }
     if (config.drill && !store.knowsDrill(config.drill.number))
       store.openDrill(config.drill.number, await chain.finalizedSlot());
