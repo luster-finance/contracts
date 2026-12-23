@@ -160,8 +160,19 @@ A purchase and a refund always come first. A winner's claim waits in its own que
 
 - **Requests of the day.** The requests used so far + 8 for this pass + 2,750 for reservations + 200 for each unfinished purchase or waiting refund + 9,847 × the rest of the UTC day fit into the 10,000. The 9,847 are the largest day in [the table below](#unused-reservations): pauses, 48 purchases, feed refused.
 - **Requests for winners.** All their claims, repeats, checks and scans take at most 180 requests in one UTC day.
-- **Balance.** The fee payer keeps 329,600 + 285,000 + 30,000 for each unfinished purchase or waiting refund after the fee of 5,000. For one claim that is 619,600 lamports.
-- **One at a time.** The transaction of the previous claim has ended.
+- **Balance.** The fee payer keeps 329,600 + 285,000 + 30,000 for each unfinished purchase or waiting refund after the fee of 5,000. For one claim that is 619,600 lamports. Each other claim whose sent transaction may still charge its fee adds 5,000.
+- **One at a time.** The transaction of the previous claim has ended, or could not be read.
+
+**No claim is sent in the first hours of a UTC day.** The first condition holds back requests for the rest of the day, so claims move to its later part. With `r` requests used and `u` unfinished purchases or waiting refunds, the first one can go 24 × (2,605 + `r` + 200 × `u`) ÷ 9,847 hours after midnight UTC:
+
+| Used so far, nothing unfinished | First claim at the earliest |
+| --- | --- |
+| 0 | 6:21 UTC, 15:21 JST |
+| 1,000 | 8:48 UTC, 17:48 JST |
+| 2,000 | 11:14 UTC, 20:14 JST |
+| 48 purchases evenly spread, in the 24-hour model | 20:04 UTC, 5:04 JST |
+
+Only when there is room does a claim follow its purchase within 8 to 15 seconds, against the target of 60. The 9 seconds measured in [settlement.harness.ts](../settler/settlement.harness.ts) used `RPC_DAILY_REQUESTS=13000`, so that there is room at every hour. The running worker has 10,000.
 
 | Winner's claim | Requests |
 | --- | --- |
@@ -179,9 +190,9 @@ With nine unpaid wins at the start, the 24-hour model gives:
 | pauses, 48 purchases, feed refused | 35, 35 | 9847, 9847 | 0 | 0 |
 | a quiet day after the previous one | - | - | 29 | 174 |
 
-On a full day nothing is paid, and the wins wait. They are paid in the order of their purchases once a day has room. Without room, or when the RPC fails, the worker looks again after five minutes. With too little balance, or when the RPC refuses the scan, it looks again after an hour. A claim that fails is logged as `failed` and tried again after 10 seconds, then after twice the time, up to six hours. It never stops the pool. When the oldest win has waited for more than 48 hours, `winner-claims-overdue` with `count` and `oldestAt` appears once a UTC day. Anyone can send `ClaimPayment` by hand meanwhile.
+On a full day nothing is paid, and the wins wait. They are paid in the order of their purchases once a day has room. Without room, or when the RPC fails, the worker looks again after five minutes. A win that cannot be read waits by itself for five minutes, then twice as long each time, up to 90 minutes, and the next win goes first meanwhile. With too little balance, or when the RPC refuses the scan, it looks again after an hour. A claim that fails is logged as `failed` and tried again after 10 seconds, then after twice the time, up to six hours. It never stops the pool. When the oldest win has waited for more than 48 hours, `winner-claims-overdue` with `count` and `oldestAt` appears once a UTC day. Anyone can send `ClaimPayment` by hand meanwhile.
 
-**A refund that the buyer's account refuses.** An empty account cannot receive a principal below the rent-exempt minimum. If a claim fails with `InsufficientFundsForRent` and the error names the buyer's account, the worker logs `refund-claim-deferred` and tries again every 90 minutes. It counts no failure and adds no `limit` stop. The `refunded` stop of the refund itself stays as before. `RESUME_STOP` ends it, and the refund keeps waiting without another stop. If the error names another account or none, it counts as a failure as before. The limit of 180 requests does not apply to refunds.
+**A refund that the buyer's account refuses.** An empty account cannot receive a principal below the rent-exempt minimum. If a claim fails with `InsufficientFundsForRent` and the error names the buyer's account, the worker logs `refund-claim-deferred` and tries again every 90 minutes. It counts no failure and adds no `limit` stop. The `refunded` stop of the refund itself stays as before. `RESUME_STOP` ends it, and the refund keeps waiting without another stop. If the error names another account or none, it counts as a failure as before. The limit of 180 requests does not apply to refunds. While the RPC fails, the same waits of five to 90 minutes apply, so two hours without the RPC cost at most 55 requests for each refund.
 
 #### Unused reservations
 
@@ -341,8 +352,9 @@ This version replaces the one of `caef77b`, `dfed09c` or `e60998a` on the same s
 4. Make two test purchases, the second one within 120 seconds of the first, while its reservation still counts. A quote of web lasts 90 seconds, and its reservation 30 seconds longer. Both are settled within 48 slots, as in step 13 above, and their records are published.
 5. As the last step, rehearse one refund with a new number in [`REFUND_DRILL`](#refund-drill) and `D`, because the repeats of refunds and claims have changed. The ticket is refunded and claimed once each, and the pool stops with `refunded`. Then empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and run `D`. `status` answers `open`.
 6. Check the feed once. Keep one reservation open without buying, with a new quote every 100 seconds. With `h` hours since midnight UTC, `watch-saving` appears after about (200 + 120 × `h`) ÷ 18 minutes, so shortly after midnight UTC it is about 11 minutes. `feed-open` follows within ten seconds. If `feed-lost` with `transport` follows instead, the pool still works, with the limits of [the rows without a feed](#unused-reservations). Then make one purchase. It is settled within 48 slots.
+7. Confirm one claim, not before [the time that the requests of the day allow](#winner-proceeds): 6:21 UTC (15:21 JST) at the earliest, 8:48 UTC (17:48 JST) after 1,000 requests, 11:14 UTC (20:14 JST) after 2,000. Until then an unpaid win is no fault. From then on the oldest win is paid first, and its finalized ticket shows `claimed`. If the day has no room, look again on the next one. `winner-claims-overdue` reports a win that has waited for more than 48 hours.
 
-**To go back,** run `D` from the checkout of the version before, with its own `settler/wrangler.jsonc` and the present values. The new version only adds the columns `claim_state`, `claim_at`, `claim_since` and `claim_fee` to `jobs`, and entries to `numbers`. The older ones ignore both. Open purchases, reservations, stops and the count of the day continue. The version before sends no winner's claim, and it tries a waiting refund again as an ordinary claim. When this version returns, it queues the wins that were settled meanwhile. A payment that is final stays final.
+**To go back,** run `D` from the checkout of the version before, with its own `settler/wrangler.jsonc` and the present values. The new version only adds the columns `claim_state`, `claim_at`, `claim_since`, `claim_fee` and `claim_failures` to `jobs`, and entries to `numbers`. The older ones ignore both. Open purchases, reservations, stops and the count of the day continue. The version before sends no winner's claim, and it tries a waiting refund again as an ordinary claim. When this version returns, it queues the wins that were settled meanwhile. A payment that is final stays final.
 
 #### Check the feed
 
