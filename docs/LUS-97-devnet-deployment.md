@@ -77,11 +77,12 @@ git rev-parse HEAD
 
 `justfile` loads `.env` into every command it starts. Always use `just --no-dotenv` in this clone, which overrides that setting. Bun reads `.env` itself when a script needs the payer, so run the scripts below directly.
 
-Put Agave 4.4.2 first in `PATH` for this shell only, and build in that clone:
+Every shell that builds, runs localnet or deploys needs Agave 4.4.2 first in `PATH`. Set it for that shell only, and continue only if both `solana` and `solana-test-validator` report 4.4.2. Build in that clone:
 
 ```sh
 ulimit -c 0
 solana --version
+solana-test-validator --version
 just --no-dotenv build
 shasum -a 256 target/deploy/gacha.so
 stat -f %z target/deploy/gacha.so
@@ -118,9 +119,12 @@ This reads the live collection, 100 names and 11 images. The inventory hash must
 
 Record a finalized slot first. An indexer for this deployment starts there, because Gacha is new and Marketplace is not deployed on Devnet. If Marketplace exists by then, start at [its initialization](INDEXING.md#cursor-recovery-and-rollout) instead.
 
-In the shell that has the two paths:
+In the shell that has the two paths, record the output of the first three commands with the deployment. Both versions must be 4.4.2:
 
 ```sh
+date
+solana --version
+solana-test-validator --version
 bun scripts/deploy-gacha.ts deploy <approved SHA-256>
 ```
 
