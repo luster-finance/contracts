@@ -1476,10 +1476,10 @@ pub fn upgrade_rehearsal(net: &Localnet) {
     began = Instant::now();
     // The weighted pool has a longer deadline so the pre-update draw can still be delivered.
     let prior_win = deliver(net, &prior_order, &weighted_ticket);
-    let prior_proof = prior_order.capture_proof(net);
+    let prior_proof = prior_order.capture_proof(net, &weighted_tx.signature);
     claim(net, prior_order.receipt, token, &prior_win, false);
     let fixed_refund = fixed.refund(net, &fixed_ticket, false);
-    let fixed_proof = fixed.capture_proof(net);
+    let fixed_proof = fixed.capture_proof(net, &fixed_tx.signature);
     claim(net, fixed.receipt, Currency::Sol, &fixed_refund, true);
     phase(
         "refund, deliver and claim purchases admitted before the upgrade",
@@ -1489,17 +1489,17 @@ pub fn upgrade_rehearsal(net: &Localnet) {
     began = Instant::now();
     let trial_expiry = chain_time(net, "confirmed") + 45;
     let trial = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, trial_expiry);
-    let (_, ticket) = admit(net, &trial);
+    let (purchase, ticket) = admit(net, &trial);
     let won = deliver(net, &trial, &ticket);
-    let won_proof = trial.capture_proof(net);
+    let won_proof = trial.capture_proof(net, &purchase.signature);
     claim(net, trial.receipt, Currency::Sol, &won, false);
     phase("trial fixed SOL purchase, win and claim", began);
     began = Instant::now();
     let expiry = chain_time(net, "confirmed") + 45;
     let trial_refund = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, expiry);
-    let (_, ticket) = admit(net, &trial_refund);
+    let (purchase, ticket) = admit(net, &trial_refund);
     let outcome = trial_refund.refund(net, &ticket, false);
-    let refunded_proof = trial_refund.capture_proof(net);
+    let refunded_proof = trial_refund.capture_proof(net, &purchase.signature);
     assert!(outcome.slot >= ticket.deadline_slot);
     phase("trial fixed SOL refund", began);
 
@@ -1565,7 +1565,7 @@ pub fn upgrade_rehearsal(net: &Localnet) {
     );
     let prior_restored = net.sdk_output(
         "ecvrf restore proof",
-        json!({"receipt":prior_order.receipt.to_string()}),
+        json!({"receipt":prior_order.receipt.to_string(),"purchaseSignature":weighted_tx.signature}),
     );
     assert_eq!(prior_restored, prior_proof);
     let mismatched = Order::with_nonce(
