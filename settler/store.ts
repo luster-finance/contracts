@@ -1,5 +1,5 @@
 import type { CheckStore, SlotHashReading } from '../scripts/ecvrf-check';
-import type { SettlementJob } from '../scripts/ecvrf-settlement';
+import type { ClaimState, SettlementJob } from '../scripts/ecvrf-settlement';
 import type { SettlementStore } from '../scripts/ecvrf-settler';
 import type { StopReason } from './api';
 import { RESERVATION_GRACE } from './guard';
@@ -68,6 +68,15 @@ export function createPoolStore(storage: SqlStorageHost) {
   const all = <T>(query: string, ...bindings: (string | number | null)[]) =>
     storage.sql.exec(query, ...bindings).toArray() as T[];
   for (const statement of schema.split(';')) if (statement.trim()) all(statement);
+  storage.transactionSync(() => {
+    const columns = new Set(all<{ name: string }>('PRAGMA table_info(jobs)').map(({ name }) => name));
+    if (!columns.has('claim_state')) all('ALTER TABLE jobs ADD COLUMN claim_state TEXT');
+    if (!columns.has('claim_at')) all('ALTER TABLE jobs ADD COLUMN claim_at INTEGER');
+    all(`UPDATE jobs SET claim_state = 'pending', claim_at = 0
+         WHERE finished = 1 AND outcome = 'settled' AND claim_state IS NULL`);
+    all(`UPDATE jobs SET claim_state = 'done', claim_at = NULL
+         WHERE finished = 1 AND outcome = 'refunded' AND claim_state IS NOT 'done'`);
+  });
 
   const read = (name: string) =>
     all<{ value: number }>('SELECT value FROM numbers WHERE name = ?', name)[0]?.value ?? 0;
@@ -87,15 +96,24 @@ export function createPoolStore(storage: SqlStorageHost) {
     all<{ ticket: string }>(`SELECT ticket FROM jobs WHERE ${where} ORDER BY rowid`).map(
       ({ ticket }) => ticket,
     );
+  const unfinished = "finished = 0 AND claim_state IS NOT 'deferred_zero_balance'";
 
   const settlement: SettlementStore = {
     async load(ticket) {
-      const [row] = all<{ job: string }>('SELECT job FROM jobs WHERE ticket = ?', ticket);
-      return row ? (JSON.parse(row.job) as SettlementJob) : null;
+      const [row] = all<{ job: string; claim_state: ClaimState | null }>(
+        'SELECT job, claim_state FROM jobs WHERE ticket = ?',
+        ticket,
+      );
+      if (!row) return null;
+      const job = JSON.parse(row.job) as SettlementJob;
+      return row.claim_state ? { ...job, claimState: row.claim_state } : job;
     },
-    async save(next) {
+    async save(next, { recoveredWin = false } = {}) {
       const saved = storage.transactionSync(() => {
-        const [row] = all<{ revision: number }>('SELECT revision FROM jobs WHERE ticket = ?', next.ticket);
+        const [row] = all<{ revision: number; accepted_slot: number }>(
+          'SELECT revision, accepted_slot FROM jobs WHERE ticket = ?',
+          next.ticket,
+        );
         if ((row?.revision ?? 0) !== next.revision - 1) return false;
         if (!row && next.drill !== null) {
           // One drill number withholds one settlement, even when two workers see two purchases.
@@ -107,18 +125,24 @@ export function createPoolStore(storage: SqlStorageHost) {
           if (!taken) return false;
         }
         const halted = Object.values(next.failures).some((failures) => failures.halted !== null);
+        const claimAt = next.claimState && next.claimState !== 'done' ? next.retryAt : null;
         all(
-          `INSERT INTO jobs (ticket, revision, finished, outcome, halted, accepted_slot, job)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO jobs (ticket, revision, finished, outcome, halted, accepted_slot, job, claim_state,
+                             claim_at, judged)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (ticket) DO UPDATE SET revision = excluded.revision, finished = excluded.finished,
-             outcome = excluded.outcome, halted = excluded.halted, job = excluded.job`,
+             outcome = excluded.outcome, halted = excluded.halted, job = excluded.job,
+             claim_state = excluded.claim_state, claim_at = excluded.claim_at`,
           next.ticket,
           next.revision,
           Number(next.finished),
           next.outcome,
           Number(halted),
-          next.purchase.acceptedSlot,
+          row?.accepted_slot ?? next.purchase.acceptedSlot,
           JSON.stringify(next),
+          next.claimState ?? null,
+          claimAt,
+          Number(recoveredWin),
         );
         return true;
       });
@@ -126,7 +150,7 @@ export function createPoolStore(storage: SqlStorageHost) {
       if (saved) await storage.sync();
       return saved;
     },
-    unfinished: async () => tickets('finished = 0'),
+    unfinished: async () => tickets(unfinished),
   };
 
   const checks: Omit<CheckStore, 'publish'> = {
@@ -168,16 +192,25 @@ export function createPoolStore(storage: SqlStorageHost) {
 
     countUnfinished: () =>
       all<{ n: number }>(
-        'SELECT (SELECT count(*) FROM jobs WHERE finished = 0) + (SELECT count(*) FROM unsaved) AS n',
+        `SELECT (SELECT count(*) FROM jobs WHERE ${unfinished}) + (SELECT count(*) FROM unsaved) AS n`,
       )[0].n,
-    /** Tickets that will cost nothing more. */
+    /** Deliveries and completed refunds, for the balance cache. */
     countFinished: () => all<{ n: number }>('SELECT count(*) AS n FROM jobs WHERE finished = 1')[0].n,
+    countPendingClaims: () =>
+      all<{ n: number }>("SELECT count(*) AS n FROM jobs WHERE claim_state = 'pending'")[0].n,
+    nextClaimAt: () => all<{ at: number | null }>('SELECT min(claim_at) AS at FROM jobs')[0].at,
+    dueClaims: (now: number) =>
+      all<{ ticket: string }>(
+        `SELECT ticket FROM jobs WHERE claim_at <= ?
+       ORDER BY CASE claim_state WHEN 'deferred_zero_balance' THEN 0 ELSE 1 END, accepted_slot, rowid`,
+        now,
+      ).map(({ ticket }) => ticket),
     /** Tickets with a final outcome that has not been compared with the stop conditions. */
     unjudged: () => tickets('outcome IS NOT NULL AND judged = 0'),
     /** Unfinished tickets on which a purpose stopped, and no open `limit` incident. */
     unreportedHalts: () =>
       tickets(
-        `finished = 0 AND halted = 1 AND NOT EXISTS (SELECT 1 FROM stops WHERE stops.ticket = jobs.ticket
+        `${unfinished} AND halted = 1 AND NOT EXISTS (SELECT 1 FROM stops WHERE stops.ticket = jobs.ticket
            AND reason = 'limit' AND resumed_at IS NULL)`,
       ),
     /** Tickets with a final outcome and no public record. */

@@ -127,8 +127,14 @@ export function classifySendError(error: unknown): SendResult {
   const custom = /custom program error: 0x([0-9a-f]{1,8})\b/.exec(message);
   if (custom) return { status: 'rejected', reason: customError(Number.parseInt(custom[1], 16)) };
   if (/blockhash not found/i.test(message)) return { status: 'rejected', reason: 'BlockhashNotFound' };
-  if (/insufficient funds for rent/i.test(message))
-    return { status: 'rejected', reason: 'InsufficientFundsForRent' };
+  if (/insufficient funds for rent/i.test(message)) {
+    const account = /account \((\d{1,3})\) with insufficient funds for rent/i.exec(message)?.[1];
+    return {
+      status: 'rejected',
+      reason: 'InsufficientFundsForRent',
+      ...(account && { rentAccountIndex: Number(account) }),
+    };
+  }
   if (/insufficient|no record of a prior credit/i.test(message))
     return { status: 'rejected', reason: 'InsufficientFunds' };
   return { status: 'rejected', reason: 'PreflightFailure' };
@@ -188,6 +194,8 @@ export type RelayerChain = SettlementChain &
     /** Whether the settling RPC serves transactions. A purchase whose transaction is unreadable cannot be settled. */
     servesHistory(): Promise<boolean>;
     feePayerBalance(): Promise<number>;
+    /** Finalized fixed-pool SOL wins whose proceeds are still in escrow. */
+    unclaimedWins(): Promise<string[]>;
   };
 
 /** Variants of the upgradeable loader's instruction, by their u32 tag. */
@@ -281,6 +289,23 @@ export function connectEcvrfChain(options: Options): RelayerChain {
     return settleEcvrfInstruction(reader, feePayer.publicKey, ticket, proof);
   }
 
+  async function unclaimed(state: 'Won' | 'Refunded') {
+    const filters = [
+      { memcmp: { ...coder.memcmp('ticket', poolAddress.toBuffer()) } },
+      { memcmp: { offset: claimedOffset, bytes: bs58.encode([0, state === 'Won' ? 1 : 2]) } },
+    ];
+    if (state === 'Won')
+      filters.push({ memcmp: { offset: paymentMintOffset, bytes: nativeMint.toBase58() } });
+    const accounts = await rpc(
+      connection.getProgramAccounts(gachaProgram, {
+        commitment: 'finalized',
+        dataSlice: { offset: 0, length: 0 },
+        filters,
+      }),
+    );
+    return accounts.map(({ pubkey }) => pubkey.toBase58());
+  }
+
   return {
     rightCluster,
     feePayerBalance: () => rpc(connection.getBalance(feePayer.publicKey, 'confirmed')),
@@ -368,14 +393,14 @@ export function connectEcvrfChain(options: Options): RelayerChain {
       return new Map(
         signatures.flatMap((signature, i) => {
           const status = value[i];
-          return status
-            ? [
-                [
-                  signature,
-                  { slot: status.slot, error: status.err === null ? null : landedReason(status.err) },
-                ],
-              ]
-            : [];
+          if (!status) return [];
+          const { err, slot } = status;
+          const error = err === null ? null : landedReason(err);
+          const rent = (err as { InsufficientFundsForRent?: { account_index?: unknown } } | null)
+            ?.InsufficientFundsForRent?.account_index;
+          return [
+            [signature, { slot, error, ...(Number.isInteger(rent) && { rentAccountIndex: rent as number }) }],
+          ];
         }),
       );
     },
@@ -391,20 +416,8 @@ export function connectEcvrfChain(options: Options): RelayerChain {
       return pool.queue[pool.settled]?.toBase58() ?? null;
     },
 
-    async unclaimedRefunds() {
-      const { claimedOffset, unclaimedRefund } = refundFilter;
-      const accounts = await rpc(
-        connection.getProgramAccounts(gachaProgram, {
-          commitment: 'finalized',
-          dataSlice: { offset: 0, length: 0 },
-          filters: [
-            { memcmp: { ...coder.memcmp('ticket', poolAddress.toBuffer()) } },
-            { memcmp: { offset: claimedOffset, bytes: unclaimedRefund } },
-          ],
-        }),
-      );
-      return accounts.map(({ pubkey }) => pubkey.toBase58());
-    },
+    unclaimedWins: () => unclaimed('Won'),
+    unclaimedRefunds: () => unclaimed('Refunded'),
 
     async build(purpose, purchase, { fromSlot, alternate, admission }) {
       if (!(await rightCluster())) throw new BuildFailure('WrongCluster');
@@ -428,12 +441,18 @@ export function connectEcvrfChain(options: Options): RelayerChain {
       const signed = await feePayer.signTransaction(transaction);
       if (!signed.signature || !signed.serializeMessage().equals(message))
         throw new BuildFailure('FeePayerRejected');
+      const buyerIndex =
+        purpose === 'claim'
+          ? signed.compileMessage().accountKeys.findIndex((key) => key.toBase58() === purchase.buyer)
+          : -1;
       return {
         signature: bs58.encode(signed.signature),
         transaction: signed.serialize().toString('base64'),
         lastValidBlockHeight: value.lastValidBlockHeight,
         // A node behind the slot after the admission cannot read the slot hash in preflight.
-        minContextSlot: Math.max(context.slot, purchase.acceptedSlot + 1),
+        minContextSlot:
+          purpose === 'settle' ? Math.max(context.slot, purchase.acceptedSlot + 1) : context.slot,
+        ...(buyerIndex > 0 && { buyerIndex }),
       };
     },
 
@@ -514,8 +533,6 @@ export function connectEcvrfChain(options: Options): RelayerChain {
   };
 }
 
-/** `Ticket.claimed` false and then `TicketState::Refunded`, at their fixed place in the account. */
-const refundFilter = {
-  claimedOffset: 8 + 32 + 32 + 16 + 1 + 8 + 32 + 32 + 8 + 32 + 8 + 32,
-  unclaimedRefund: bs58.encode([0, 2]),
-};
+/** Fixed fields of the Ticket account. `claimed` is followed by the TicketState discriminant. */
+const paymentMintOffset = 8 + 32 + 32 + 16 + 1 + 8 + 32 + 32 + 8;
+const claimedOffset = paymentMintOffset + 32 + 8 + 32;
