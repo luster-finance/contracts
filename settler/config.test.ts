@@ -1,0 +1,144 @@
+import { expect, test } from 'bun:test';
+import { publicKeyFromSeed, verifyVRF } from '@collectorcrypt/ecvrf';
+import { Keypair } from '@solana/web3.js';
+import bs58 from 'bs58';
+import clusters from '../client/clusters.json';
+import { ecvrfInput } from '../client/gacha.mjs';
+import { recordPublisher, stateKey, stateWriter, type PublicBucket } from './checks';
+import { ConfigError, readConfig, readProverCheck, type Settings } from './config';
+import { createProverCheck, proverCheckMessage, verifyProverCheck } from './prover-check';
+
+const feePayer = Keypair.fromSeed(Buffer.alloc(32, 9));
+const proverSeed = Buffer.alloc(32, 79);
+const publicKey = Buffer.from(publicKeyFromSeed(proverSeed)).toString('hex');
+const devnet = clusters.devnet.genesisHash;
+const mainnet = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
+const buyer = feePayer.publicKey.toBase58();
+const env: Settings = {
+  SETTLER_FEE_PAYER_KEY: bs58.encode(feePayer.secretKey),
+  ECVRF_PROVER_SEED: proverSeed.toString('hex'),
+  SOLANA_RPC_URLS: 'https://api.devnet.solana.com',
+  SETTLER_FEE_PAYER_ADDRESS: feePayer.publicKey.toBase58(),
+  ECVRF_PUBLIC_KEY: publicKey,
+  ECVRF_DEPLOYMENT_ID: 'a1'.repeat(32),
+  SOLANA_GENESIS_HASH: devnet,
+  RPC_NAMES: 'solana-public',
+  PRIORITY_FEE_MAX_LAMPORTS: '0',
+  PRIORITY_FEE_DAILY_LAMPORTS: '0',
+};
+function failing(changes: Settings) {
+  try {
+    readConfig({ ...env, ...changes });
+    return null;
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    for (const value of Object.values(changes))
+      if (value && value.length > 3) expect(Bun.inspect(error)).not.toContain(value);
+    return error.setting;
+  }
+}
+
+test('one pasted public URL is enough, and later URLs need a name each', () => {
+  const config = readConfig(env);
+  expect(config.sources).toEqual([{ url: 'https://api.devnet.solana.com', name: 'solana-public' }]);
+  expect(config.priorityFee).toEqual({ unitPrice: 0, unitLimit: 200_000, maxLamports: 0, dailyLamports: 0 });
+  expect(config).toMatchObject({ manualStop: false, drill: null, resumeStop: '' });
+  const two = readConfig({
+    ...env,
+    SOLANA_RPC_URLS: ' https://a.example/?api-key=x\n',
+    CHECK_RPC_URLS: 'https://b.example',
+    RPC_NAMES: 'helius onfinality',
+  });
+  expect(two.sources.map(({ name }) => name)).toEqual(['helius', 'onfinality']);
+});
+
+test('the fee payer key is read as base58 or as a keypair file', () => {
+  const file = JSON.stringify([...feePayer.secretKey]);
+  expect(readConfig({ ...env, SETTLER_FEE_PAYER_KEY: file }).feePayer.publicKey).toEqual(feePayer.publicKey);
+});
+
+test('a missing or wrong setting is named without its value', () => {
+  for (const name of Object.keys(env)) expect(failing({ [name]: '' })).toBe(name);
+  expect(failing({ ECVRF_PROVER_SEED: 'secret-seed-value' })).toBe('ECVRF_PROVER_SEED');
+  expect(failing({ SETTLER_FEE_PAYER_KEY: '[1,2,3,4,5]' })).toBe('SETTLER_FEE_PAYER_KEY');
+  expect(failing({ SETTLER_FEE_PAYER_ADDRESS: publicKey })).toBe('SETTLER_FEE_PAYER_ADDRESS');
+  expect(failing({ ECVRF_PUBLIC_KEY: 'ab'.repeat(32) })).toBe('ECVRF_PUBLIC_KEY');
+  expect(failing({ SOLANA_RPC_URLS: 'http://rpc.example/?api-key=x' })).toBe('SOLANA_RPC_URLS');
+  expect(failing({ SOLANA_RPC_URLS: 'https://user:pass@rpc.example' })).toBe('SOLANA_RPC_URLS');
+  expect(failing({ SOLANA_RPC_URLS: 'not a url' })).toBe('SOLANA_RPC_URLS');
+  expect(failing({ CHECK_RPC_URLS: 'https://b.example' })).toBe('RPC_NAMES');
+  expect(failing({ CHECK_RPC_URLS: env.SOLANA_RPC_URLS })).toBe('CHECK_RPC_URLS');
+  expect(failing({ RPC_NAMES: 'https://rpc.example' })).toBe('RPC_NAMES');
+  expect(failing({ PRIORITY_FEE_UNIT_PRICE: '-1' })).toBe('PRIORITY_FEE_UNIT_PRICE');
+  expect(failing({ MANUAL_STOP: 'yes' })).toBe('MANUAL_STOP');
+});
+
+test('a refund drill is refused outside Devnet and a local validator', () => {
+  const drill = { REFUND_DRILL: `3:${buyer}` };
+  expect(readConfig({ ...env, ...drill }).drill).toEqual({ number: 3, buyer });
+  const local = { SOLANA_GENESIS_HASH: buyer, SOLANA_RPC_URLS: 'http://127.0.0.1:8899' };
+  expect(readConfig({ ...env, ...drill, ...local }).drill).toEqual({ number: 3, buyer });
+  for (const genesis of [mainnet, clusters.testnet.genesisHash, buyer])
+    expect(failing({ ...drill, SOLANA_GENESIS_HASH: genesis })).toBe('REFUND_DRILL');
+  // A local URL does not turn a public cluster into a local one.
+  expect(failing({ ...drill, ...local, SOLANA_GENESIS_HASH: mainnet })).toBe('REFUND_DRILL');
+  for (const value of [buyer, `0:${buyer}`, '3:', '3:not-an-address', `3:${buyer}:4`])
+    expect(failing({ REFUND_DRILL: value })).toBe('REFUND_DRILL');
+  // Without the setting, every cluster starts.
+  expect(readConfig({ ...env, SOLANA_GENESIS_HASH: mainnet }).drill).toBeNull();
+});
+
+test('the prover check proves its number for the stored seed only', () => {
+  const { number, proof, ...shown } = createProverCheck(proverSeed, '12');
+  expect(shown.publicKey).toBe(publicKey);
+  expect(verifyProverCheck(publicKey, number, proof)).toBe(true);
+  expect(verifyProverCheck(publicKey, '13', proof)).toBe(false);
+  const other = Buffer.from(publicKeyFromSeed(Buffer.alloc(32, 1))).toString('hex');
+  expect(verifyProverCheck(other, number, proof)).toBe(false);
+  for (const wrong of ['', 'zz', proof.slice(2), `${proof}00`])
+    expect(verifyProverCheck(publicKey, number, wrong)).toBe(false);
+  expect(readProverCheck({})).toBeNull();
+  expect(readProverCheck({ PROVER_CHECK: '12' })).toBe('12');
+  for (const value of ['0', '-1', 'ab'.repeat(32), '1 2'])
+    expect(() => readProverCheck({ PROVER_CHECK: value })).toThrow(ConfigError);
+});
+
+test('no check message can be the input of a draw', () => {
+  const input = ecvrfInput('ab'.repeat(32), 'cd'.repeat(32));
+  expect(input).toHaveLength(32);
+  for (const number of ['1', '9999999999999999'])
+    expect(proverCheckMessage(number).length).toBeGreaterThan(input.length);
+  // Neither the hash itself nor its hexadecimal form is a valid number.
+  expect(() => proverCheckMessage(input.toString('hex'))).toThrow();
+  const { proof } = createProverCheck(proverSeed, '1');
+  expect(verifyVRF(Buffer.from(publicKey, 'hex'), input, Buffer.from(proof, 'hex'))).toBe(false);
+});
+
+test('a record is created once and the state file is replaced', async () => {
+  const files = new Map<string, string>();
+  const bucket: PublicBucket = {
+    async put(key, body, { onlyIf }) {
+      if (onlyIf?.get('if-none-match') === '*' && files.has(key)) return null;
+      files.set(key, body);
+      return {};
+    },
+    async get(key) {
+      const body = files.get(key);
+      return body === undefined ? null : { text: async () => body };
+    },
+  };
+  const publish = recordPublisher(bucket);
+  expect([await publish('a', '1'), await publish('a', '1'), await publish('a', '2')]).toEqual([
+    'stored',
+    'same',
+    'different',
+  ]);
+  expect(files.get('a')).toBe('1');
+  const key = stateKey('genesis', 'program', 'pool');
+  expect(key.startsWith('ecvrf-checks/')).toBe(false);
+  const write = stateWriter(bucket, key);
+  const state = { format: 'settler-state-1', pool: 'pool', manualStopSince: null, stops: [] } as const;
+  await write({ ...state, stops: [], state: 'open', writtenAt: 1 });
+  await write({ ...state, stops: [], state: 'open', writtenAt: 2 });
+  expect(JSON.parse(files.get(key)!).writtenAt).toBe(2);
+});
