@@ -61,7 +61,7 @@ test('one pasted public URL is enough, and later URLs need a name each', () => {
   expect(two.sources.map(({ name }) => name)).toEqual(['helius', 'onfinality']);
 });
 
-test('a priority fee that the balance condition does not cover stops the worker from starting', () => {
+test('a priority fee that the balance condition does not cover refuses reservations and settlements', () => {
   const fee = (price: string, max: string) =>
     failing({
       PRIORITY_FEE_UNIT_PRICE: price,

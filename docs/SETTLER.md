@@ -8,6 +8,8 @@ It decides nothing by the price of a purchase. The first Devnet price is 120,000
 
 ## Interface for web
 
+`requestId` names one purchase: the first 16 bytes of the digest of its ticket address, as 32 lowercase hexadecimal digits. Different quotes for one ticket therefore share one reservation.
+
 Bind `SETTLER` to service `luster-settler`, entrypoint `SettlerEntrypoint`. Copy the types from [settler/api.ts](../settler/api.ts). Treat an exception or a timeout like `unavailable`, and sign a quote only after `reserved`.
 
 | Answer | When |
@@ -21,7 +23,7 @@ Bind `SETTLER` to service `luster-settler`, entrypoint `SettlerEntrypoint`. Copy
 
 A reservation needs an expiry at most 120 seconds ahead and ends 30 seconds after it. A purchase and its reservation both count until then.
 
-The 30,000 lamports cover two transactions each for settlement, refund and claim at 5,000 lamports. If you raise the priority fee, change `PURCHASE_RESERVE` in [settler/guard.ts](../settler/guard.ts) to 6 × (5,000 + `PRIORITY_FEE_MAX_LAMPORTS`). The worker does not start with a unit price above 0 and a smaller reserve.
+The 30,000 lamports cover two transactions each for settlement, refund and claim at 5,000 lamports. If you raise the priority fee, change `PURCHASE_RESERVE` in [settler/guard.ts](../settler/guard.ts) to 6 × (5,000 + `PRIORITY_FEE_MAX_LAMPORTS`). With a unit price above 0 and a smaller reserve, reservations are refused and nothing is settled. Refunds and claims continue.
 
 ## Settings
 
@@ -64,13 +66,17 @@ The URL of every request can appear in Cloudflare's logs and traces. `redact_que
 | --- | --- |
 | `https://<name>.quiknode.pro/<key>/` | The key moves to the `x-token` header, and requests go to the URL without it. |
 | `https://<host>/?api-key=<key>` | Sent as it is. The query is redacted. |
-| Another provider with a key-like word in the path | Refused. The worker does not start with it. |
+| Another provider with a key-like word in the path | Refused. In `SOLANA_RPC_URLS` nothing is sent until it is fixed. In `CHECK_RPC_URLS` only refunds and claims continue. |
+
+QuickNode is the only supported provider with its key in the path. The check does not recognize every key, such as one with fewer than eight characters. Use a different host for every URL. A second URL of the same host is reported as a fault of `CHECK_RPC_URLS`.
+
+The worker shares its QuickNode account with web. Both stop when the free period ends, so replace the RPC before that. To change it, run `W secret put SOLANA_RPC_URLS` and enter the new URL at the prompt. Accepted purchases continue without a gap. Then confirm that `status` answers `open`.
 
 Requests fail on a redirect, so a key never reaches another host. This needs the `fetch_redirect_error` flag until the compatibility date is 2026-12-22 or later.
 
 ### Daily RPC requests
 
-Every request counts for its RPC, also after a 429 or a timeout, and the count survives a restart. New reservations stop when fewer than 200 × (open reservations + unfinished tickets + 1) requests are left. Accepted purchases continue past the limit. The pool opens again at midnight UTC, unless a numbered stop is active.
+Every request counts for its RPC, also after a 429 or a timeout, and the count survives a restart. New reservations stop when fewer than 200 × (open reservations + unfinished tickets + 1) requests are left. Accepted purchases continue past the limit. The pool opens again at midnight UTC, unless a numbered stop is active. The count belongs to the name in `RPC_NAMES`, so a new name starts at 0 on the same day.
 
 A refund with its claim and record needs about 75 requests, counted in [refund.harness.ts](../settler/refund.harness.ts). Watching one reservation adds up to 40. The rest of the 200 is left for retries.
 
@@ -86,7 +92,7 @@ Run every command from the repository root with a Wrangler login for the right a
 | 4. Deploy without secrets | `W deploy` | The output lists the cron trigger and no URL. The log then shows `invalid-setting`. |
 | 5. Generate and store both keys | `bun scripts/settler-secrets.ts ECVRF_PROVER_SEED SETTLER_FEE_PAYER_KEY` | It prints one line per secret with its name and public key. Keep both lines. It checks the Devnet genesis hash first and changes nothing if a secret already exists. |
 | 6. Test the log redaction | `W secret put SOLANA_RPC_URLS`, and enter a URL of the chosen provider with a made-up key | The made-up key appears neither in the logs nor in the traces of the Cloudflare dashboard after the next cron run. |
-| 7. Store the real RPC URL | `W secret put SOLANA_RPC_URLS`. A public Devnet URL works first. | `W secret list` shows three names. |
+| 7. Store the real RPC URL | Run `W secret delete SOLANA_RPC_URLS`. Then run `bun <path to this repository>/scripts/settler-secrets.ts SOLANA_RPC_URLS` in the web checkout whose settings contain `RPC_URL` and `QUICKNODE_API_KEY`. | It prints `Devnet genesis hash: yes` and `SOLANA_RPC_URLS stored`. It shows neither value, and changes nothing if the secret exists or the answer is `no`. |
 | 8. Prove the stored seed | Set `PROVER_CHECK` to a new number and run `W deploy`. Then pass the three values of the log line `prover-check` to `bun scripts/verify-prover-check.ts <public key> <number> <proof>`. | It prints the public key of step 5. |
 | 9. Write the values to register | Set `ECVRF_DEPLOYMENT_ID` and `ECVRF_PUBLIC_KEY`, and commit them | The enrollment script compares both with this file. |
 | 10. Register them with the pool | `scripts/enroll-ecvrf.ts`, which comes with the change of the program ID | The transaction is final. **It cannot be repeated or undone.** |
@@ -112,7 +118,7 @@ An older number resumes nothing, so an incident that you have not read cannot be
 
 The request limit is not an incident. It appears as `requestLimitSince` in the state file and as `request-limit` in the log, and it needs no resume.
 
-**Lost storage.** If the Durable Object loses its storage, stops and used drill numbers are gone, and reservations open again even while the state file still says `stopped`. Before anything else, set `MANUAL_STOP` to `1`, empty `REFUND_DRILL` and deploy. The worker finds pending purchases and unclaimed refunds on chain. It does not look for settled draws without a record. Compare the last state file with the chain before you end the manual stop.
+**Lost storage.** If the Durable Object loses its storage, stops and used drill numbers are gone, and reservations open again even while the state file still says `stopped`. Before anything else, set `MANUAL_STOP` to `1`, empty `REFUND_DRILL` and deploy. The worker finds pending purchases and unclaimed refunds on chain. It does not look for settled draws without a record. While only a record is missing, the second RPC is read once a minute, so an unreadable one can stay unread in the 512 slots. Compare the last state file with the chain before you end the manual stop.
 
 `MANUAL_STOP` set to `1` stops reservations until it is empty again. An automatic stop stays in place either way.
 
@@ -155,4 +161,4 @@ The settlement of a purchase must happen within 96 slots, so a purchase that is 
 
 `bun run test:settler` runs the bundled worker in `workerd` with a stand-in for web and for the RPC. It carries the recorded purchase through a settlement and through a refund drill, and covers the alarm, a restart that keeps the storage, the conditional R2 write and the log lines. `scripts/wrangler-local.sh` keeps Wrangler's files inside `.demo/`. After a change to `settler/wrangler.jsonc`, run `bun run generate:settler-types`.
 
-The label `measure-settlement` on a pull request measures the slots from purchase to settlement on local validators. [Conditions and limits](../scripts/settlement-slots.ts) To repeat one condition whose slots were too long, rerun only its job. The report keeps every attempt, and the first valid one decides. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally.
+The label `measure-settlement` on a pull request measures the slots from purchase to settlement on local validators. [Conditions and limits](../scripts/settlement-slots.ts) To repeat one condition whose slots were too long, rerun only its job. The report keeps every attempt, and the first valid one decides. Add the label once. Only the first workflow run counts, and at most three attempts of it. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally.

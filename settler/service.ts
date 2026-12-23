@@ -301,7 +301,7 @@ export function createPoolService(ports: Ports) {
 
   /**
    * Read what an answer depends on, or refuse at once. A reservation reads the balance and the slot itself.
-   * A status can use a balance of the last minute.
+   * A status can use a balance of the last five minutes.
    */
   async function readFunds(balanceAge: number, except?: string): Promise<number | Stop | typeof unavailable> {
     // A stop is an answer even while the RPC is down.

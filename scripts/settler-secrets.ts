@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 import { publicKeyFromSeed } from '@collectorcrypt/ecvrf';
 import { Keypair } from '@solana/web3.js';
 import bs58 from 'bs58';
 import clusters from '../client/clusters.json';
+import { parseRpcEndpoint, type RpcEndpoint } from '../settler/rpc-endpoint';
 
 type Generated = { name: string; publicKey: string; value: string };
 const generators = {
@@ -32,12 +34,24 @@ function secretNames(output: string) {
   }
 }
 
-type Ports = {
-  genesisHash(): Promise<string>;
-  /** Run Wrangler with `input` on its standard input. Its output is returned and never printed. */
-  wrangler(args: string[], input?: string): Promise<{ code: number; output: string }>;
-  print(line: string): void;
-};
+/** Run Wrangler with `input` on its standard input. Its output is returned and never printed. */
+type Wrangler = (args: string[], input?: string) => Promise<{ code: number; output: string }>;
+type Ports = { genesisHash(): Promise<string>; wrangler: Wrangler; print(line: string): void };
+
+/** A stored value is never replaced. Another prover seed would break the pool that registered its key. */
+async function requireAbsent(names: readonly string[], wrangler: Wrangler) {
+  const listed = await wrangler(['secret', 'list', '--format', 'json']);
+  const stored = listed.code === 0 ? secretNames(listed.output) : null;
+  if (!stored) throw new Error('Wrangler could not list the secrets of the worker');
+  const taken = names.filter((name) => stored.includes(name));
+  if (taken.length) throw new Error(`Already stored, nothing was changed: ${taken.join(', ')}`);
+}
+
+async function put(name: string, value: string, wrangler: Wrangler) {
+  const { code } = await wrangler(['secret', 'put', name], value);
+  // Wrangler's own message is withheld, because nothing guarantees that it leaves out the input.
+  if (code !== 0) throw new Error(`Wrangler did not confirm ${name}. Run \`wrangler secret list\` next.`);
+}
 
 /**
  * Generate each secret in memory and hand it to `wrangler secret put` on standard input. No copy is kept,
@@ -45,63 +59,117 @@ type Ports = {
  */
 export async function registerSecrets(names: readonly string[], { genesisHash, wrangler, print }: Ports) {
   if (!names.length || new Set(names).size !== names.length || !names.every(isSecretName))
-    throw new Error(`Name one or more of ${Object.keys(generators).join(', ')}`);
+    throw new Error(`Name one or more of ${Object.keys(generators).join(', ')}, or only ${RPC_SECRET}`);
   if ((await genesisHash()) !== clusters.devnet.genesisHash) throw new Error('The RPC is not Devnet');
-  const listed = await wrangler(['secret', 'list', '--format', 'json']);
-  if (listed.code !== 0) throw new Error('Wrangler could not list the secrets of the worker');
-  const stored = secretNames(listed.output);
-  if (!stored) throw new Error('Wrangler could not list the secrets of the worker');
-  const taken = names.filter((name) => stored.includes(name));
-  // A replaced prover seed would make every later settlement of the registered pool fail.
-  if (taken.length) throw new Error(`Already stored, nothing was changed: ${taken.join(', ')}`);
+  await requireAbsent(names, wrangler);
   for (const name of names) {
     const { publicKey, value } = generators[name]();
-    const { code } = await wrangler(['secret', 'put', name], value);
-    // Wrangler's own message is withheld, because nothing guarantees that it leaves out the input.
-    if (code !== 0) throw new Error(`Wrangler did not confirm ${name}. Run \`wrangler secret list\` next.`);
+    await put(name, value, wrangler);
     print(`${name} ${publicKey}`);
   }
 }
 
-function runWrangler(args: string[], input = '') {
-  return new Promise<{ code: number; output: string }>((resolve, reject) => {
-    const child = spawn('node_modules/.bin/wrangler', [...args, '--config', 'settler/wrangler.jsonc'], {
-      stdio: ['pipe', 'pipe', 'ignore'],
-      env: {
-        ...process.env,
-        WRANGLER_LOG: 'log',
-        WRANGLER_HIDE_BANNER: 'true',
-        WRANGLER_LOG_SANITIZE: 'true',
-        WRANGLER_WRITE_LOGS: 'false',
-        WRANGLER_SEND_METRICS: 'false',
-        WRANGLER_SEND_ERROR_REPORTS: 'false',
-        CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false',
-      },
-    });
-    let output = '';
-    child.stdout.on('data', (data) => (output += data));
-    child.on('error', () => reject(new Error('Wrangler did not start')));
-    child.on('close', (code) => resolve({ code: code ?? 1, output }));
-    child.stdin.end(input);
+const RPC_SECRET = 'SOLANA_RPC_URLS';
+const RPC_VARIABLES = ['RPC_URL', 'QUICKNODE_API_KEY'] as const;
+
+/** Join QuickNode's host and key into the URL form that the worker accepts. No error shows either value. */
+function quickNodeUrl(env: Record<string, string | undefined>) {
+  const [address, key] = RPC_VARIABLES.map((name) => {
+    const value = env[name]?.trim();
+    if (!value) throw new Error(`${name} is not set`);
+    return value;
   });
+  const url = URL.parse(address);
+  const plain =
+    url?.protocol === 'https:' &&
+    url.hostname.endsWith('.quiknode.pro') &&
+    url.pathname === '/' &&
+    !(url.port || url.search || url.hash || url.username || url.password);
+  if (!plain) throw new Error('RPC_URL is not a QuickNode URL without a key');
+  if (!/^[\w-]{16,128}$/.test(key)) throw new Error('QUICKNODE_API_KEY does not look like a key');
+  return `${url.origin}/${key}/`;
 }
 
-async function devnetGenesisHash() {
-  const response = await fetch(clusters.devnet.rpc, {
+/**
+ * Store the settling RPC from `RPC_URL` and `QUICKNODE_API_KEY`. It is tried first in the same way as the
+ * worker uses it, with the key in a header.
+ */
+export async function registerRpcUrl(
+  env: Record<string, string | undefined>,
+  {
+    genesisHash,
+    wrangler,
+    print,
+  }: Omit<Ports, 'genesisHash'> & { genesisHash(endpoint: RpcEndpoint): Promise<string> },
+) {
+  const value = quickNodeUrl(env);
+  await requireAbsent([RPC_SECRET], wrangler);
+  const genesis = await genesisHash(parseRpcEndpoint(value)).catch(() => null);
+  const devnet = genesis === clusters.devnet.genesisHash;
+  print(`Devnet genesis hash: ${devnet ? 'yes' : 'no'}`);
+  if (!devnet) throw new Error('Nothing was stored');
+  await put(RPC_SECRET, value, wrangler);
+  print(`${RPC_SECRET} stored`);
+}
+
+const root = join(import.meta.dirname, '..');
+/** Everything else stays here. Bun loads the `.env` file of the current directory into this process. */
+const passedVariables = ['PATH', 'HOME', 'USER', 'LANG', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME'];
+
+export function wranglerRunner(command = join(root, 'node_modules/.bin/wrangler')): Wrangler {
+  return (args, input = '') =>
+    new Promise((resolve, reject) => {
+      const child = spawn(command, [...args, '--config', join(root, 'settler/wrangler.jsonc')], {
+        cwd: root,
+        stdio: ['pipe', 'pipe', 'ignore'],
+        env: {
+          ...Object.fromEntries(passedVariables.map((name) => [name, process.env[name]])),
+          WRANGLER_LOG: 'log',
+          WRANGLER_HIDE_BANNER: 'true',
+          WRANGLER_LOG_SANITIZE: 'true',
+          WRANGLER_WRITE_LOGS: 'false',
+          WRANGLER_SEND_METRICS: 'false',
+          WRANGLER_SEND_ERROR_REPORTS: 'false',
+          CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false',
+        },
+      });
+      let output = '';
+      child.stdout.on('data', (data) => (output += data));
+      child.on('error', () => reject(new Error('Wrangler did not start')));
+      // A command that fails early closes its input, which is not an error of its own.
+      child.stdin.on('error', () => {});
+      child.on('close', (code) => resolve({ code: code ?? 1, output }));
+      child.stdin.end(input);
+    });
+}
+
+export async function readGenesisHash({ url, headers }: RpcEndpoint) {
+  const response = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { ...headers, 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getGenesisHash' }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
   });
   return ((await response.json()) as { result: string }).result;
 }
 
 if (import.meta.main) {
+  const names = Bun.argv.slice(2);
+  const wrangler = wranglerRunner();
+  const print = (line: string) => console.log(line);
   try {
-    await registerSecrets(Bun.argv.slice(2), {
-      genesisHash: devnetGenesisHash,
-      wrangler: runWrangler,
-      print: (line) => console.log(line),
-    });
+    if (names.join() === RPC_SECRET)
+      await registerRpcUrl(process.env, { genesisHash: readGenesisHash, wrangler, print });
+    else
+      await registerSecrets(names, {
+        genesisHash: () =>
+          readGenesisHash({ url: clusters.devnet.rpc, headers: {} }).catch(() => {
+            throw new Error('The Devnet RPC did not answer');
+          }),
+        wrangler,
+        print,
+      });
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'Failed');
     process.exitCode = 1;

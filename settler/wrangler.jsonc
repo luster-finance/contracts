@@ -28,7 +28,7 @@
     "ECVRF_PUBLIC_KEY": "",
     "SETTLER_FEE_PAYER_ADDRESS": "",
     "CHECK_RPC_URLS": "",
-    "RPC_NAMES": "solana-public",
+    "RPC_NAMES": "quicknode",
     "RPC_DAILY_REQUESTS": "5000",
     "PRIORITY_FEE_UNIT_PRICE": "0",
     "PRIORITY_FEE_UNIT_LIMIT": "200000",

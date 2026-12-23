@@ -26,7 +26,7 @@ export const requiredBalance = (open: number) => MINIMUM_BALANCE + PURCHASE_RESE
 
 /**
  * RPC requests that carry one purchase from its reservation to a claimed refund and its record. The
- * worker's own requests are counted in purchase.harness.ts, and the rest is left for retries.
+ * worker's own requests are counted in refund.harness.ts, and the rest is left for retries.
  */
 export const REQUESTS_PER_PURCHASE = 200;
 
