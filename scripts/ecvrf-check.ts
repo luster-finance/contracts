@@ -28,6 +28,13 @@ export type ProgramsView = {
   treasury: string;
 };
 
+export type ProgramChange = {
+  program: 'gacha' | 'payments';
+  signature: string;
+  slot: number;
+  kind: 'deploy' | 'upgrade' | 'set-authority' | 'extend' | 'close' | 'other';
+};
+
 /** What the checker reads. The first source is the RPC that settlement uses. Reads throw `RpcFailure`. */
 export interface CheckChain {
   sources: readonly { name: string; read(): Promise<{ contextSlot: number; data: Uint8Array }> }[];
@@ -36,6 +43,8 @@ export interface CheckChain {
   /** Null fields when the RPC no longer has the block. */
   readAdmissionBlock(slot: number): Promise<{ time: number | null; leader: string | null }>;
   readPrograms(): Promise<ProgramsView>;
+  /** Changes of either program after `slot`, or null when the history is incomplete. */
+  readProgramHistory(slot: number): Promise<ProgramChange[] | null>;
 }
 
 export interface CheckStore {
@@ -65,12 +74,16 @@ type CheckInput = {
   readings: SlotHashReading[];
   outcome: DrawOutcome;
   programs: ProgramsView;
+  programHistory: ProgramChange[] | null;
+  drill: number | null;
   writtenAt: number;
 };
 
 function compareSlotHash(readings: SlotHashReading[], recorded: string) {
   if (readings.some(({ status, slotHash }) => status === 'missing' || (slotHash && slotHash !== recorded)))
     return 'mismatch';
+  // One RPC cannot vouch for its own answer.
+  if (readings.length < 2) return 'single-source';
   return readings.filter(({ status }) => status === 'found').length > 1 ? 'match' : 'unconfirmed';
 }
 
@@ -100,7 +113,8 @@ function boundFields(admission: EcvrfAdmission) {
 
 /** Build the public record of one draw. It names every field, so nothing else of the worker can enter it. */
 export function ecvrfCheckRecord(input: CheckInput) {
-  const { genesisHash, admission, block, readings, outcome, programs, writtenAt } = input;
+  const { genesisHash, admission, block, readings, outcome, programs, programHistory, drill, writtenAt } =
+    input;
   const program = gachaProgram.toBase58();
   const acceptedSlot = Number(admission.acceptedSlot);
   const { signature, slot } = outcome;
@@ -136,8 +150,9 @@ export function ecvrfCheckRecord(input: CheckInput) {
           : { status: outcome.status, signature, slot, bound: boundFields(admission) },
       programs,
       deployedAfterAdmission,
-      /** Upgrades and extensions since the admission. Null means that they were not read. */
-      programHistory: deployedAfterAdmission ? null : [],
+      programHistory,
+      /** The operator withheld this settlement on purpose, to rehearse a refund. */
+      drill,
       writtenAt,
     },
   };
@@ -179,11 +194,13 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
     }
   }
 
-  async function draft(ticket: string, { admission }: SettlementJob, readings: SlotHashReading[]) {
-    const [outcome, programs, block] = await Promise.all([
+  async function draft(ticket: string, { admission, drill }: SettlementJob, readings: SlotHashReading[]) {
+    const acceptedSlot = Number(admission.acceptedSlot);
+    const [outcome, programs, block, programHistory] = await Promise.all([
       chain.readOutcome(ticket),
       chain.readPrograms(),
-      chain.readAdmissionBlock(Number(admission.acceptedSlot)),
+      chain.readAdmissionBlock(acceptedSlot),
+      chain.readProgramHistory(acceptedSlot).catch(() => null),
     ]);
     const built = ecvrfCheckRecord({
       genesisHash,
@@ -192,13 +209,16 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
       readings,
       outcome,
       programs,
+      programHistory,
+      drill,
       writtenAt: clock.now(),
     });
     await store.saveDraft(ticket, JSON.stringify(built));
     const { record } = built;
     if (record.outcome.status === 'settled' && record.outcome.comparison === 'mismatch')
       report({ code: 'slot-hash-mismatch', ticket });
-    if (record.deployedAfterAdmission) report({ code: 'program-changed', ticket });
+    if (record.deployedAfterAdmission || record.programHistory?.length)
+      report({ code: 'program-changed', ticket });
   }
 
   async function run(ticket: string) {

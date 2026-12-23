@@ -173,6 +173,7 @@ async function rpc(
     value: find(key),
   }));
   spyOn(connection, 'getAccountInfo').mockImplementation(async (key) => find(key));
+  spyOn(connection, 'getGenesisHash').mockResolvedValue('genesis');
   spyOn(connection, 'getTransaction').mockResolvedValue(purchase() as never);
   spyOn(connection, 'getSlot').mockResolvedValue(slot + 1);
   const blockhash = spyOn(connection, 'getLatestBlockhashAndContext').mockResolvedValue({
@@ -200,6 +201,7 @@ function connect(
 ) {
   return connectEcvrfChain({
     sources: connections.map((connection, i) => ({ name: `rpc-${i}`, connection })),
+    genesisHash: 'genesis',
     deployment: fixed.deployment,
     readDraw,
     proverSeed,
@@ -469,7 +471,7 @@ test('failed reads never carry the RPC URL', async () => {
 test('an RPC that does not answer fails within the configured time', async () => {
   const server = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
   try {
-    await expect(connectRpc(server.url.href, 20).getSlot()).rejects.toThrow();
+    await expect(connectRpc(server.url.href, 20).connection.getSlot()).rejects.toThrow();
   } finally {
     await server.stop(true);
   }
@@ -517,7 +519,7 @@ test('replies of a JSON-RPC server are told apart through web3.js', async () => 
     },
   });
   try {
-    const chain = connect([connectRpc(server.url.href, 200)]);
+    const chain = connect([connectRpc(server.url.href, 200).connection]);
     for (const [next, expected] of cases) {
       reply = next;
       expect(await chain.send(attempt, { skipPreflight: false })).toEqual(expected);
@@ -525,4 +527,107 @@ test('replies of a JSON-RPC server are told apart through web3.js', async () => 
   } finally {
     await server.stop(true);
   }
+});
+
+test('after a 429 the connection sends at most one request a second', async () => {
+  const times: number[] = [];
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      times.push(performance.now());
+      const { id } = (await request.json()) as { id: string };
+      return times.length === 1
+        ? new Response('', { status: 429 })
+        : Response.json({ jsonrpc: '2.0', id, result: 7 });
+    },
+  });
+  try {
+    const { connection, limited } = connectRpc(server.url.href, 1_000);
+    expect(limited()).toBe(false);
+    await expect(connection.getSlot()).rejects.toThrow('429');
+    expect(limited()).toBe(true);
+    expect(await Promise.all([connection.getSlot(), connection.getSlot()])).toEqual([7, 7]);
+    expect(times[1] - times[0]).toBeGreaterThan(950);
+    expect(times[2] - times[1]).toBeGreaterThan(950);
+  } finally {
+    await server.stop(true);
+  }
+});
+
+test('nothing is signed for another cluster', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1');
+  spyOn(connection, 'getGenesisHash').mockResolvedValue('mainnet');
+  const failure = await connect([connection])
+    .build('settle', admission, { fromSlot: accepted + 3, alternate: 0 })
+    .catch((error) => error);
+  expect(failure).toBeInstanceOf(BuildFailure);
+  expect(failure.reason).toBe('WrongCluster');
+});
+
+test('a spent budget removes the priority fee and still builds the transaction', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1');
+  const spent: number[] = [];
+  const priorityFee = {
+    unitPrice: 50_000,
+    unitLimit: 100_000,
+    maxLamports: 5_000,
+    spend: (lamports: number) => spent.push(lamports) === 1,
+  };
+  const chain = connect([connection], { priorityFee });
+  const count = async () =>
+    decode((await chain.build('settle', admission, { fromSlot: accepted + 3, alternate: 0 }))!.transaction)
+      .instructions.length;
+  expect([await count(), await count()]).toEqual([3, 1]);
+  expect(spent).toEqual([5_000, 5_000]);
+});
+
+test('the program history names upgrades, extensions and authority changes', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1');
+  const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
+  const [data] = PublicKey.findProgramAddressSync([gachaProgram.toBuffer()], loader);
+  const change = (tag: number, program = loader, account = data) => ({
+    transaction: {
+      message: new TransactionMessage({
+        payerKey: feePayer.publicKey,
+        recentBlockhash: PublicKey.default.toBase58(),
+        instructions: [
+          {
+            programId: program,
+            keys: [{ pubkey: account, isSigner: false, isWritable: true }],
+            data: Buffer.from([tag, 0, 0, 0]),
+          },
+        ],
+      }).compileToV0Message(),
+      signatures: [],
+    },
+    meta: { err: null },
+  });
+  const transactions = new Map([
+    ['upgrade', change(3)],
+    ['authority', change(4)],
+    ['extend', change(6)],
+    ['mention', change(3, gachaProgram)],
+    ['another', change(3, loader, gachaProgram)],
+  ]);
+  const signatures = [...transactions.keys(), 'failed', 'old'].map((signature, i) => ({
+    signature,
+    slot: signature === 'old' ? accepted : accepted + 10 - i,
+    err: signature === 'failed' ? {} : null,
+    memo: null,
+  }));
+  const list = spyOn(connection, 'getSignaturesForAddress').mockImplementation(async (address) =>
+    address.equals(data) ? signatures : [],
+  );
+  spyOn(connection, 'getTransaction').mockImplementation(
+    async (signature: string) => transactions.get(signature) as never,
+  );
+  const chain = connect([connection]);
+  const changes = await chain.readProgramHistory(accepted);
+  expect(changes?.map(({ signature, kind }) => [signature, kind])).toEqual([
+    ['extend', 'extend'],
+    ['authority', 'set-authority'],
+    ['upgrade', 'upgrade'],
+  ]);
+  list.mockResolvedValue(Array(1_000).fill({ ...signatures[5], slot: accepted + 1 }));
+  expect(await chain.readProgramHistory(accepted)).toBeNull();
 });

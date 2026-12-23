@@ -1,4 +1,5 @@
 import { Program } from '@anchor-lang/core';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   ComputeBudgetProgram,
   Connection,
@@ -23,7 +24,7 @@ import idl from '../client/idl/gacha.json';
 import paymentsIdl from '../client/idl/payments.json';
 import { nativeMint, programId as paymentsProgram, readPaidConfig } from '../client/payments.mjs';
 import type { Gacha } from '../client/types/gacha';
-import type { CheckChain } from './ecvrf-check';
+import type { CheckChain, ProgramChange } from './ecvrf-check';
 import { proveEcvrfAdmission } from './ecvrf-prover';
 import type { Purpose } from './ecvrf-settlement';
 import { BuildFailure, RpcFailure, type SendResult, type SettlementChain } from './ecvrf-settler';
@@ -40,17 +41,20 @@ export type RelayedDraw = {
 };
 
 export type PriorityFee = {
-  /** Micro-lamports per compute unit. */
-  unitPrice: number;
+  /** Micro-lamports per compute unit. Zero by default. */
+  unitPrice?: number;
   /** Compute units requested by each transaction. Used only when `unitPrice` is not zero. */
   unitLimit: number;
   /** The most that one transaction may pay on top of its base fee. */
   maxLamports: number;
+  /** Take a fee from a wider budget. When it refuses, the transaction is sent without a priority fee. */
+  spend?(lamports: number): boolean;
 };
 
 type Options = {
   /** The first source settles. The others only check the slot hash, or replace one that proved unusable. */
   sources: readonly { name: string; connection: Connection }[];
+  genesisHash: string;
   deployment: string;
   /** Reads the finalized purchase and its outcome. The SDK's `readEcvrfDraw` fits. */
   readDraw(ticket: PublicKey): Promise<RelayedDraw>;
@@ -62,15 +66,36 @@ type Options = {
   priorityFee: PriorityFee;
 };
 
-/** An RPC connection that fails within `timeoutMs`, so one silent request cannot use up the deadline. */
+const LIMITED_MS = 3_000;
+const LIMITED_GAP_MS = 1_000;
+
+/**
+ * An RPC connection that fails within `timeoutMs`, so one silent request cannot use up the deadline.
+ * For three seconds after a 429 it sends at most one request a second. `limited` tells callers that would
+ * rather fail than wait.
+ */
 export function connectRpc(url: string, timeoutMs: number) {
-  const timed = (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-    fetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-  return new Connection(url, {
+  let limitedUntil = 0;
+  let nextAt = 0;
+  async function timed(input: Parameters<typeof fetch>[0], init?: RequestInit) {
+    if (Date.now() < limitedUntil) {
+      const at = Math.max(Date.now(), nextAt);
+      nextAt = at + LIMITED_GAP_MS;
+      await sleep(at - Date.now());
+    }
+    const response = await fetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    if (response.status === 429) {
+      limitedUntil = Date.now() + LIMITED_MS;
+      nextAt = Math.max(nextAt, Date.now() + LIMITED_GAP_MS);
+    }
+    return response;
+  }
+  const connection = new Connection(url, {
     commitment: 'confirmed',
     disableRetryOnRateLimit: true,
     fetch: timed as typeof fetch,
   });
+  return { connection, limited: () => Date.now() < limitedUntil };
 }
 
 const programErrors = new Map([...paymentsIdl.errors, ...idl.errors].map(({ code, name }) => [code, name]));
@@ -146,16 +171,88 @@ function programState(account: AccountInfo<Buffer> | null) {
   };
 }
 
+export type RelayerChain = SettlementChain &
+  CheckChain & {
+    /** Whether the settling RPC serves the configured cluster. */
+    rightCluster(): Promise<boolean>;
+    feePayerBalance(): Promise<number>;
+  };
+
+/** Variants of the upgradeable loader's instruction, by their u32 tag. */
+const loaderInstructions: Record<number, ProgramChange['kind']> = {
+  2: 'deploy',
+  3: 'upgrade',
+  4: 'set-authority',
+  5: 'close',
+  6: 'extend',
+  7: 'set-authority',
+  9: 'extend',
+};
+
+async function programChanges(
+  connection: Connection,
+  address: PublicKey,
+  program: ProgramChange['program'],
+  slot: number,
+): Promise<ProgramChange[] | null> {
+  const page = await rpc(connection.getSignaturesForAddress(address, {}, 'finalized'));
+  // A full page that does not reach the slot leaves older changes unread.
+  if (page.length >= 1_000 && page.at(-1)!.slot > slot) return null;
+  const changes: ProgramChange[] = [];
+  for (const { signature, slot: at, err } of page) {
+    if (err !== null || at <= slot) continue;
+    const tx = await rpc(
+      connection.getTransaction(signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 }),
+    );
+    if (!tx?.meta) return null;
+    const { message } = tx.transaction;
+    const keys = message.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses });
+    const calls = [
+      ...message.compiledInstructions.map(({ programIdIndex, accountKeyIndexes, data }) => ({
+        programIdIndex,
+        accounts: accountKeyIndexes,
+        data: Buffer.from(data),
+      })),
+      ...(tx.meta.innerInstructions ?? []).flatMap(({ instructions }) =>
+        instructions.map(({ programIdIndex, accounts, data }) => ({
+          programIdIndex,
+          accounts,
+          data: Buffer.from(bs58.decode(data)),
+        })),
+      ),
+    ];
+    for (const { programIdIndex, accounts, data } of calls) {
+      // A transaction can also name the account without changing it.
+      if (!keys.get(programIdIndex)?.equals(loader) || data.length < 4) continue;
+      if (!accounts.some((index) => keys.get(index)?.equals(address))) continue;
+      changes.push({
+        program,
+        signature,
+        slot: at,
+        kind: loaderInstructions[data.readUInt32LE(0)] ?? 'other',
+      });
+    }
+  }
+  return changes;
+}
+
 /** Connect the settler and the checker to RPC, the SDK, the prover and the fee payer, for the fixed pool. */
-export function connectEcvrfChain(options: Options): SettlementChain & CheckChain {
-  const { sources, deployment, proverSeed, feePayer, priorityFee } = options;
-  const { unitPrice, unitLimit, maxLamports } = priorityFee;
+export function connectEcvrfChain(options: Options): RelayerChain {
+  const { sources, genesisHash, deployment, proverSeed, feePayer, priorityFee } = options;
+  const { unitPrice = 0, unitLimit, maxLamports } = priorityFee;
   if (![unitPrice, unitLimit, maxLamports].every((n) => Number.isSafeInteger(n) && n >= 0) || !sources.length)
     throw new RangeError('Invalid relayer configuration');
-  if (Math.ceil((unitPrice * unitLimit) / 1_000_000) > maxLamports)
+  const priorityLamports = Math.ceil((unitPrice * unitLimit) / 1_000_000);
+  if (priorityLamports > maxLamports)
     throw new RangeError('The priority fee exceeds its limit for one transaction');
   const { connection } = sources[0];
   const coder = new Program<Gacha>(idl as Gacha, { connection }).coder.accounts;
+
+  let cluster: string | null = null;
+  async function rightCluster() {
+    cluster ??= await rpc(connection.getGenesisHash());
+    return cluster === genesisHash;
+  }
 
   async function instruction(purpose: Purpose, admission: EcvrfAdmission, alternate: number) {
     const ticket = new PublicKey(admission.ticket);
@@ -167,6 +264,9 @@ export function connectEcvrfChain(options: Options): SettlementChain & CheckChai
   }
 
   return {
+    rightCluster,
+    feePayerBalance: () => rpc(connection.getBalance(feePayer.publicKey, 'confirmed')),
+
     async readAdmission(ticket) {
       let admission: EcvrfAdmission;
       try {
@@ -252,6 +352,7 @@ export function connectEcvrfChain(options: Options): SettlementChain & CheckChai
     },
 
     async build(purpose, admission, { fromSlot, alternate }) {
+      if (!(await rightCluster())) throw new BuildFailure('WrongCluster');
       let built;
       try {
         built = await instruction(purpose, admission, alternate);
@@ -263,7 +364,7 @@ export function connectEcvrfChain(options: Options): SettlementChain & CheckChai
         connection.getLatestBlockhashAndContext({ commitment: 'finalized', minContextSlot: fromSlot }),
       );
       const transaction = new Transaction({ feePayer: feePayer.publicKey, ...value });
-      if (unitPrice)
+      if (unitPrice && (priorityFee.spend?.(priorityLamports) ?? true))
         transaction.add(
           ComputeBudgetProgram.setComputeUnitLimit({ units: unitLimit }),
           ComputeBudgetProgram.setComputeUnitPrice({ microLamports: unitPrice }),
@@ -343,6 +444,15 @@ export function connectEcvrfChain(options: Options): SettlementChain & CheckChai
         quoteSigner: config.quoteSigner.toBase58(),
         treasury: config.treasury.toBase58(),
       };
+    },
+
+    async readProgramHistory(slot) {
+      const histories = await Promise.all(
+        programData.map((address, i) => programChanges(connection, address, i ? 'payments' : 'gacha', slot)),
+      );
+      return histories.some((changes) => changes === null)
+        ? null
+        : histories.flatMap((changes) => changes!).toSorted((a, b) => a.slot - b.slot);
     },
   };
 }

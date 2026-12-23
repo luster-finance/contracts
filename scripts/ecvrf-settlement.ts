@@ -38,6 +38,8 @@ export type SettlementJob = {
   /** Increases by one on every save, so two workers cannot both replace the same state. */
   revision: number;
   admission: EcvrfAdmission;
+  /** The refund drill that keeps this ticket from being settled. */
+  drill: number | null;
   attempt: Attempt | null;
   past: PastAttempt[];
   failures: Partial<Record<Purpose, Failures>>;
@@ -60,6 +62,8 @@ export type SettlementLimits = {
   retryDelayMs: number;
   /** How often a stopped refund or claim is read again, in case someone else completed it. */
   haltedCheckMs: number;
+  /** How often an unsupported ticket is read and reported again. */
+  unsupportedCheckMs: number;
 };
 
 export type TicketView = { slot: number; state: 'pending' | 'settled' | 'refunded'; claimed: boolean };
@@ -79,6 +83,7 @@ export type SettlementEvent =
   | { code: 'failed' | 'halted'; ticket: string; purpose: Purpose; reason: string; signature?: string }
   | { code: 'expired'; ticket: string; purpose: Purpose; signature: string }
   | { code: 'unsupported' | 'unavailable'; ticket: string; reason: string }
+  | { code: 'refund-drill'; ticket: string; drill: number }
   | { code: 'queue-unavailable' | 'scan-unavailable'; reason: string };
 
 export type Action =
@@ -101,11 +106,16 @@ const unusableSlotHash = new Set([
   'SlotHashMalformed',
 ]);
 
-export function newJob(ticket: string, admission: EcvrfAdmission): SettlementJob {
+export function newJob(
+  ticket: string,
+  admission: EcvrfAdmission,
+  drill: number | null = null,
+): SettlementJob {
   return {
     ticket,
     revision: 1,
     admission,
+    drill,
     attempt: null,
     past: [],
     failures: {},
@@ -221,6 +231,7 @@ export function planSettlement(saved: SettlementJob, view: ChainView, limits: Se
   }
 
   if (stale) return plan({ do: 'wait', for: 'finality' });
+  if (purpose === 'settle' && job.drill !== null) return plan({ do: 'wait', for: 'deadline' });
   if (purpose === 'settle' && view.confirmedSlot >= deadline) return plan({ do: 'wait', for: 'deadline' });
   const failures = job.failures[purpose];
   if (failures?.halted) {

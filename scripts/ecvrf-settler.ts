@@ -5,6 +5,7 @@ import {
   planSettlement,
   type Action,
   type Attempt,
+  type ChainView,
   type Purpose,
   type SettlementEvent,
   type SettlementJob,
@@ -92,11 +93,15 @@ type Ports = {
   clock: Clock;
   limits: SettlementLimits;
   report(event: SettlementEvent): void;
+  /** The refund drill that a new purchase belongs to. The store marks it used when it saves the job. */
+  drill?(admission: EcvrfAdmission): number | null;
 };
 
 export const failureReason = (error: unknown) => (error instanceof RpcFailure ? error.reason : 'unexpected');
 
-export function createEcvrfSettler({ store, chain, clock, limits, report }: Ports) {
+export function createEcvrfSettler({ store, chain, clock, limits, report, drill }: Ports) {
+  const unsupported = new Map<string, { reason: string; until: number }>();
+
   /** Save a change and return the stored job, or null when another worker was first. */
   async function commit(job: SettlementJob) {
     const next = { ...job, revision: job.revision + 1 };
@@ -118,32 +123,53 @@ export function createEcvrfSettler({ store, chain, clock, limits, report }: Port
     return result.status === 'duplicate' ? step(job.ticket) : { status: 'sent', purpose, signature };
   }
 
+  async function readView({ admission, attempt, past }: SettlementJob): Promise<ChainView> {
+    // A height read before the statuses proves that a missing signature has expired.
+    const finalizedBlockHeight = await chain.finalizedBlockHeight();
+    const signatures = [...past, ...(attempt ? [attempt] : [])].map(({ signature }) => signature);
+    const statuses = signatures.length ? await chain.readStatuses(signatures) : new Map();
+    const ticket = await chain.readTicket(admission);
+    const confirmedSlot = await chain.confirmedSlot();
+    return { now: clock.now(), finalizedBlockHeight, statuses, ticket, confirmedSlot };
+  }
+
   async function step(ticket: string): Promise<SettlementProgress> {
     let job = await store.load(ticket);
     if (!job) {
+      const known = unsupported.get(ticket);
+      if (known && clock.now() < known.until) return { status: 'unsupported', reason: known.reason };
       const found = await chain.readAdmission(ticket);
       if ('unsupported' in found) {
+        unsupported.set(ticket, {
+          reason: found.unsupported,
+          until: clock.now() + limits.unsupportedCheckMs,
+        });
         report({ code: 'unsupported', ticket, reason: found.unsupported });
         return { status: 'unsupported', reason: found.unsupported };
       }
-      job = newJob(ticket, found.admission);
+      job = newJob(ticket, found.admission, drill?.(found.admission) ?? null);
       if (!(await store.save(job))) return { status: 'contended' };
+      if (job.drill !== null) report({ code: 'refund-drill', ticket, drill: job.drill });
     }
     if (job.finished && job.outcome) return { status: job.outcome };
-    if (clock.now() < job.retryAt) return { status: 'waiting', for: 'retry' };
+    if (clock.now() < job.retryAt) {
+      const purpose = job.outcome === 'refunded' ? 'claim' : 'refund';
+      const reason = job.failures[purpose]?.halted;
+      return reason ? { status: 'stopped', purpose, reason } : { status: 'waiting', for: 'retry' };
+    }
 
-    // A height read before the statuses proves that a missing signature has expired.
-    const finalizedBlockHeight = await chain.finalizedBlockHeight();
-    const signatures = [...job.past, ...(job.attempt ? [job.attempt] : [])].map(({ signature }) => signature);
-    const statuses = signatures.length ? await chain.readStatuses(signatures) : new Map();
-    const view = await chain.readTicket(job.admission);
-    const confirmedSlot = await chain.confirmedSlot();
-    const now = clock.now();
-    const planned = planSettlement(
-      job,
-      { now, finalizedBlockHeight, statuses, ticket: view, confirmedSlot },
-      limits,
-    );
+    let chainView: ChainView;
+    try {
+      chainView = await readView(job);
+    } catch (error) {
+      const { attempt } = job;
+      if (!(error instanceof RpcFailure) || !attempt || attempt.rejected) throw error;
+      // The same bytes can land at most once, so an RPC that refuses reads does not hold them back.
+      report({ code: 'unavailable', ticket, reason: error.reason });
+      return send(job, attempt, false);
+    }
+    const { ticket: view, now } = chainView;
+    const planned = planSettlement(job, chainView, limits);
     const { action } = planned;
     if (action.do === 'send') return send(job, action.attempt, false);
 

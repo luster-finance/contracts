@@ -16,6 +16,7 @@ function fixture() {
     headFails: false,
     work: [] as string[],
     failing: false,
+    busy: true,
     checks: 0,
     duringIdle: undefined as (() => Promise<void>) | undefined,
     slowCheck: undefined as Promise<void> | undefined,
@@ -24,6 +25,7 @@ function fixture() {
   const watch = createEcvrfWatch({
     clock: { now: () => s.now },
     intervalMs: 3_000,
+    slowIntervalMs: 60_000,
     alarm: {
       next: async () => s.alarm,
       async set(at) {
@@ -46,7 +48,7 @@ function fixture() {
         expect(s.alarm).toBe(s.now + 3_000);
         s.passes++;
         if (s.failing) throw new Error('storage');
-        return new Map();
+        return s.busy;
       },
       async recover() {
         s.recoveries++;
@@ -165,5 +167,22 @@ test('a reservation that arrives while the watch is stopping keeps it running', 
   s.alarm = s.now;
   s.duringIdle = () => watch.reserve(s.now + quoteLife);
   await fire();
+  expect(s.alarm).toBe(s.now + 3_000);
+});
+
+test('a pass that can move nothing waits a minute, and a reservation shortens the wait', async () => {
+  const { s, watch, fire } = fixture();
+  await watch.reserve(s.now);
+  s.busy = false;
+  s.work = ['stopped'];
+  s.now += 600_000;
+  s.alarm = s.now;
+  await fire();
+  expect(s.alarm).toBe(s.now + 60_000);
+  s.now += 1_000;
+  await watch.reserve(s.now + quoteLife);
+  expect(s.alarm).toBe(s.now + 3_000);
+  await fire();
+  // A quote is open, so a purchase can arrive at any time.
   expect(s.alarm).toBe(s.now + 3_000);
 });

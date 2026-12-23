@@ -57,6 +57,7 @@ function fixture(outcome: DrawOutcome = settled) {
     files: new Map<string, string>(),
     published: false,
     deployedSlot: 10,
+    history: [] as Awaited<ReturnType<CheckChain['readProgramHistory']>>,
     crashAfterPublish: false,
   };
   const source = (name: string) => ({
@@ -72,6 +73,7 @@ function fixture(outcome: DrawOutcome = settled) {
     finalizedSlot: async () => s.slot,
     readOutcome: async () => outcome,
     readAdmissionBlock: async () => ({ time: 1_790_000_000, leader: 'leader' }),
+    readProgramHistory: async () => s.history,
     async readPrograms() {
       const program = { deployedSlot: s.deployedSlot, upgradeAuthority: 'authority' };
       return {
@@ -249,9 +251,10 @@ test('a restart after publishing writes the same body and never replaces another
   expect(other.s.events).toEqual([{ code: 'record-conflict', ticket }]);
 });
 
-test('a program deployed after the admission is flagged and its history marked unread', async () => {
+test('a program changed after the admission is flagged with the changes that could be read', async () => {
   const { s, checker, record } = fixture();
   s.deployedSlot = accepted;
+  s.history = null;
   await checker.check(ticket);
   expect(record()).toMatchObject({ deployedAfterAdmission: true, programHistory: null });
   expect(s.events).toEqual([{ code: 'program-changed', ticket }]);
@@ -283,4 +286,33 @@ test('a source name that could carry a URL is refused, and errors are reported w
   };
   await checker.check(ticket);
   expect(s.events).toEqual([{ code: 'check-unavailable', ticket, reason: 'unexpected' }]);
+});
+
+test('a changed upgrade authority is recorded although the deployed slot stays', async () => {
+  const { s, checker, record } = fixture();
+  s.history = [{ program: 'gacha', signature: 'change', slot: accepted + 2, kind: 'set-authority' }];
+  await checker.check(ticket);
+  expect(record()).toMatchObject({ deployedAfterAdmission: false, programHistory: s.history });
+  expect(s.events).toEqual([{ code: 'program-changed', ticket }]);
+});
+
+test('one RPC alone is never recorded as a match', async () => {
+  const { s, chain, store, record } = fixture();
+  const alone = createEcvrfChecker({
+    genesisHash: 'genesis',
+    store,
+    chain: { ...chain, sources: [chain.sources[0]] },
+    clock: { now: () => 0 },
+    report: (event) => s.events.push(event),
+  });
+  await alone.check(ticket);
+  expect(record().outcome.comparison).toBe('single-source');
+  expect(record().slotHashes).toHaveLength(1);
+});
+
+test('a refund drill is named in the public record', async () => {
+  const { s, checker, record } = fixture({ status: 'refunded', signature: 'refund-1', slot: accepted + 97 });
+  s.job = { ...s.job, drill: 3 };
+  await checker.check(ticket);
+  expect(record().drill).toBe(3);
 });

@@ -52,6 +52,8 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
     events: [] as SettlementEvent[],
     fees: 0,
     down: false,
+    /** Calls that the RPC answers with 429. */
+    limited: new Set<keyof SettlementChain>(),
     queue: [...tickets],
     unclaimed: [] as string[],
     beforeSend: null as null | (() => void),
@@ -172,6 +174,17 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
         : { status: 'accepted' };
     },
   };
+  for (const name of Object.keys(chain) as (keyof SettlementChain)[]) {
+    const call = chain[name] as (...values: unknown[]) => Promise<unknown>;
+    Object.assign(chain, {
+      async [name](...values: unknown[]) {
+        if (!w.limited.has(name)) return call(...values);
+        if (name !== 'send') throw new RpcFailure('rateLimit');
+        w.sends.push({ signature: (values[0] as Tx).signature, skipPreflight: false, slot: w.slot });
+        return { status: 'unknown', reason: 'rateLimit' };
+      },
+    });
+  }
   return { ...bind(w, chain), w };
 }
 
@@ -213,6 +226,7 @@ function bind(
         maxRebuildsAfterLanding: 4,
         retryDelayMs: 10_000,
         haltedCheckMs: 600_000,
+        unsupportedCheckMs: 3_600_000,
         ...limits,
       },
       report: (event) => w.events.push(event),
@@ -704,6 +718,7 @@ test('a second RPC that fails or never answers changes neither the transactions 
     () => new Promise<void>(() => {}),
   ]) {
     const { w, start, store, chain } = world();
+    const settler = start();
     let next: number | null = null;
     const watch = createEcvrfWatch({
       clock: { now: () => w.now },
@@ -714,7 +729,11 @@ test('a second RPC that fails or never answers changes neither the transactions 
         clear: async () => void (next = null),
       },
       store: { watchUntil: async () => 0, extendWatch: async () => {} },
-      settler: start(),
+      slowIntervalMs: 60_000,
+      settler: {
+        ...settler,
+        advanceAll: async () => (await settler.advanceAll()).size > 0,
+      },
       checkAll,
       hasWork: async () => (await store.unfinished()).length > 0,
       queueHead: chain.queueHead,
@@ -780,4 +799,109 @@ test('a recovery that could not read a found ticket is not complete', async () =
   expect(await settler.recover()).toBe(false);
   chain.readAdmission = readAdmission;
   expect(await settler.recover()).toBe(true);
+});
+
+const reads = [
+  'readAdmission',
+  'readTicket',
+  'readStatuses',
+  'confirmedSlot',
+  'finalizedBlockHeight',
+  'queueHead',
+  'build',
+] as const;
+
+test('429 right after the purchase delays the settlement until the RPC answers', async () => {
+  const { w, start, run } = world();
+  reads.forEach((name) => w.limited.add(name));
+  const settler = start();
+  await run(settler, 3);
+  expect(w.builds).toEqual([]);
+  w.limited.clear();
+  await run(settler, 2);
+  expect(w.read('ticket').state).toBe('settled');
+  expect(signatures(w)).toEqual(['settle-1']);
+});
+
+test('429 on every read does not hold back the saved transaction', async () => {
+  const { w, start } = world();
+  const settler = start();
+  w.faults.settle = ['drop'];
+  await settler.advance('ticket');
+  reads.forEach((name) => w.limited.add(name));
+  w.pass(12);
+  expect(await settler.advance('ticket')).toMatchObject({ status: 'sent', signature: 'settle-1' });
+  w.pass(12);
+  expect(w.read('ticket').state).toBe('settled');
+  expect(w.builds).toHaveLength(1);
+});
+
+test('429 on the send repeats the same transaction', async () => {
+  const { w, start, run } = world();
+  w.limited.add('send');
+  const settler = start();
+  await run(settler, 3);
+  expect(signatures(w)).toEqual(Array(3).fill('settle-1'));
+  w.limited.clear();
+  await run(settler, 2);
+  expect(w.read('ticket').state).toBe('settled');
+  expect(w.builds).toHaveLength(1);
+});
+
+test('429 through the deadline still ends in one refund and one claim', async () => {
+  const { w, start, run } = world();
+  const settler = start();
+  await run(settler, 0);
+  reads.forEach((name) => w.limited.add(name));
+  w.slot = deadline + 1;
+  await run(settler, 3);
+  w.limited.clear();
+  w.limited.add('send');
+  await run(settler, 2);
+  w.limited.clear();
+  await run(settler, 4);
+  expect(w.read('ticket')).toMatchObject({ state: 'refunded', claimed: true });
+  expect(purposes(w)).toEqual(['refund', 'claim']);
+});
+
+test('a refund drill withholds the settlement and keeps the refund and claim', async () => {
+  const { w, chain, store } = world();
+  const settler = createEcvrfSettler({
+    store,
+    chain,
+    clock: { now: () => w.now },
+    limits: {
+      maxSameFailures: 3,
+      maxRebuildsAfterLanding: 1,
+      retryDelayMs: 10_000,
+      haltedCheckMs: 600_000,
+      unsupportedCheckMs: 3_600_000,
+    },
+    report: (event) => w.events.push(event),
+    drill: () => 7,
+  });
+  for (let i = 0; i < 12; i++) {
+    await settler.advanceAll();
+    w.pass(12);
+  }
+  expect(purposes(w)).toEqual(['refund', 'claim']);
+  expect(w.read('ticket')).toMatchObject({ state: 'refunded', claimed: true });
+  expect(w.events).toEqual([{ code: 'refund-drill', ticket: 'ticket', drill: 7 }]);
+  expect((await store.load('ticket'))?.drill).toBe(7);
+});
+
+test('an unsupported queue head is read and reported once an hour', async () => {
+  const { w, start, chain } = world();
+  let count = 0;
+  chain.readAdmission = async () => {
+    count++;
+    return { unsupported: 'not-sol-payment' };
+  };
+  const settler = start();
+  for (let i = 0; i < 5; i++) await settler.advanceAll();
+  expect(count).toBe(1);
+  expect(w.events).toHaveLength(1);
+  w.now += 3_600_000;
+  await settler.advanceAll();
+  expect(count).toBe(2);
 });
