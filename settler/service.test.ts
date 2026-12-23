@@ -993,3 +993,27 @@ test('a reservation in a new process reads the slot itself', async () => {
   expect((await boot().reserve(request(1))).state).toBe('reserved');
   expect(s.reads.slot).toBe(2);
 });
+
+test('ten open pages cost no more requests than one', async () => {
+  /** One day of pages that each ask every five seconds, in pairs at the same moment. */
+  async function day(pages: number, restarts: boolean) {
+    const { s, boot } = fixture();
+    let service = boot();
+    let failed = 0;
+    for (let at = 0; at < DAY * 1_000; at += 5_000)
+      for (let page = 0; page < pages; page += 2) {
+        s.now = start * 1_000 + at + page * 500;
+        if (restarts) service = boot();
+        const pair = Array.from({ length: Math.min(2, pages - page) }, () => service.status(pool));
+        for (const { state } of await Promise.all(pair)) failed += Number(state !== 'open');
+      }
+    expect(failed).toBe(0);
+    return s.requests;
+  }
+  for (const restarts of [false, true]) {
+    const [one, ten] = [await day(1, restarts), await day(10, restarts)];
+    if (process.env.SHOW_REQUESTS) console.log({ restarts, one, ten });
+    expect(ten).toBe(one);
+    expect(one).toBeLessThan(1_000);
+  }
+}, 30_000);
