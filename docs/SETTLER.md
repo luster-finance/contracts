@@ -145,12 +145,12 @@ To change the limit, edit `RPC_DAILY_REQUESTS` and run `W deploy`. Below 2,750 t
 | Use                                                                         | Requests to the settling RPC                                                                                                                                                                                                                                                                                                  |
 | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | No buyers                                                                   | about 375 a day, from the cron run every ten minutes and the scan for refunds every 50 minutes                                                                                                                                                                                                                                |
-| `status` alone, called all day at any interval, such as by a page left open | at most about 870 more: a balance every five minutes, and four requests every ten minutes for the check. If the first read of the check fails all day, about 1,450. If only the history is unreadable, each repeat takes four requests: about 5,250 with a call every 11 seconds, or 5,625 a day together with the row above. |
+| `status` alone, called all day at any interval, such as by a page left open | at most about 870 more: a balance every five minutes, and four requests every ten minutes for the check. If the first read of the check fails all day, about 1,450. If only the history is unreadable, each repeat takes four requests: about 5,800 with a call every five seconds, as web makes them, or 6,150 a day together with the row above. With one every 11 seconds, it is about 5,250. |
 | One quote that is not used                                                  | about 45, because the pool is read every three seconds for 150 seconds                                                                                                                                                                                                                                                        |
 | One purchase with its reservation                                           | about 95. A refund needs about 75 instead of 50, counted in [refund.harness.ts](../settler/refund.harness.ts).                                                                                                                                                                                                                |
 | Reservations without a gap                                                  | 1,230 to 1,560 an hour                                                                                                                                                                                                                                                                                                        |
 
-These are calculated, except for the counts of one settlement and one refund. The limit is therefore reached by about (limit − 575) ÷ 95 separate purchases, or by reservations without a gap in (limit − 2,750) ÷ 1,560 hours if there are many, and in (limit − 400) ÷ 1,230 hours if one follows another. One buyer who reserves every two minutes is enough for the last case. Web's limits per buyer and per IP address slow this down and do not prevent it.
+These are calculated, except for the counts of one settlement and one refund. On the deployed worker, an hour with reservations only took 1,262 requests, and one purchase 76 to 84. Both were measured on 2026-12-23 with the version before LUS-184. The limit is therefore reached by about (limit − 575) ÷ 95 separate purchases, or by reservations without a gap in (limit − 2,750) ÷ 1,560 hours if there are many, and in (limit − 400) ÷ 1,230 hours if one follows another. One buyer who reserves every two minutes is enough for the last case. Web's limits per buyer and per IP address slow this down and do not prevent it.
 
 The RPC account is a QuickNode trial with 10 million credits a month and 30 credits for each Solana request. That is about 11,000 requests a day, shared with web. When they run out, web's stock display stops too.
 
@@ -168,7 +168,7 @@ The `reason` is `rateLimit` for a 429, and `transport` for a 403, a timeout or a
 
 Run every command from the repository root with a Wrangler login for the right account. `W` stands for `bunx wrangler --config settler/wrangler.jsonc`. If the login has more than one Cloudflare account, set `CLOUDFLARE_ACCOUNT_ID` first.
 
-`D` stands for `W deploy --durable-objects-code-update-mode immediate`. Use it to stop, to resume, for the drill and to replace the running version. After a plain `W deploy`, a running Durable Object can keep its old code and settings [for up to 300 seconds](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/) and accept reservations meanwhile. `D` restarts it at once, and unfinished purchases continue from its storage. Each deployment needs the option again. It has not been tried on the deployed worker yet.
+`D` stands for `W deploy --durable-objects-code-update-mode immediate`. Use it to stop, to resume, for the drill and to replace the running version. After a plain `W deploy`, a running Durable Object can keep its old code and settings [for up to 300 seconds](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/) and accept reservations meanwhile. With `D`, the new version answered 7.3 to 27.9 seconds after the start of the deployment, measured on 2026-12-23. Until then the old one answers and accepts reservations. Unfinished purchases continue from the storage. Each deployment needs the option again.
 
 | Step                                        | Command                                                                                                                                                                                                                | It worked when                                                                                                                                                                                                                                                             |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -189,7 +189,7 @@ Run every command from the repository root with a Wrangler login for the right a
 
 A cron change reaches every location within 15 minutes, and the cron runs every ten minutes. Wait up to 25 minutes for a log line of step 4, 6 or 8 before you look for a fault.
 
-**CPU time.** The account uses Workers Paid, confirmed on 2026-12-23. `limits.cpu_ms` is 30,000. The proof and its two checks are JavaScript curve arithmetic, and the first purchase also derives up to 100 addresses. The time has not been measured. Before reservations open to buyers, read `cpuTimeMs` in Workers Logs for the cron run of step 8 and for the alarm that settles the first test purchase. Write both values here.
+**CPU time.** The account uses Workers Paid, confirmed on 2026-12-23. `limits.cpu_ms` is 30,000. The proof and its two checks are JavaScript curve arithmetic, and the first purchase also derives up to 100 addresses. `cpuTimeMs` in Workers Logs showed 44 ms for the proof check of step 8 and 158 ms for the settlement of the first test purchase, on 2026-12-23. After another first deployment, read both again and write them here.
 
 ## Deploy the version of LUS-184
 
@@ -199,7 +199,7 @@ This version replaces the one of `caef77b` on the same storage. Secrets, the reg
    - `ECVRF_DEPLOYMENT_ID`, `ECVRF_PUBLIC_KEY` and `SETTLER_FEE_PAYER_ADDRESS` are not empty, and equal the registered values and the address of the fee payer. **With an empty value the worker refuses reservations, and purchases that were already accepted are refunded instead of settled.**
    - No temporary value of the first deployment is left: `MANUAL_STOP` and `PROVER_CHECK` are empty, and `crons` is `*/10 * * * *`.
 2. Keep a copy of the state file, with the command in [Lost storage](#automatic-stop-and-resume), and note that `status` answers `open`.
-3. Run `D`, which [updates the running worker at once](#first-deployment). After the next cron run, the log shows no `invalid-setting`, the state file has the same stops as the copy, and `status` answers `open`.
+3. Run `D`, which [reaches the running worker within about half a minute](#first-deployment). After the next cron run, the log shows no `invalid-setting`, the state file has the same stops as the copy, and `status` answers `open`.
 4. Make two test purchases, the second one within 120 seconds of the first, while its reservation still counts. A quote of web lasts 90 seconds, and its reservation 30 seconds longer. Both are settled within 48 slots, as in step 13 above, and their records are published.
 5. As the last step, rehearse one refund with a new number in [`REFUND_DRILL`](#refund-drill) and `D`, because the repeats of refunds and claims have changed. The ticket is refunded and claimed once each, and the pool stops with `refunded`. Then empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and run `D`. `status` answers `open`.
 
@@ -207,7 +207,10 @@ This version replaces the one of `caef77b` on the same storage. Secrets, the reg
 
 A stop refuses new reservations and survives restarts. Purchases that were already accepted continue to their settlement, or to their refund and claim. A settlement after 49 to 72 slots only logs `slow-settlement`.
 
-**To stop reservations now,** set `MANUAL_STOP` to `1` and run `D`, which is `bunx wrangler --config settler/wrangler.jsonc deploy --durable-objects-code-update-mode immediate`. Without the option, the running worker can accept reservations for up to 300 seconds more.
+**To stop reservations now:**
+
+1. Stop the quotes in web first. This took 8.9 seconds on 2026-12-23. Nobody can buy without a quote, but the open ones stay valid until they expire.
+2. Set `MANUAL_STOP` to `1` and run `D`, which is `bunx wrangler --config settler/wrangler.jsonc deploy --durable-objects-code-update-mode immediate`. The old version accepts reservations for [7.3 to 27.9 seconds](#first-deployment) more. Without the option, this can take up to 300 seconds.
 
 Each incident has a number, a reason, a time and a ticket. All four appear in the log line `stopped` and in the state file.
 
@@ -232,7 +235,7 @@ The worker finds pending purchases and unclaimed refunds on chain. It does not l
 
 ## Refund drill
 
-`REFUND_DRILL` is `<number>:<buyer>`. The worker withholds the settlement of the first purchase that this buyer makes after the setting is deployed. Deploy it with `D`, or the purchase can still meet the old setting. The refund, the claim and the automatic stop then work as usual.
+`REFUND_DRILL` is `<number>:<buyer>`. The worker withholds the settlement of the first purchase that this buyer makes after the setting is deployed. Deploy it with `D` and wait until [the new version answers](#first-deployment), or the purchase can still meet the old setting. The refund, the claim and the automatic stop then work as usual.
 
 The drill exists to rehearse what a buyer sees when a settlement does not arrive, which cannot be caused reliably from outside. It also shows that the operator can withhold a settlement. Use it only for that rehearsal on Devnet. On another public cluster the setting is wrong. The drill is then off and reservations are refused. The log line `refund-drill` and the field `drill` of the public record name the ticket. Each number works once, also after a restart.
 
@@ -277,7 +280,7 @@ Ten conditions were measured on local validators on 2026-12-23. [Conditions and 
 - **Under load, all 30 purchases settled within the limit.** The fourth and last attempt of `load` was valid: the largest adjusted value was 21 slots, with a limit of 48, at 179.9 ms per slot on average. The first three attempts were not valid, because the validator's slots were too long. None of their 90 purchases exceeded 48 or stayed open. [Fourth run](https://github.com/luster-finance/contracts/actions/runs/51247895995)
 - `idle-devnet` is informative.
 
-Local slots are not Devnet's, so the first deployment still checks five test purchases there.
+Local slots are not Devnet's, so the first deployment still checks five test purchases there. The test purchases on 2026-12-23 took 12 to 19 slots in total.
 
 The measured commits are `e25c183`, `7c849e6`, `0d29553`, and `524026f` for the fourth attempt of `load`. Since then, fixes changed when reservations are refused, how expired or unreadable transactions are followed up, and when lost refunds are searched for. A settlement that is on time takes the same steps, and the pool is still read every three seconds. In the files of `client/` that the settler uses, only the program ID has changed, from `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` to `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6`, and in the program itself. Only the fourth attempt ran with the new ID.
 

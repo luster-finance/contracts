@@ -985,6 +985,20 @@ test('a reservation in a new process relies on no saved check or balance', async
   expect(store.countReservations(start)).toBe(0);
 });
 
+test('a reservation that finds lost history also discards the saved check', async () => {
+  const { s, boot, request } = fixture();
+  expect((await boot().status(pool)).state).toBe('open');
+  s.history = false;
+  s.now += 1_000;
+  expect((await boot().status(pool)).state).toBe('open');
+  expect(await boot().reserve(request(1))).toEqual({ state: 'unavailable' });
+  // The pause of the failed check is over, and the saved one would still count for nine minutes.
+  s.now += 3_000;
+  const { target } = s.reads;
+  expect((await boot().status(pool)).state).toBe('unavailable');
+  expect(s.reads.target).toBe(target + 1);
+});
+
 test('a ticket that finished makes the saved balance unusable for the status too', async () => {
   const { s, boot, save, settle } = fixture();
   await save('ticket');
