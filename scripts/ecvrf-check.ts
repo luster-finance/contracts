@@ -39,7 +39,7 @@ export type ProgramChange = {
 export interface CheckChain {
   sources: readonly { name: string; read(): Promise<{ contextSlot: number; data: Uint8Array }> }[];
   finalizedSlot(): Promise<number>;
-  readOutcome(ticket: string): Promise<DrawOutcome>;
+  readOutcome(ticket: string): Promise<{ outcome: DrawOutcome; admission: EcvrfAdmission }>;
   /** Null fields when the RPC no longer has the block. */
   readAdmissionBlock(slot: number): Promise<{ time: number | null; leader: string | null }>;
   readPrograms(): Promise<ProgramsView>;
@@ -194,9 +194,9 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
     }
   }
 
-  async function draft(ticket: string, { admission, drill }: SettlementJob, readings: SlotHashReading[]) {
-    const acceptedSlot = Number(admission.acceptedSlot);
-    const [outcome, programs, block, programHistory] = await Promise.all([
+  async function draft(ticket: string, { purchase, drill }: SettlementJob, readings: SlotHashReading[]) {
+    const { acceptedSlot } = purchase;
+    const [{ outcome, admission }, programs, block, programHistory] = await Promise.all([
       chain.readOutcome(ticket),
       chain.readPrograms(),
       chain.readAdmissionBlock(acceptedSlot),
@@ -225,19 +225,16 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
     const job = await store.loadJob(ticket);
     if (!job) return;
     if ((await store.loadDraft(ticket)) === null) {
-      const { acceptedSlot } = job.admission;
+      const { acceptedSlot } = job.purchase;
       const saved = new Set((await store.readings(ticket)).map(({ source }) => source));
       await Promise.all(
         chain.sources
           .filter(({ name }) => !saved.has(name))
-          .map((source) => readSource(ticket, acceptedSlot, source)),
+          .map((source) => readSource(ticket, String(acceptedSlot), source)),
       );
       if (!job.outcome) return;
       const readings = new Map((await store.readings(ticket)).map((reading) => [reading.source, reading]));
-      if (
-        readings.size < names.length &&
-        (await chain.finalizedSlot()) <= Number(acceptedSlot) + READABLE_SLOTS
-      )
+      if (readings.size < names.length && (await chain.finalizedSlot()) <= acceptedSlot + READABLE_SLOTS)
         return;
       await draft(
         ticket,

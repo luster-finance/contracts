@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   halted INTEGER NOT NULL, judged INTEGER NOT NULL DEFAULT 0, published INTEGER NOT NULL DEFAULT 0,
   accepted_slot INTEGER NOT NULL, draft TEXT, job TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS unsaved (ticket TEXT PRIMARY KEY, slot INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS readings (
   ticket TEXT NOT NULL, source TEXT NOT NULL, reading TEXT NOT NULL, PRIMARY KEY (ticket, source)
 );
@@ -100,7 +101,7 @@ export function createPoolStore(storage: SqlStorageHost) {
           Number(next.finished),
           next.outcome,
           Number(halted),
-          Number(next.admission.acceptedSlot),
+          next.purchase.acceptedSlot,
           JSON.stringify(next),
         );
         return true;
@@ -149,7 +150,10 @@ export function createPoolStore(storage: SqlStorageHost) {
     number: (name: Named) => read(name),
     setNumber: (name: Named, value: number) => write(name, value),
 
-    countUnfinished: () => all<{ n: number }>('SELECT count(*) AS n FROM jobs WHERE finished = 0')[0].n,
+    countUnfinished: () =>
+      all<{ n: number }>(
+        'SELECT (SELECT count(*) FROM jobs WHERE finished = 0) + (SELECT count(*) FROM unsaved) AS n',
+      )[0].n,
     /** Tickets with a final outcome that has not been compared with the stop conditions. */
     unjudged: () => tickets('outcome IS NOT NULL AND judged = 0'),
     /** Unfinished tickets on which a purpose stopped, and no open `limit` incident. */
@@ -163,9 +167,18 @@ export function createPoolStore(storage: SqlStorageHost) {
 
     /** Accepted slots of the purchases whose landing slot is not known yet. */
     openAdmissions: () =>
-      all<{ slot: number }>('SELECT accepted_slot AS slot FROM jobs WHERE judged = 0').map(
-        ({ slot }) => slot,
-      ),
+      all<{ slot: number }>(
+        'SELECT accepted_slot AS slot FROM jobs WHERE judged = 0 UNION ALL SELECT slot FROM unsaved',
+      ).map(({ slot }) => slot),
+
+    /** Pending tickets without a job, because they are unsupported or could not be read. */
+    unsaved: () => all<{ ticket: string }>('SELECT ticket FROM unsaved').map(({ ticket }) => ticket),
+    addUnsaved(ticket: string, slot: number) {
+      all('INSERT OR IGNORE INTO unsaved VALUES (?, ?)', ticket, slot);
+    },
+    dropUnsaved(ticket: string) {
+      all('DELETE FROM unsaved WHERE ticket = ?', ticket);
+    },
 
     activeStops,
 

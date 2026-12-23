@@ -6,6 +6,7 @@ import {
   type Action,
   type Attempt,
   type ChainView,
+  type Purchase,
   type Purpose,
   type SettlementEvent,
   type SettlementJob,
@@ -42,10 +43,19 @@ export type SendResult =
   /** Anything else, including a timeout. The transaction may have been sent. */
   | { status: 'unknown'; reason: string };
 
+export type PurchaseView = { state: TicketView['state'] } & (
+  | { purchase: Purchase }
+  /** No transaction of the settler fits this ticket. */
+  | { unsupported: string; acceptedSlot: number | null }
+);
+
 /** What the settler needs from RPC, the SDK and the signer. Reads throw `RpcFailure`. */
 export interface SettlementChain {
-  readAdmission(ticket: string): Promise<{ admission: EcvrfAdmission } | { unsupported: string }>;
-  readTicket(admission: EcvrfAdmission): Promise<TicketView>;
+  /** Read the ticket and its record account. No transaction history is needed. */
+  readPurchase(ticket: string): Promise<PurchaseView>;
+  /** Read and verify the purchase transaction, which a proof depends on. */
+  readAdmission(ticket: string): Promise<{ admission: EcvrfAdmission; withheld: string | null }>;
+  readTicket(purchase: Purchase): Promise<TicketView>;
   readStatuses(signatures: string[]): Promise<ReadonlyMap<string, SignatureView>>;
   confirmedSlot(): Promise<number>;
   finalizedBlockHeight(): Promise<number>;
@@ -56,8 +66,9 @@ export interface SettlementChain {
   /** Null when the finalized ticket no longer needs the transaction. */
   build(
     purpose: Purpose,
-    admission: EcvrfAdmission,
-    options: { fromSlot: number; alternate: number },
+    purchase: Purchase,
+    /** `admission` is set for a settlement. */
+    options: { fromSlot: number; alternate: number; admission: EcvrfAdmission | null },
   ): Promise<SignedTransaction | null>;
   send(attempt: Attempt, options: { skipPreflight: boolean }): Promise<SendResult>;
 }
@@ -81,7 +92,8 @@ export type SettlementProgress =
   | { status: 'rejected'; purpose: Purpose; signature: string; reason: string }
   | { status: 'waiting'; for: Extract<Action, { do: 'wait' }>['for'] }
   | { status: 'stopped'; purpose: Purpose; reason: string }
-  | { status: 'unsupported' | 'unavailable'; reason: string }
+  | { status: 'unavailable'; reason: string }
+  | { status: 'unsupported'; reason: string; acceptedSlot: number | null }
   /** Another worker saved this ticket first. */
   | { status: 'contended' };
 
@@ -94,13 +106,16 @@ type Ports = {
   limits: SettlementLimits;
   report(event: SettlementEvent): void;
   /** The refund drill that a new purchase belongs to. The store marks it used when it saves the job. */
-  drill?(admission: EcvrfAdmission): number | null;
+  drill?(purchase: Purchase): number | null;
+  /** False while a setting is wrong. Tickets are then refunded and not settled. */
+  canSettle?: boolean;
 };
 
 export const failureReason = (error: unknown) => (error instanceof RpcFailure ? error.reason : 'unexpected');
 
-export function createEcvrfSettler({ store, chain, clock, limits, report, drill }: Ports) {
-  const unsupported = new Map<string, { reason: string; until: number }>();
+export function createEcvrfSettler({ store, chain, clock, limits, report, drill, canSettle = true }: Ports) {
+  type Unsupported = Extract<SettlementProgress, { status: 'unsupported' }>;
+  const unsupported = new Map<string, { progress: Unsupported; until: number }>();
 
   /** Save a change and return the stored job, or null when another worker was first. */
   async function commit(job: SettlementJob) {
@@ -123,12 +138,12 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill 
     return result.status === 'duplicate' ? step(job.ticket) : { status: 'sent', purpose, signature };
   }
 
-  async function readView({ admission, attempt, past }: SettlementJob): Promise<ChainView> {
+  async function readView({ purchase, attempt, past }: SettlementJob): Promise<ChainView> {
     // A height read before the statuses proves that a missing signature has expired.
     const finalizedBlockHeight = await chain.finalizedBlockHeight();
     const signatures = [...past, ...(attempt ? [attempt] : [])].map(({ signature }) => signature);
     const statuses = signatures.length ? await chain.readStatuses(signatures) : new Map();
-    const ticket = await chain.readTicket(admission);
+    const ticket = await chain.readTicket(purchase);
     const confirmedSlot = await chain.confirmedSlot();
     return { now: clock.now(), finalizedBlockHeight, statuses, ticket, confirmedSlot };
   }
@@ -137,17 +152,16 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill 
     let job = await store.load(ticket);
     if (!job) {
       const known = unsupported.get(ticket);
-      if (known && clock.now() < known.until) return { status: 'unsupported', reason: known.reason };
-      const found = await chain.readAdmission(ticket);
+      if (known && clock.now() < known.until) return known.progress;
+      const found = await chain.readPurchase(ticket);
       if ('unsupported' in found) {
-        unsupported.set(ticket, {
-          reason: found.unsupported,
-          until: clock.now() + limits.unsupportedCheckMs,
-        });
-        report({ code: 'unsupported', ticket, reason: found.unsupported });
-        return { status: 'unsupported', reason: found.unsupported };
+        const { unsupported: reason, acceptedSlot } = found;
+        const progress = { status: 'unsupported', reason, acceptedSlot } as const;
+        unsupported.set(ticket, { progress, until: clock.now() + limits.unsupportedCheckMs });
+        report({ code: 'unsupported', ticket, reason });
+        return progress;
       }
-      job = newJob(ticket, found.admission, drill?.(found.admission) ?? null);
+      job = newJob(found.purchase, drill?.(found.purchase) ?? null);
       if (!(await store.save(job))) return { status: 'contended' };
       if (job.drill !== null) report({ code: 'refund-drill', ticket, drill: job.drill });
     }
@@ -164,24 +178,37 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill 
     } catch (error) {
       const { attempt } = job;
       if (!(error instanceof RpcFailure) || !attempt || attempt.rejected) throw error;
+      if (attempt.purpose === 'settle' && !canSettle) throw error;
       // The same bytes can land at most once, so an RPC that refuses reads does not hold them back.
       report({ code: 'unavailable', ticket, reason: error.reason });
       return send(job, attempt, false);
     }
     const { ticket: view, now } = chainView;
-    const planned = planSettlement(job, chainView, limits);
+    const planned = planSettlement(job, chainView, limits, canSettle);
     const { action } = planned;
     if (action.do === 'send') return send(job, action.attempt, false);
 
     let next = planned.job;
     let progress: SettlementProgress;
     const events = [...planned.events];
+    if (action.do === 'build' && action.purpose === 'settle' && !next.admission) {
+      // Read on every pass until it succeeds. The plan moves on to the refund at the deadline.
+      const { admission, withheld } = await chain.readAdmission(ticket);
+      const saved = await commit({ ...next, admission, withheld });
+      if (!saved) return { status: 'contended' };
+      if (withheld) {
+        report({ code: 'withheld', ticket, reason: withheld });
+        return { status: 'waiting', for: 'deadline' };
+      }
+      job = saved;
+      next = saved;
+    }
     if (action.do === 'build') {
       const { purpose, alternate } = action;
+      const { purchase, admission } = next;
       try {
-        const signed = await chain.build(purpose, job.admission, { fromSlot: view.slot, alternate });
-        const late =
-          purpose === 'settle' && (await chain.confirmedSlot()) >= Number(job.admission.deadlineSlot);
+        const signed = await chain.build(purpose, purchase, { fromSlot: view.slot, alternate, admission });
+        const late = purpose === 'settle' && (await chain.confirmedSlot()) >= purchase.deadlineSlot;
         if (signed && !late) {
           const attempt: Attempt = { ...signed, purpose, preflightPassed: false, rejected: null };
           const saved = await commit({ ...next, attempt });

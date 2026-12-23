@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { EcvrfAdmission } from '../client/gacha.mjs';
 import fixtures from '../tests/fixtures/ecvrf-contract.json';
-import type { Purpose, SettlementJob, SettlementLimits } from './ecvrf-settlement';
+import type { Purchase, Purpose, SettlementJob, SettlementLimits } from './ecvrf-settlement';
 import {
   BuildFailure,
   createEcvrfSettler,
@@ -23,6 +23,14 @@ const admissionOf = (ticket: string): EcvrfAdmission => ({
   quoteSigner: fixed.buyer,
   quoteSignature: '00'.repeat(64),
   signature: 'purchase',
+});
+
+const purchaseOf = (ticket: string): Purchase => ({
+  ticket,
+  pool: fixed.pool,
+  buyer: fixed.buyer,
+  acceptedSlot: accepted,
+  deadlineSlot: deadline,
 });
 
 type Fault =
@@ -99,9 +107,13 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
     if (w.down) throw new RpcFailure('transport');
   };
   const chain: SettlementChain = {
+    async readPurchase(ticket) {
+      up();
+      return { state: w.read(ticket).state, purchase: purchaseOf(ticket) };
+    },
     async readAdmission(ticket) {
       up();
-      return { admission: admissionOf(ticket) };
+      return { admission: admissionOf(ticket), withheld: null };
     },
     async readTicket({ ticket }) {
       up();
@@ -129,20 +141,21 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
       up();
       return w.unclaimed;
     },
-    async build(purpose, admission, { alternate }) {
+    async build(purpose, { ticket }, { alternate, admission }) {
+      expect(admission?.ticket ?? null).toBe(purpose === 'settle' ? ticket : (admission?.ticket ?? null));
       up();
       const fault = w.buildFaults.shift();
       if (fault) throw fault;
       const signature = `${purpose}-${w.builds.length + 1}`;
       const tx = {
         signature,
-        ticket: admission.ticket,
+        ticket,
         purpose,
         lastValid: w.slot + validity,
         minContextSlot: w.slot,
       };
       txs.set(signature, tx);
-      w.builds.push({ signature, purpose, ticket: admission.ticket, alternate });
+      w.builds.push({ signature, purpose, ticket, alternate });
       w.slot += w.slotDuringBuild;
       return {
         signature,
@@ -373,8 +386,9 @@ test('two workers never send two different transactions', async () => {
   await a.advance('ticket');
   w.pass(1);
   w.faults.settle = Array(4).fill('ignore');
+  // One of them loses the save of the purchase transaction and builds nothing.
   const first = await race();
-  expect(w.builds).toHaveLength(2);
+  expect(w.builds).toHaveLength(1);
   expect(first.map(({ status }) => status).toSorted()).toEqual(['contended', 'sent']);
   expect(signatures(w)).toHaveLength(1);
   await race();
@@ -382,6 +396,8 @@ test('two workers never send two different transactions', async () => {
   // They race again to replace the expired transaction.
   w.pass(22);
   const second = await race();
+  // Both signed a replacement, and only the saved one is sent.
+  expect(w.builds).toHaveLength(3);
   expect(second.map(({ status }) => status).toSorted()).toEqual(['contended', 'sent']);
   expect(new Set(signatures(w)).size).toBe(2);
   await run(a, 3);
@@ -595,7 +611,11 @@ test('a stopped claim resumes on request, or ends when someone else claims', asy
     const before = w.builds.length;
     if (resume) await settler.resume('ticket');
     else {
-      const other = (await chain.build('claim', admissionOf('ticket'), { fromSlot: 0, alternate: 0 }))!;
+      const other = (await chain.build('claim', purchaseOf('ticket'), {
+        fromSlot: 0,
+        alternate: 0,
+        admission: null,
+      }))!;
       await chain.send(
         { ...other, purpose: 'claim', preflightPassed: false, rejected: null },
         { skipPreflight: false },
@@ -656,8 +676,16 @@ test('lost state is rebuilt from the queue head and from unclaimed refunds on ch
 
 test('an unsupported ticket is reported with its reason and never sent', async () => {
   const { w, start, chain, rows } = world();
-  chain.readAdmission = async () => ({ unsupported: 'spl-payment' });
-  expect(await start().advance('ticket')).toEqual({ status: 'unsupported', reason: 'spl-payment' });
+  chain.readPurchase = async () => ({
+    state: 'pending',
+    unsupported: 'spl-payment',
+    acceptedSlot: accepted,
+  });
+  expect(await start().advance('ticket')).toEqual({
+    status: 'unsupported',
+    reason: 'spl-payment',
+    acceptedSlot: accepted,
+  });
   expect(w.builds).toEqual([]);
   expect(rows.size).toBe(0);
   expect(w.events).toEqual([{ code: 'unsupported', ticket: 'ticket', reason: 'spl-payment' }]);
@@ -791,17 +819,18 @@ test('a stale read after a refund does not start another refund', async () => {
 test('a recovery that could not read a found ticket is not complete', async () => {
   const { w, start, chain } = world();
   w.unclaimed = ['ticket'];
-  const { readAdmission } = chain;
-  chain.readAdmission = async () => {
+  const { readPurchase } = chain;
+  chain.readPurchase = async () => {
     throw new RpcFailure('transport');
   };
   const settler = start();
   expect(await settler.recover()).toBe(false);
-  chain.readAdmission = readAdmission;
+  chain.readPurchase = readPurchase;
   expect(await settler.recover()).toBe(true);
 });
 
 const reads = [
+  'readPurchase',
   'readAdmission',
   'readTicket',
   'readStatuses',
@@ -893,9 +922,9 @@ test('a refund drill withholds the settlement and keeps the refund and claim', a
 test('an unsupported queue head is read and reported once an hour', async () => {
   const { w, start, chain } = world();
   let count = 0;
-  chain.readAdmission = async () => {
+  chain.readPurchase = async () => {
     count++;
-    return { unsupported: 'not-sol-payment' };
+    return { state: 'pending', unsupported: 'not-sol-payment', acceptedSlot: null };
   };
   const settler = start();
   for (let i = 0; i < 5; i++) await settler.advanceAll();
@@ -904,4 +933,65 @@ test('an unsupported queue head is read and reported once an hour', async () => 
   w.now += 3_600_000;
   await settler.advanceAll();
   expect(count).toBe(2);
+});
+
+test('an unreadable purchase transaction delays the settlement and never the refund', async () => {
+  for (const recovers of [true, false]) {
+    const { w, start, run, chain, store } = world();
+    const { readAdmission } = chain;
+    chain.readAdmission = async () => {
+      throw new RpcFailure('transport');
+    };
+    const settler = start();
+    await run(settler, 2);
+    expect(w.builds).toEqual([]);
+    // The ticket is saved, so its age and its refund no longer depend on the history.
+    expect((await store.load('ticket'))?.admission).toBeNull();
+    if (recovers) chain.readAdmission = readAdmission;
+    await run(settler, 12);
+    expect(purposes(w)).toEqual(recovers ? ['settle'] : ['refund', 'claim']);
+  }
+});
+
+test('a purchase that must not be settled is reported once, refunded and claimed', async () => {
+  const { w, start, run, chain } = world();
+  chain.readAdmission = async (ticket) => ({
+    admission: admissionOf(ticket),
+    withheld: 'other-deployment',
+  });
+  await run(start(), 14);
+  expect(purposes(w)).toEqual(['refund', 'claim']);
+  expect(w.read('ticket')).toMatchObject({ state: 'refunded', claimed: true });
+  expect(w.events).toEqual([{ code: 'withheld', ticket: 'ticket', reason: 'other-deployment' }]);
+});
+
+test('a worker that may not settle also stops repeating a saved settlement', async () => {
+  const { w, start, chain, store } = world();
+  w.faults.settle = ['ignore'];
+  await start().advance('ticket');
+  const paused = createEcvrfSettler({
+    store,
+    chain,
+    clock: { now: () => w.now },
+    limits: {
+      maxSameFailures: 3,
+      maxRebuildsAfterLanding: 1,
+      retryDelayMs: 10_000,
+      haltedCheckMs: 600_000,
+      unsupportedCheckMs: 3_600_000,
+    },
+    report: () => {},
+    canSettle: false,
+  });
+  w.pass(12);
+  expect(await paused.advance('ticket')).toEqual({ status: 'waiting', for: 'deadline' });
+  w.limited.add('finalizedBlockHeight');
+  expect((await paused.advance('ticket')).status).toBe('unavailable');
+  w.limited.clear();
+  expect(signatures(w)).toEqual(['settle-1']);
+  for (let i = 0; i < 12; i++) {
+    await paused.advance('ticket');
+    w.pass(12);
+  }
+  expect(purposes(w)).toEqual(['settle', 'refund', 'claim']);
 });

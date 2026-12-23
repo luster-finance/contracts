@@ -32,12 +32,25 @@ type Failures = {
   halted: string | null;
 };
 
+/** What the ticket and its record account show. It is enough to refund and to claim. */
+export type Purchase = {
+  ticket: string;
+  pool: string;
+  buyer: string;
+  acceptedSlot: number;
+  deadlineSlot: number;
+};
+
 /** Everything saved for one ticket. It holds no key and no RPC URL. */
 export type SettlementJob = {
   ticket: string;
   /** Increases by one on every save, so two workers cannot both replace the same state. */
   revision: number;
-  admission: EcvrfAdmission;
+  purchase: Purchase;
+  /** The verified purchase transaction. Only a settlement needs it, so a refund does not wait for it. */
+  admission: EcvrfAdmission | null;
+  /** Why this ticket must not be settled, or null. */
+  withheld: string | null;
   /** The refund drill that keeps this ticket from being settled. */
   drill: number | null;
   attempt: Attempt | null;
@@ -84,6 +97,7 @@ export type SettlementEvent =
   | { code: 'expired'; ticket: string; purpose: Purpose; signature: string }
   | { code: 'unsupported' | 'unavailable'; ticket: string; reason: string }
   | { code: 'refund-drill'; ticket: string; drill: number }
+  | { code: 'withheld'; ticket: string; reason: string }
   | { code: 'queue-unavailable' | 'scan-unavailable'; reason: string };
 
 export type Action =
@@ -106,15 +120,13 @@ const unusableSlotHash = new Set([
   'SlotHashMalformed',
 ]);
 
-export function newJob(
-  ticket: string,
-  admission: EcvrfAdmission,
-  drill: number | null = null,
-): SettlementJob {
+export function newJob(purchase: Purchase, drill: number | null = null): SettlementJob {
   return {
-    ticket,
+    ticket: purchase.ticket,
     revision: 1,
-    admission,
+    purchase,
+    admission: null,
+    withheld: null,
     drill,
     attempt: null,
     past: [],
@@ -174,10 +186,18 @@ function closeAttempt(
   };
 }
 
-/** Decide the next step of one ticket. Reads no clock, network or storage. */
-export function planSettlement(saved: SettlementJob, view: ChainView, limits: SettlementLimits): Plan {
+/**
+ * Decide the next step of one ticket. Reads no clock, network or storage. Without `canSettle` a pending
+ * ticket waits for its refund.
+ */
+export function planSettlement(
+  saved: SettlementJob,
+  view: ChainView,
+  limits: SettlementLimits,
+  canSettle = true,
+): Plan {
   const { ticket, statuses, now } = view;
-  const deadline = Number(saved.admission.deadlineSlot);
+  const deadline = saved.purchase.deadlineSlot;
   const events: SettlementEvent[] = [];
   let job = saved;
   const plan = (action: Action): Plan => ({ job, action, events });
@@ -223,7 +243,7 @@ export function planSettlement(saved: SettlementJob, view: ChainView, limits: Se
     } else if (view.finalizedBlockHeight > attempt.lastValidBlockHeight) {
       job = closeAttempt(job, 'expired');
       events.push({ code: 'expired', ticket: job.ticket, purpose, signature: attempt.signature });
-    } else if (purpose === 'settle' && view.confirmedSlot >= deadline) {
+    } else if (purpose === 'settle' && (view.confirmedSlot >= deadline || !canSettle)) {
       return plan({ do: 'wait', for: 'deadline' });
     } else {
       return plan({ do: 'send', attempt });
@@ -231,7 +251,8 @@ export function planSettlement(saved: SettlementJob, view: ChainView, limits: Se
   }
 
   if (stale) return plan({ do: 'wait', for: 'finality' });
-  if (purpose === 'settle' && job.drill !== null) return plan({ do: 'wait', for: 'deadline' });
+  if (purpose === 'settle' && (!canSettle || job.drill !== null || job.withheld !== null))
+    return plan({ do: 'wait', for: 'deadline' });
   if (purpose === 'settle' && view.confirmedSlot >= deadline) return plan({ do: 'wait', for: 'deadline' });
   const failures = job.failures[purpose];
   if (failures?.halted) {
@@ -240,7 +261,7 @@ export function planSettlement(saved: SettlementJob, view: ChainView, limits: Se
   }
   if (now < job.retryAt) return plan({ do: 'wait', for: 'retry' });
   // The accepted slot's own hash is readable only from a later block.
-  if (purpose === 'settle' && ticket.slot <= Number(job.admission.acceptedSlot))
+  if (purpose === 'settle' && ticket.slot <= job.purchase.acceptedSlot)
     return plan({ do: 'wait', for: 'slot-hash' });
   const alternate = Object.entries(failures?.reasons ?? {}).reduce(
     (sum, [reason, count]) => sum + (unusableSlotHash.has(reason) ? count : 0),

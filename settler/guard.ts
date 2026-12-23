@@ -42,7 +42,7 @@ export function validReservation(input: ReserveInput, pool: string, now: number)
   return (
     input?.pool === pool &&
     typeof input.requestId === 'string' &&
-    /^[\w-]{1,64}$/.test(input.requestId) &&
+    /^[0-9a-f]{32}$/.test(input.requestId) &&
     Number.isSafeInteger(input.expiresAt) &&
     input.expiresAt > now &&
     input.expiresAt <= now + LONGEST_QUOTE

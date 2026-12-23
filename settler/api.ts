@@ -18,7 +18,7 @@ export type Unknown = { state: 'unavailable' };
 export type ReserveInput = {
   /** Address of the pool in base58. */
   pool: string;
-  /** Identifies one quote. A repeated call with the same ID keeps one reservation and its later expiry. */
+  /** Identifies one quote, as 32 lowercase hexadecimal digits. A repeated call with the same ID keeps one reservation and its later expiry. */
   requestId: string;
   /** When the quote expires. At most 120 seconds from now. */
   expiresAt: number;

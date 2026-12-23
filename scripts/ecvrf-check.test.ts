@@ -47,7 +47,16 @@ function sysvar(slot: number, hash: string | null = fixed.slotHash) {
 function fixture(outcome: DrawOutcome = settled) {
   const s = {
     slot: accepted + 6,
-    job: { ...newJob(ticket, admission), outcome: outcome.status } as SettlementJob,
+    job: {
+      ...newJob({
+        ticket,
+        pool: fixed.pool,
+        buyer: fixed.buyer,
+        acceptedSlot: accepted,
+        deadlineSlot: accepted + 96,
+      }),
+      outcome: outcome.status,
+    } as SettlementJob,
     hashes: { own: fixed.slotHash, public: fixed.slotHash } as Record<string, string | null>,
     down: new Set<string>(),
     reads: [] as string[],
@@ -71,7 +80,7 @@ function fixture(outcome: DrawOutcome = settled) {
   const chain: CheckChain = {
     sources: [source('own'), source('public')],
     finalizedSlot: async () => s.slot,
-    readOutcome: async () => outcome,
+    readOutcome: async () => ({ outcome, admission }),
     readAdmissionBlock: async () => ({ time: 1_790_000_000, leader: 'leader' }),
     readProgramHistory: async () => s.history,
     async readPrograms() {

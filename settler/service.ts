@@ -1,6 +1,11 @@
-import type { EcvrfAdmission } from '../client/gacha.mjs';
 import type { DrawOutcome } from '../scripts/ecvrf-check';
-import { failureReason, type Clock, type SettlementProgress } from '../scripts/ecvrf-settler';
+import type { Purchase } from '../scripts/ecvrf-settlement';
+import {
+  failureReason,
+  type Clock,
+  type PurchaseView,
+  type SettlementProgress,
+} from '../scripts/ecvrf-settler';
 import { createEcvrfWatch, type Alarm } from '../scripts/ecvrf-watch';
 import type { SettlerApi, Stop } from './api';
 import { fitsRequests, judgeOutcome, LATE_SLOTS, requiredBalance, validReservation } from './guard';
@@ -26,7 +31,7 @@ export type ServiceEvent =
   | { code: 'request-limit-ended' }
   | { code: 'slow-settlement'; ticket: string; slots: number }
   | { code: 'low-balance'; balance: number; required: number }
-  | { code: 'wrong-cluster' }
+  | { code: 'wrong-cluster' | 'wrong-pool-config' }
   | {
       code: 'pass-failed' | 'admission-unavailable' | 'state-file-unavailable' | 'outcome-unavailable';
       reason: string;
@@ -58,9 +63,12 @@ type Ports = {
   chain: {
     /** Whether the RPC serves the configured cluster. */
     rightCluster(): Promise<boolean>;
+    /** Whether the pool registered the configured deployment ID and the prover's public key. */
+    rightPool(): Promise<boolean>;
+    readPurchase(ticket: string): Promise<PurchaseView>;
     queueHead(): Promise<string | null>;
     finalizedSlot(): Promise<number>;
-    readOutcome(ticket: string): Promise<DrawOutcome>;
+    readOutcome(ticket: string): Promise<{ outcome: DrawOutcome }>;
     feePayerBalance(): Promise<number>;
   };
   /** Names of the RPC sources. The first one settles. */
@@ -70,9 +78,11 @@ type Ports = {
   /** Overwrite the public state file of the pool. */
   writeState(state: StateFile): Promise<void>;
   config: {
+    /** Names of wrong settings. While there are any, reservations are refused and nothing is settled. */
+    issues: readonly string[];
     /** The incident number that this deployment resumes, or an empty string. */
     resumeStop: string;
-    manualStop: boolean;
+    manualStop: boolean | null;
     dailyRequests: number;
     drill: { number: number; buyer: string } | null;
   };
@@ -83,17 +93,17 @@ type Ports = {
 const unavailable = { state: 'unavailable' } as const;
 
 /** The drill number of a new purchase, or null. The store lets each number match once. */
-export function drillOf(store: PoolStore, drill: Ports['config']['drill'], admission: EcvrfAdmission) {
-  if (!drill || drill.buyer !== admission.buyer) return null;
+export function drillOf(store: PoolStore, drill: Ports['config']['drill'], purchase: Purchase) {
+  if (!drill || drill.buyer !== purchase.buyer) return null;
   const since = store.drillSlot(drill.number);
-  return since !== null && Number(admission.acceptedSlot) > since ? drill.number : null;
+  return since !== null && purchase.acceptedSlot > since ? drill.number : null;
 }
 
 /** Reservations, automatic stops and passes of one pool, without any Cloudflare API. */
 export function createPoolService(ports: Ports) {
   const { pool, store, clock, settler, chain, config, report } = ports;
   const seconds = () => Math.floor(clock.now() / 1_000);
-  let rightCluster = false;
+  let rightTarget = false;
   let writing = false;
   let announced = false;
   let balance: { value: number; at: number } | null = null;
@@ -113,12 +123,16 @@ export function createPoolService(ports: Ports) {
       async advanceAll() {
         await applyConfig();
         const progress = await settler.advanceAll();
+        await trackUnsaved(progress);
         await judge();
         flushState();
+        // A record that cannot be published yet waits for the slow interval. A stopped settlement still
+        // turns into a refund at its deadline.
         const moving = [...progress.values()].some(
-          ({ status }) => status !== 'stopped' && status !== 'unsupported',
+          (state) =>
+            state.status !== 'unsupported' && !(state.status === 'stopped' && state.purpose !== 'settle'),
         );
-        return moving || store.unjudged().length > 0 || store.awaitingRecord().length > 0;
+        return moving || store.unjudged().length > 0;
       },
       async recover() {
         if (seconds() < store.number('scannedAt') + SCAN_INTERVAL) return true;
@@ -141,6 +155,28 @@ export function createPoolService(ports: Ports) {
     report({ code: 'stopped', ...store.addStop({ ...incident, now: seconds() }) });
   }
 
+  /** Follow pending tickets that no job covers, so that they close the pool and their refund stops it. */
+  async function trackUnsaved(progress: ReadonlyMap<string, SettlementProgress>) {
+    try {
+      for (const [ticket, state] of progress) {
+        if (await store.settlement.load(ticket)) store.dropUnsaved(ticket);
+        else if (!store.unsaved().includes(ticket))
+          store.addUnsaved(
+            ticket,
+            (state.status === 'unsupported' ? state.acceptedSlot : null) ?? (await chain.finalizedSlot()),
+          );
+      }
+      for (const ticket of store.unsaved().filter((ticket) => !progress.has(ticket))) {
+        const { state } = await chain.readPurchase(ticket);
+        if (state === 'pending') continue;
+        if (state === 'refunded') stop({ reason: 'refunded', ticket, slots: null });
+        store.dropUnsaved(ticket);
+      }
+    } catch (error) {
+      report({ code: 'outcome-unavailable', reason: failureReason(error) });
+    }
+  }
+
   /** Compare every new outcome and every stopped transaction with the stop conditions. */
   async function judge() {
     for (const ticket of store.unreportedHalts()) stop({ reason: 'limit', ticket, slots: null });
@@ -153,9 +189,9 @@ export function createPoolService(ports: Ports) {
         continue;
       }
       try {
-        const outcome = await chain.readOutcome(ticket);
+        const { outcome } = await chain.readOutcome(ticket);
         if (!store.unjudged().includes(ticket)) continue;
-        const { verdict, slots } = judgeOutcome(outcome, Number(job.admission.acceptedSlot));
+        const { verdict, slots } = judgeOutcome(outcome, job.purchase.acceptedSlot);
         if (verdict === 'late' || verdict === 'refunded') stop({ reason: verdict, ticket, slots });
         else store.markJudged(ticket);
         if (verdict === 'slow') report({ code: 'slow-settlement', ticket, slots });
@@ -201,7 +237,7 @@ export function createPoolService(ports: Ports) {
   }
 
   async function applyConfig() {
-    if (store.setManualStop(config.manualStop, seconds()))
+    if (config.manualStop !== null && store.setManualStop(config.manualStop, seconds()))
       report({ code: config.manualStop ? 'manual-stop' : 'manual-stop-ended' });
     applyRequestLimit();
     await resumeIfConfigured();
@@ -272,11 +308,14 @@ export function createPoolService(ports: Ports) {
     await applyConfig();
     const early = stopped() ?? requestStop(except);
     if (early) return early;
+    if (config.issues.length) return unavailable;
     if (ports.limited()) return unavailable;
-    if (!rightCluster) {
-      rightCluster = await chain.rightCluster();
-      if (!rightCluster) {
-        report({ code: 'wrong-cluster' });
+    // The pool registers both values once, so one comparison per process is enough.
+    if (!rightTarget) {
+      const cluster = await chain.rightCluster();
+      rightTarget = cluster && (await chain.rightPool());
+      if (!rightTarget) {
+        report({ code: cluster ? 'wrong-pool-config' : 'wrong-cluster' });
         return unavailable;
       }
     }

@@ -33,11 +33,12 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
   #store = createPoolStore(this.ctx.storage);
   #service: ReturnType<typeof createPoolService> | null = null;
 
-  /** Built on first use, so a missing secret refuses reservations instead of breaking every call. */
+  /** Built on first use. It throws only without a fee payer, a settling RPC or a genesis hash. */
   #start() {
     if (this.#service) return this.#service;
     const store = this.#store;
     const config = readConfig(this.env as unknown as Settings);
+    for (const setting of config.issues) log({ code: 'invalid-setting', setting });
     const clock = { now: () => Date.now() };
     const sources = config.sources.map(({ name, ...endpoint }) => ({
       name,
@@ -70,7 +71,8 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
       clock,
       limits,
       report: log,
-      drill: (admission) => drillOf(store, drill, admission),
+      drill: (purchase) => drillOf(store, drill, purchase),
+      canSettle: config.issues.length === 0,
     });
     const publish = recordPublisher(this.env.ECVRF_CHECKS);
     const checker = createEcvrfChecker({

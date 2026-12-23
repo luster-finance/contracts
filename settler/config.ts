@@ -94,26 +94,17 @@ function readPriorityFee(env: Settings) {
   return fee;
 }
 
-/** Parse every setting and secret. Throws `ConfigError` for the first one that is missing or wrong. */
+/**
+ * Parse every setting and secret. The fee payer, the settling RPC and the genesis hash throw a
+ * `ConfigError`, because nothing works without them. Every other wrong setting becomes an issue. Refunds
+ * and claims continue with it, while reservations and settlements do not.
+ */
 export function readConfig(env: Settings) {
-  const proverSeed = readProverSeed(env);
   const feePayer = check('SETTLER_FEE_PAYER_KEY', () => {
     const value = (env.SETTLER_FEE_PAYER_KEY ?? '').trim();
     const bytes = value.startsWith('[') ? Uint8Array.from(JSON.parse(value) as number[]) : bs58.decode(value);
     require(bytes.length === 64);
     return Keypair.fromSecretKey(bytes);
-  });
-  // A secret of another environment would otherwise fail only when the first purchase settles.
-  check('SETTLER_FEE_PAYER_ADDRESS', () =>
-    require(env.SETTLER_FEE_PAYER_ADDRESS === feePayer.publicKey.toBase58()),
-  );
-  check('ECVRF_PUBLIC_KEY', () =>
-    require(env.ECVRF_PUBLIC_KEY === Buffer.from(publicKeyFromSeed(proverSeed)).toString('hex')),
-  );
-  const deployment = check('ECVRF_DEPLOYMENT_ID', () => {
-    const value = env.ECVRF_DEPLOYMENT_ID ?? '';
-    require(/^[0-9a-f]{64}$/.test(value) && !/^0+$/.test(value));
-    return value;
   });
   const genesisHash = check('SOLANA_GENESIS_HASH', () => {
     const value = env.SOLANA_GENESIS_HASH ?? '';
@@ -125,34 +116,77 @@ export function readConfig(env: Settings) {
     require(endpoints.length);
     return endpoints;
   });
-  const endpoints = check('CHECK_RPC_URLS', () => {
-    const all = [...settling, ...readEndpoints(env.CHECK_RPC_URLS)];
-    // Two keys of one provider are still one source.
-    require(new Set(all.map(({ url }) => new URL(url).host)).size === all.length);
-    return all;
-  });
-  // Names are published. The checker refuses a name that could carry a URL.
-  const names = check('RPC_NAMES', () => {
-    const list = (env.RPC_NAMES ?? '').split(/\s+/).filter(Boolean);
-    require(list.length === endpoints.length);
-    require(new Set(list).size === list.length && list.every((name) => /^[a-z0-9-]{1,32}$/.test(name)));
-    return list;
-  });
-  return {
-    proverSeed,
-    feePayer,
-    deployment,
-    genesisHash,
-    sources: endpoints.map((endpoint, i) => ({ ...endpoint, name: names[i] })),
-    priorityFee: readPriorityFee(env),
-    /** Requests to one RPC in one UTC day, after which only accepted purchases continue. */
-    dailyRequests: count(env, 'RPC_DAILY_REQUESTS'),
-    resumeStop: (env.RESUME_STOP ?? '').trim(),
-    manualStop: check('MANUAL_STOP', () => {
-      const value = (env.MANUAL_STOP ?? '').trim();
-      require(['', '0', '1'].includes(value));
-      return value === '1';
+
+  const issues: string[] = [];
+  function optional<T>(fallback: T, read: () => T): T {
+    try {
+      return read();
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      issues.push(error.setting);
+      return fallback;
+    }
+  }
+  const proverSeed = optional(null, () => readProverSeed(env));
+  // A secret of another environment would otherwise fail only when the first purchase settles.
+  optional(null, () =>
+    check('SETTLER_FEE_PAYER_ADDRESS', () =>
+      require(env.SETTLER_FEE_PAYER_ADDRESS === feePayer.publicKey.toBase58()),
+    ),
+  );
+  if (proverSeed)
+    optional(null, () =>
+      check('ECVRF_PUBLIC_KEY', () =>
+        require(env.ECVRF_PUBLIC_KEY === Buffer.from(publicKeyFromSeed(proverSeed)).toString('hex')),
+      ),
+    );
+  const deployment = optional(null, () =>
+    check('ECVRF_DEPLOYMENT_ID', () => {
+      const value = env.ECVRF_DEPLOYMENT_ID ?? '';
+      require(/^[0-9a-f]{64}$/.test(value) && !/^0+$/.test(value));
+      return value;
     }),
-    drill: readDrill(env, genesisHash, settling[0].url),
+  );
+  const endpoints = optional(settling, () =>
+    check('CHECK_RPC_URLS', () => {
+      const all = [...settling, ...readEndpoints(env.CHECK_RPC_URLS)];
+      // Two keys of one provider are still one source.
+      require(new Set(all.map(({ url }) => new URL(url).host)).size === all.length);
+      return all;
+    }),
+  );
+  // Names are published. The checker refuses a name that could carry a URL.
+  const names = optional(
+    endpoints.map((_, i) => `rpc-${i + 1}`),
+    () =>
+      check('RPC_NAMES', () => {
+        const list = (env.RPC_NAMES ?? '').split(/\s+/).filter(Boolean);
+        require(list.length === endpoints.length);
+        require(new Set(list).size === list.length && list.every((name) => /^[a-z0-9-]{1,32}$/.test(name)));
+        return list;
+      }),
+  );
+  return {
+    feePayer,
+    genesisHash,
+    issues,
+    proverSeed,
+    deployment,
+    sources: endpoints.map((endpoint, i) => ({ ...endpoint, name: names[i] })),
+    priorityFee: optional({ unitPrice: 0, unitLimit: 0, maxLamports: 0, dailyLamports: 0 }, () =>
+      readPriorityFee(env),
+    ),
+    /** Requests to one RPC in one UTC day, after which only accepted purchases continue. */
+    dailyRequests: optional(Number.MAX_SAFE_INTEGER, () => count(env, 'RPC_DAILY_REQUESTS')),
+    resumeStop: (env.RESUME_STOP ?? '').trim(),
+    /** Null leaves the current manual stop as it is. */
+    manualStop: optional(null, () =>
+      check('MANUAL_STOP', () => {
+        const value = (env.MANUAL_STOP ?? '').trim();
+        require(['', '0', '1'].includes(value));
+        return value === '1';
+      }),
+    ),
+    drill: optional(null, () => readDrill(env, genesisHash, settling[0].url)),
   };
 }

@@ -16,14 +16,19 @@ const httpMetadata = { contentType: 'application/json' };
 /** Create the record of a draw once. An existing file is compared and never replaced. */
 export function recordPublisher(bucket: PublicBucket): CheckStore['publish'] {
   return async (key, body) => {
-    const stored = await bucket.put(key, body, {
-      onlyIf: new Headers({ 'If-None-Match': '*' }),
-      httpMetadata,
-    });
-    if (stored) return 'stored';
+    let failure: unknown = new Error('Record is neither stored nor readable');
+    try {
+      const stored = await bucket.put(key, body, {
+        onlyIf: new Headers({ 'If-None-Match': '*' }),
+        httpMetadata,
+      });
+      if (stored) return 'stored';
+    } catch (error) {
+      // A bucket lock can refuse the write before the condition is checked.
+      failure = error;
+    }
     const existing = await bucket.get(key);
-    // The condition failed, so an absent file means that the bucket changed between the two calls.
-    if (!existing) throw new Error('Record is neither stored nor readable');
+    if (!existing) throw failure;
     return (await existing.text()) === body ? 'same' : 'different';
   };
 }

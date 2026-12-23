@@ -24,7 +24,7 @@ import {
 } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json';
 import fixtures from '../tests/fixtures/ecvrf-contract.json';
-import type { Attempt } from './ecvrf-settlement';
+import type { Attempt, Purchase } from './ecvrf-settlement';
 import { BuildFailure, RpcFailure } from './ecvrf-settler';
 import {
   classifySendError,
@@ -49,6 +49,13 @@ const admission: EcvrfAdmission = {
   quoteSigner: quoteSigner.toBase58(),
   quoteSignature: Buffer.from(ed25519.sign(quote, quoteKey)).toString('hex'),
   signature: 'purchase',
+};
+const purchased: Purchase = {
+  ticket: fixed.ticket,
+  pool: fixed.pool,
+  buyer: fixed.buyer,
+  acceptedSlot: accepted,
+  deadlineSlot: deadline,
 };
 const ticketAddress = new PublicKey(fixed.ticket);
 const recordAddress = ecvrfRecordAddress(ticketAddress);
@@ -198,6 +205,7 @@ function connect(
   connections: Connection[],
   {
     deployment = fixed.deployment,
+    proverSeed: seed = proverSeed,
     priorityFee = free,
   }: Partial<Parameters<typeof connectEcvrfChain>[0]> = {},
 ) {
@@ -205,7 +213,7 @@ function connect(
     sources: connections.map((connection, i) => ({ name: `rpc-${i}`, connection })),
     genesisHash: 'genesis',
     deployment,
-    proverSeed,
+    proverSeed: seed,
     feePayer: {
       publicKey: feePayer.publicKey,
       async signTransaction(transaction) {
@@ -222,7 +230,8 @@ const tag = (name: string) => createHash('sha256').update(`global:${name}`).dige
 
 test('a settlement holds only the proof instruction, signed by the fee payer', async () => {
   const { connection } = await rpc('http://127.0.0.1:1');
-  const built = await connect([connection]).build('settle', admission, {
+  const built = await connect([connection]).build('settle', purchased, {
+    admission,
     fromSlot: accepted + 3,
     alternate: 0,
   });
@@ -242,7 +251,8 @@ test('refund and claim are separate transactions with one instruction each', asy
     ['claim', 'Refunded', 'claim_payment'],
   ] as const) {
     const { connection } = await rpc('http://127.0.0.1:1', { state, slot: deadline + 1 });
-    const built = await connect([connection]).build(purpose, admission, {
+    const built = await connect([connection]).build(purpose, purchased, {
+      admission,
       fromSlot: deadline + 1,
       alternate: 0,
     });
@@ -259,7 +269,11 @@ test('minContextSlot is the later of the blockhash slot and the slot after the a
   ]) {
     const { connection, blockhash } = await rpc('http://127.0.0.1:1', { blockhashSlot });
     const chain = connect([connection]);
-    const built = await chain.build('settle', admission, { fromSlot: accepted + 3, alternate: 0 });
+    const built = await chain.build('settle', purchased, {
+      admission,
+      fromSlot: accepted + 3,
+      alternate: 0,
+    });
     expect(built!.minContextSlot).toBe(expected);
     expect(blockhash).toHaveBeenCalledWith({ commitment: 'finalized', minContextSlot: accepted + 3 });
     const send = spyOn(connection, 'sendRawTransaction').mockResolvedValue(built!.signature);
@@ -277,7 +291,8 @@ test('minContextSlot is the later of the blockhash slot and the slot after the a
 test('the configured priority fee is added within its limit for one transaction', async () => {
   const { connection } = await rpc('http://127.0.0.1:1');
   const priorityFee = { unitPrice: 50_000, unitLimit: 100_000, maxLamports: 5_000 };
-  const built = await connect([connection], { priorityFee }).build('settle', admission, {
+  const built = await connect([connection], { priorityFee }).build('settle', purchased, {
+    admission,
     fromSlot: accepted + 3,
     alternate: 0,
   });
@@ -296,15 +311,15 @@ test('the first RPC proves, and only an unusable slot hash moves the proof to an
   const [first, second] = await Promise.all([rpc('http://127.0.0.1:1'), rpc('http://127.0.0.1:2')]);
   const sysvar = first.accounts.get(SYSVAR_SLOT_HASHES_PUBKEY.toBase58())!;
   const chain = connect([first.connection, second.connection]);
-  const options = { fromSlot: accepted + 3, alternate: 0 };
-  await chain.build('settle', admission, options);
+  const options = { fromSlot: accepted + 3, alternate: 0, admission };
+  await chain.build('settle', purchased, options);
   expect(second.connection.getMultipleAccountsInfoAndContext).not.toHaveBeenCalled();
   // The row of the accepted slot is gone from the first RPC.
   sysvar.data.writeBigUInt64LE(BigInt(accepted + 1), 8);
-  const failure = await chain.build('settle', admission, options).catch((error) => error);
+  const failure = await chain.build('settle', purchased, options).catch((error) => error);
   expect(failure).toBeInstanceOf(BuildFailure);
   expect(failure.reason).toBe('SlotHashMissing');
-  const built = await chain.build('settle', admission, { ...options, alternate: 1 });
+  const built = await chain.build('settle', purchased, { ...options, alternate: 1 });
   expect(decode(built!.transaction).instructions).toHaveLength(1);
 });
 
@@ -355,31 +370,75 @@ test('landed failures are named by the runtime or the program', () => {
 
 test('a finalized purchase is read from its accounts and its transaction', async () => {
   const { connection } = await rpc('http://127.0.0.1:1');
-  const found = await connect([connection]).readAdmission(fixed.ticket);
-  if (!('admission' in found)) throw new Error(found.unsupported);
+  const chain = connect([connection]);
+  expect(await chain.readPurchase(fixed.ticket)).toEqual({ state: 'pending', purchase: purchased });
+  expect(connection.getTransaction).not.toHaveBeenCalled();
+  const found = await chain.readAdmission(fixed.ticket);
   const fields = Object.keys(found.admission) as (keyof EcvrfAdmission)[];
   expect(fields).toContain('seed');
-  expect(found.admission).toEqual(
-    Object.fromEntries(fields.map((name) => [name, admission[name]])) as EcvrfAdmission,
-  );
+  expect(found).toEqual({
+    withheld: null,
+    admission: Object.fromEntries(fields.map((name) => [name, admission[name]])) as EcvrfAdmission,
+  });
 });
 
-test('weighted, SPL, foreign and altered purchases are unsupported', async () => {
+test('weighted, SPL and recordless tickets are unsupported', async () => {
   const other = new PublicKey(fixed.buyer);
-  const reason = async (ticket: object, options: Parameters<typeof connect>[1] = {}) => {
+  const view = async (ticket: object) => {
     const { connection, accounts } = await rpc('http://127.0.0.1:1');
-    accounts.set(fixed.ticket, account(await encodeTicket('Pending', false, ticket)));
-    return connect([connection], options).readAdmission(fixed.ticket);
+    accounts.set(fixed.ticket, account(await encodeTicket('Refunded', false, ticket)));
+    return connect([connection]).readPurchase(fixed.ticket);
   };
-  expect(await reason({ pool: other })).toEqual({ unsupported: 'not-fixed-ecvrf' });
-  expect(await reason({ payment_mint: other })).toEqual({ unsupported: 'not-sol-payment' });
-  expect(await reason({}, { deployment: '11'.repeat(32) })).toEqual({ unsupported: 'other-deployment' });
-  expect(await reason({ amount: new BN(1) })).toEqual({ unsupported: 'invalid-admission' });
+  expect(await view({ pool: other })).toEqual({
+    state: 'refunded',
+    unsupported: 'not-fixed-ecvrf',
+    acceptedSlot: null,
+  });
+  expect(await view({ payment_mint: other })).toEqual({
+    state: 'refunded',
+    unsupported: 'not-sol-payment',
+    acceptedSlot: accepted,
+  });
   const { connection, accounts } = await rpc('http://127.0.0.1:1');
   accounts.delete(recordAddress.toBase58());
-  expect(await connect([connection]).readAdmission(fixed.ticket)).toEqual({
+  expect(await connect([connection]).readPurchase(fixed.ticket)).toMatchObject({
     unsupported: 'not-fixed-ecvrf',
   });
+  accounts.delete(fixed.ticket);
+  await expect(connect([connection]).readPurchase(fixed.ticket)).rejects.toBeInstanceOf(RpcFailure);
+});
+
+test('foreign and altered purchases are withheld from settlement', async () => {
+  const { connection, accounts } = await rpc('http://127.0.0.1:1');
+  const foreign = connect([connection], { deployment: '11'.repeat(32) });
+  expect((await foreign.readAdmission(fixed.ticket)).withheld).toBe('other-deployment');
+  accounts.set(fixed.ticket, account(await encodeTicket('Pending', false, { amount: new BN(1) })));
+  const altered = connect([connection]);
+  expect((await altered.readAdmission(fixed.ticket)).withheld).toBe('invalid-admission');
+  // Either one can still be refunded.
+  expect('purchase' in (await altered.readPurchase(fixed.ticket))).toBe(true);
+});
+
+test('the pool must have registered the configured deployment and the public key of the prover', async () => {
+  const { connection, accounts } = await rpc('http://127.0.0.1:1');
+  expect(await connect([connection]).rightPool()).toBe(true);
+  expect(await connect([connection], { deployment: '11'.repeat(32) }).rightPool()).toBe(false);
+  expect(await connect([connection], { deployment: null }).rightPool()).toBe(false);
+  expect(await connect([connection], { proverSeed: null }).rightPool()).toBe(false);
+  expect(await connect([connection], { proverSeed: Buffer.alloc(32, 1) }).rightPool()).toBe(false);
+  accounts.delete(ecvrfConfigAddress(poolAddress).toBase58());
+  expect(await connect([connection]).rightPool()).toBe(false);
+});
+
+test('a refund is built without a prover seed, a deployment or the purchase transaction', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1', { slot: deadline + 1 });
+  const chain = connect([connection], { proverSeed: null, deployment: null });
+  const options = { fromSlot: deadline + 1, alternate: 0, admission: null };
+  const built = await chain.build('refund', purchased, options);
+  expect(decode(built!.transaction).instructions).toHaveLength(1);
+  const failure = await chain.build('settle', purchased, options).catch((error) => error);
+  expect(failure).toBeInstanceOf(BuildFailure);
+  expect(failure.reason).toBe('ProverUnavailable');
 });
 
 test('ticket, status and queue reads follow the finalized accounts', async () => {
@@ -389,7 +448,7 @@ test('ticket, status and queue reads follow the finalized accounts', async () =>
     ['Refunded', 'refunded'],
   ] as const) {
     const { connection } = await rpc('http://127.0.0.1:1', { state });
-    expect(await connect([connection]).readTicket(admission)).toEqual({
+    expect(await connect([connection]).readTicket(purchased)).toEqual({
       slot: accepted + 3,
       state: expected,
       claimed: false,
@@ -457,6 +516,7 @@ test('failed reads never carry the RPC URL', async () => {
   for (const method of [
     'getSlot',
     'getBlockHeight',
+    'getAccountInfo',
     'getAccountInfoAndContext',
     'getMultipleAccountsInfoAndContext',
   ] as const)
@@ -465,11 +525,17 @@ test('failed reads never carry the RPC URL', async () => {
   for (const read of [
     chain.confirmedSlot(),
     chain.finalizedBlockHeight(),
-    chain.readTicket(admission),
+    chain.readTicket(purchased),
+    chain.readPurchase(fixed.ticket),
     chain.readAdmission(fixed.ticket),
+    chain.rightPool(),
     chain.sources[0].read(),
     chain.readPrograms(),
-    chain.build('settle', admission, { fromSlot: 0, alternate: 0 }),
+    chain.build('settle', purchased, {
+      admission,
+      fromSlot: 0,
+      alternate: 0,
+    }),
   ]) {
     const error = await read.then(
       () => null,
@@ -493,7 +559,11 @@ test('an RPC that does not answer fails within the configured time', async () =>
 
 test('replies of a JSON-RPC server are told apart through web3.js', async () => {
   const { connection: reader } = await rpc('http://127.0.0.1:1');
-  const built = await connect([reader]).build('settle', admission, { fromSlot: accepted + 3, alternate: 0 });
+  const built = await connect([reader]).build('settle', purchased, {
+    admission,
+    fromSlot: accepted + 3,
+    alternate: 0,
+  });
   const attempt: Attempt = { ...built!, purpose: 'settle', preflightPassed: false, rejected: null };
   const preflight = (err: unknown, message: string) => ({
     error: { code: -32002, message: `Transaction simulation failed: ${message}`, data: { err, logs: [] } },
@@ -572,7 +642,11 @@ test('nothing is signed for another cluster', async () => {
   const { connection } = await rpc('http://127.0.0.1:1');
   spyOn(connection, 'getGenesisHash').mockResolvedValue('mainnet');
   const failure = await connect([connection])
-    .build('settle', admission, { fromSlot: accepted + 3, alternate: 0 })
+    .build('settle', purchased, {
+      admission,
+      fromSlot: accepted + 3,
+      alternate: 0,
+    })
     .catch((error) => error);
   expect(failure).toBeInstanceOf(BuildFailure);
   expect(failure.reason).toBe('WrongCluster');
@@ -589,8 +663,13 @@ test('a spent budget removes the priority fee and still builds the transaction',
   };
   const chain = connect([connection], { priorityFee });
   const count = async () =>
-    decode((await chain.build('settle', admission, { fromSlot: accepted + 3, alternate: 0 }))!.transaction)
-      .instructions.length;
+    decode(
+      (await chain.build('settle', purchased, {
+        admission,
+        fromSlot: accepted + 3,
+        alternate: 0,
+      }))!.transaction,
+    ).instructions.length;
   expect([await count(), await count()]).toEqual([3, 1]);
   expect(spent).toEqual([5_000, 5_000]);
 });

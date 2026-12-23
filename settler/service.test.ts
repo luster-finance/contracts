@@ -1,8 +1,7 @@
 import { expect, test } from 'bun:test';
-import type { EcvrfAdmission } from '../client/gacha.mjs';
 import type { DrawOutcome } from '../scripts/ecvrf-check';
-import { newJob, type SettlementJob } from '../scripts/ecvrf-settlement';
-import { RpcFailure, type SettlementProgress } from '../scripts/ecvrf-settler';
+import { newJob, type Purchase, type SettlementJob } from '../scripts/ecvrf-settlement';
+import { RpcFailure, type PurchaseView, type SettlementProgress } from '../scripts/ecvrf-settler';
 import fixtures from '../tests/fixtures/ecvrf-contract.json';
 import { createPoolService, drillOf, utcDay, type ServiceEvent, type StateFile } from './service';
 import { openSqliteHost } from './sqlite-host';
@@ -12,19 +11,15 @@ const fixed = fixtures.find(({ kind }) => kind === 'inventory')!;
 const accepted = 1_000;
 const pool = fixed.pool;
 const start = 1_790_000_000;
-const admissionOf = (ticket: string, buyer = fixed.buyer): EcvrfAdmission => ({
-  ...fixed,
-  kind: 'inventory',
+const purchaseOf = (ticket: string, buyer = fixed.buyer): Purchase => ({
   ticket,
+  pool,
   buyer,
-  acceptedSlot: String(accepted),
-  deadlineSlot: String(accepted + 96),
-  quoteSigner: fixed.buyer,
-  quoteSignature: '00'.repeat(64),
-  signature: 'purchase',
+  acceptedSlot: accepted,
+  deadlineSlot: accepted + 96,
 });
 type Config = Parameters<typeof createPoolService>[0]['config'];
-const normal: Config = { resumeStop: '', manualStop: false, drill: null, dailyRequests: 5_000 };
+const normal: Config = { issues: [], resumeStop: '', manualStop: false, drill: null, dailyRequests: 5_000 };
 const id = (n: number) => n.toString(16).padStart(32, '0');
 
 function fixture() {
@@ -34,6 +29,8 @@ function fixture() {
     balance: 10_000_000,
     failure: null as null | RpcFailure,
     limited: false,
+    rightPool: true,
+    tickets: new Map<string, PurchaseView>(),
     events: [] as ServiceEvent[],
     files: [] as StateFile[],
     fileFails: false,
@@ -79,6 +76,11 @@ function fixture() {
       checkAll: async () => {},
       chain: {
         rightCluster: read(() => true),
+        rightPool: read(() => s.rightPool),
+        async readPurchase(ticket) {
+          if (s.failure) throw s.failure;
+          return s.tickets.get(ticket)!;
+        },
         queueHead: read(() => null),
         finalizedSlot: read(() => {
           s.reads.slot++;
@@ -86,7 +88,7 @@ function fixture() {
         }),
         async readOutcome(ticket) {
           if (s.failure) throw s.failure;
-          return s.outcomes.get(ticket)!;
+          return { outcome: s.outcomes.get(ticket)! };
         },
         async feePayerBalance() {
           await s.duringBalance?.();
@@ -107,7 +109,7 @@ function fixture() {
     });
   async function save(ticket: string, changes: Partial<SettlementJob> = {}) {
     const existing = await store.settlement.load(ticket);
-    const job = existing ?? newJob(ticket, admissionOf(ticket));
+    const job = existing ?? newJob(purchaseOf(ticket));
     const revision = existing ? existing.revision + 1 : 1;
     expect(await store.settlement.save({ ...job, ...changes, revision })).toBe(true);
   }
@@ -270,7 +272,10 @@ test('expired, distant, foreign and malformed reservations are refused without a
     request(2, 121),
     { ...request(2), pool: fixed.buyer },
     { ...request(2), requestId: '' },
-    { ...request(2), requestId: 'a'.repeat(65) },
+    { ...request(2), requestId: 'a'.repeat(31) },
+    { ...request(2), requestId: 'a'.repeat(33) },
+    { ...request(2), requestId: 'A'.repeat(32) },
+    { ...request(2), requestId: 'g'.repeat(32) },
     { ...request(2), expiresAt: Number.NaN },
     null as never,
   ])
@@ -394,16 +399,16 @@ test('a drill withholds the first later purchase of its buyer, once per number',
   const drill = { number: 1, buyer: fixed.buyer };
   await boot({ drill }).status(pool);
   const later = (ticket: string, buyer?: string, slot = s.slot + 1) => ({
-    ...admissionOf(ticket, buyer),
-    acceptedSlot: String(slot),
+    ...purchaseOf(ticket, buyer),
+    acceptedSlot: slot,
   });
   expect(drillOf(store, null, later('a'))).toBeNull();
   expect(drillOf(store, drill, later('a', fixed.pool))).toBeNull();
   expect(drillOf(store, drill, later('a', fixed.buyer, s.slot))).toBeNull();
   expect(drillOf(store, drill, later('a'))).toBe(1);
   // Two workers can pick two purchases, and only one of them is saved as the drill.
-  expect(await store.settlement.save(newJob('a', later('a'), 1))).toBe(true);
-  expect(await store.settlement.save(newJob('b', later('b'), 1))).toBe(false);
+  expect(await store.settlement.save(newJob(later('a'), 1))).toBe(true);
+  expect(await store.settlement.save(newJob(later('b'), 1))).toBe(false);
   expect(await store.settlement.load('b')).toBeNull();
   s.slot += 50;
   await boot({ drill }).status(pool);
@@ -518,10 +523,96 @@ test('the daily budget drops the priority fee and starts again the next day', ()
 
 test('a saved job is replaced only from its own revision', async () => {
   const { store } = fixture();
-  const job = newJob('ticket', admissionOf('ticket'));
+  const job = newJob(purchaseOf('ticket'));
   expect(await store.settlement.save({ ...job, revision: 2 })).toBe(false);
   expect(await store.settlement.save(job)).toBe(true);
   expect(await store.settlement.save(job)).toBe(false);
   expect(await store.settlement.save({ ...job, revision: 2, retryAt: 5 })).toBe(true);
   expect((await store.settlement.load('ticket'))?.retryAt).toBe(5);
+});
+
+test('a wrong setting refuses reservations, but a stop is still named', async () => {
+  const { s, store, boot, settle, request } = fixture();
+  const service = boot({ issues: ['MANUAL_STOP'], manualStop: null });
+  expect(await service.reserve(request(1))).toEqual({ state: 'unavailable' });
+  expect(await service.status(pool)).toEqual({ state: 'unavailable' });
+  expect(s.reads).toEqual({ balance: 0, slot: 0 });
+  expect(store.countReservations(start)).toBe(0);
+  await settle('late', 80);
+  await service.wake();
+  expect(await service.status(pool)).toMatchObject({ state: 'stopped', reason: 'late' });
+});
+
+test('a typo in the manual stop does not end one that is active', async () => {
+  const { boot, store } = fixture();
+  await boot({ manualStop: true }).status(pool);
+  await boot({ issues: ['MANUAL_STOP'], manualStop: null }).status(pool);
+  expect(store.number('manualSince')).toBe(start);
+});
+
+test('a pool that registered another deployment or key takes no reservation', async () => {
+  const { s, boot, request, store } = fixture();
+  s.rightPool = false;
+  const service = boot();
+  expect(await service.reserve(request(1))).toEqual({ state: 'unavailable' });
+  expect(s.events).toContainEqual({ code: 'wrong-pool-config' });
+  expect(store.countReservations(start)).toBe(0);
+  s.rightPool = true;
+  expect((await service.reserve(request(1))).state).toBe('reserved');
+});
+
+test('a pending ticket without a job closes the pool after 72 slots, and its refund stops it', async () => {
+  for (const [status, first] of [
+    [{ status: 'unsupported', reason: 'not-sol-payment', acceptedSlot: accepted }, accepted],
+    // Nothing is known about an unreadable ticket, so its age starts when it is first seen.
+    [{ status: 'unavailable', reason: 'transport' }, accepted + 10],
+  ] as const) {
+    const { s, boot, request, store } = fixture();
+    s.progress.set('head', status);
+    const service = boot();
+    await service.wake();
+    s.slot = first + 72;
+    expect((await service.reserve(request(1))).state).toBe('reserved');
+    s.slot++;
+    expect((await service.status(pool)).state).toBe('unavailable');
+    expect((await boot().reserve(request(2))).state).toBe('unavailable');
+
+    s.progress.clear();
+    const view = { unsupported: 'not-sol-payment', acceptedSlot: accepted };
+    // The queue was unreadable in one pass, and the ticket is still there.
+    s.tickets.set('head', { state: 'pending', ...view });
+    await service.wake();
+    expect(store.unsaved()).toEqual(['head']);
+    s.tickets.set('head', { state: 'refunded', ...view });
+    await service.wake();
+    expect(store.unsaved()).toEqual([]);
+    expect(await service.status(pool)).toMatchObject({ state: 'stopped', reason: 'refunded' });
+    expect(stops(s.events)).toHaveLength(1);
+  }
+});
+
+test('a ticket that gets its job is no longer followed on its own', async () => {
+  const { s, boot, save, store } = fixture();
+  s.progress.set('head', { status: 'unavailable', reason: 'transport' });
+  const service = boot();
+  await service.wake();
+  expect(store.countUnfinished()).toBe(1);
+  await save('head');
+  await service.wake();
+  expect(store.unsaved()).toEqual([]);
+  expect(store.countUnfinished()).toBe(1);
+});
+
+test('a stopped settlement keeps three seconds, and a record alone waits a minute', async () => {
+  const { s, boot, save, settle } = fixture();
+  await save('stuck');
+  s.progress.set('stuck', { status: 'stopped', purpose: 'settle', reason: 'WrongAsset' });
+  const service = boot();
+  await service.wake();
+  expect(s.alarm).toBe(s.now + 3_000);
+  s.progress.clear();
+  await save('stuck', { outcome: 'settled', finished: true });
+  await settle('stuck', 20);
+  await service.wake();
+  expect(s.alarm).toBe(s.now + 60_000);
 });

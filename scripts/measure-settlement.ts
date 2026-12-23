@@ -242,14 +242,14 @@ async function measure(name: ConditionName, upstream: string, output: string) {
   let current = '';
   const watched: RelayerChain = {
     ...chain,
-    async readAdmission(ticket) {
-      const found = await chain.readAdmission(ticket);
+    async readPurchase(ticket) {
+      const found = await chain.readPurchase(ticket);
       observe(ticket).readable ??= slots.now();
       return found;
     },
-    async build(purpose, admission, options) {
-      const built = await chain.build(purpose, admission, options);
-      const seen = observe(admission.ticket);
+    async build(purpose, purchase, options) {
+      const built = await chain.build(purpose, purchase, options);
+      const seen = observe(purchase.ticket);
       if (built) seen.transactions++;
       if (built && purpose === 'settle') seen.built ??= slots.now();
       return built;

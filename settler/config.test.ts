@@ -28,14 +28,19 @@ const env: Settings = {
   PRIORITY_FEE_MAX_LAMPORTS: '0',
   PRIORITY_FEE_DAILY_LAMPORTS: '0',
 };
+/** The setting that is refused, and whether refunds stop with it. */
 function failing(changes: Settings) {
+  const hidden = (text: string) => {
+    for (const value of Object.values(changes))
+      if (value && value.length > 3) expect(text).not.toContain(value);
+  };
   try {
-    readConfig({ ...env, ...changes });
-    return null;
+    const { issues } = readConfig({ ...env, ...changes });
+    hidden(issues.join());
+    return issues[0] ?? null;
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
-    for (const value of Object.values(changes))
-      if (value && value.length > 3) expect(Bun.inspect(error)).not.toContain(value);
+    hidden(Bun.inspect(error));
     return error.setting;
   }
 }
@@ -203,4 +208,51 @@ test('a record is created once and the state file is replaced', async () => {
   await write({ ...state, stops: [], state: 'open', writtenAt: 1 });
   await write({ ...state, stops: [], state: 'open', writtenAt: 2 });
   expect(JSON.parse(files.get(key)!).writtenAt).toBe(2);
+});
+
+test('only the fee payer, the settling RPC and the genesis hash stop refunds', () => {
+  const required = ['SETTLER_FEE_PAYER_KEY', 'SOLANA_RPC_URLS', 'SOLANA_GENESIS_HASH'];
+  for (const name of Object.keys(env)) {
+    const read = () => readConfig({ ...env, [name]: '' });
+    if (required.includes(name)) expect(read).toThrow(ConfigError);
+    else expect(read().issues).toEqual([name]);
+  }
+  const broken = readConfig({
+    SETTLER_FEE_PAYER_KEY: env.SETTLER_FEE_PAYER_KEY,
+    SOLANA_RPC_URLS: env.SOLANA_RPC_URLS,
+    SOLANA_GENESIS_HASH: env.SOLANA_GENESIS_HASH,
+    MANUAL_STOP: 'yes',
+    REFUND_DRILL: 'first buyer',
+    CHECK_RPC_URLS: 'https://rpc.example/f4k3aaaa0000bbbb1111cccc',
+  });
+  expect(broken).toMatchObject({ proverSeed: null, deployment: null, manualStop: null, drill: null });
+  expect(broken.sources.map(({ name }) => name)).toEqual(['rpc-1']);
+  expect(broken.issues.toSorted()).toEqual([
+    'CHECK_RPC_URLS',
+    'ECVRF_DEPLOYMENT_ID',
+    'ECVRF_PROVER_SEED',
+    'MANUAL_STOP',
+    'PRIORITY_FEE_MAX_LAMPORTS',
+    'REFUND_DRILL',
+    'RPC_DAILY_REQUESTS',
+    'RPC_NAMES',
+    'SETTLER_FEE_PAYER_ADDRESS',
+  ]);
+});
+
+test('a drill on another cluster is off and refuses reservations', () => {
+  const config = readConfig({ ...env, SOLANA_GENESIS_HASH: mainnet, REFUND_DRILL: `3:${buyer}` });
+  expect([config.drill, config.issues]).toEqual([null, ['REFUND_DRILL']]);
+});
+
+test('a write that a bucket lock refuses is compared with the stored record', async () => {
+  const locked = (existing: string | null): PublicBucket => ({
+    async put() {
+      throw new Error('ObjectLockedByBucketPolicy');
+    },
+    get: async () => (existing === null ? null : { text: async () => existing }),
+  });
+  expect(await recordPublisher(locked('1'))('a', '1')).toBe('same');
+  expect(await recordPublisher(locked('2'))('a', '1')).toBe('different');
+  await expect(recordPublisher(locked(null))('a', '1')).rejects.toThrow('ObjectLockedByBucketPolicy');
 });
