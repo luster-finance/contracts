@@ -196,7 +196,7 @@ Anyone can then compare:
 | --- | --- |
 | Stopped during the upload | Rerun. It first waits about a minute until no earlier transaction can land. Then it sends only the missing writes. |
 | Deployed, handover failed | Rerun. Only the handover is repeated. Do not run `solana program deploy` by hand, because it would write the whole program again as an upgrade. |
-| The computer or the script was killed | Wait two minutes, check that no `solana` process is left, then rerun. |
+| The computer or the script was killed | Wait two minutes, check that no `solana` process is left, then rerun. An earlier rerun can count the same writes twice and stop at the fee limit with `Nothing was sent`. Nothing is lost. Wait two minutes and rerun. |
 | Another authority or other bytes | Stop. Do not create the pool. Ask before the next step. |
 | The deployment is given up before the program exists, or a buffer is left after it | The same command with `close-buffer` in place of `deploy` returns the lamports in the buffer, about 1.431 SOL, to the payer. The fees that were paid are lost. |
 

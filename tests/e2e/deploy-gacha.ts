@@ -318,6 +318,19 @@ const writer = Bun.spawn(['solana', '--config', '/dev/null', '--url', rpc, ...wr
 writer.stdin.write(JSON.stringify([...payer.secretKey]));
 await writer.stdin.end();
 assert.equal(await writer.exited, 0);
+// The script reads the buffer at finalized and the sent writes at confirmed. A rerun before the writes are final
+// counts them twice and stops at the fee limit. The runbook waits two minutes after a killed attempt.
+const writesSent = (await signatures(late.buffer.publicKey)).length;
+assert.equal(await readBuffer(connection, late.buffer.publicKey), null, 'The buffer is already finalized');
+const hasty = await run('deploy', 'late');
+assert.ok(!hasty.ok);
+assert.match(hasty.output, /fees would exceed 0\.010000000 SOL\. Nothing was sent/);
+assert.ok(!hasty.output.includes('$ solana'), 'The hasty rerun started the Solana CLI');
+assert.equal((await signatures(late.buffer.publicKey)).length, writesSent);
+const written = async () => (await readBuffer(connection, late.buffer.publicKey))?.binary.equals(build);
+for (let i = 0; i < 90 && !(await written()); i++) await Bun.sleep(1000);
+assert.ok(await written(), 'The buffer is not finalized after 90 seconds');
+passed('hasty rerun refused', { sent: writesSent });
 const [programData] = PublicKey.findProgramAddressSync([late.program.publicKey.toBuffer()], LOADER);
 const length = Buffer.alloc(8);
 length.writeBigUInt64LE(BigInt(build.length));
