@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+bash scripts/require-agave.sh
 suite=ecvrf_purchases_proof_delivery_and_refunds
 shasum -a 256 -c tests/fixtures/web/SHA256SUMS
 bash scripts/test-fixtures.sh
@@ -8,6 +9,12 @@ scratch=$(mktemp -d)
 pid=
 indexer_pid=
 cleanup() {
+  local status=$?
+  # The log is deleted with the ledger, and a failure can come from the validator.
+  if [[ $status -ne 0 && -f "$scratch/validator.log" ]]; then
+    tail -n 40 "$scratch/validator.log" >&2
+    if [[ -f "$scratch/ledger/validator.log" ]]; then tail -n 60 "$scratch/ledger/validator.log" >&2; fi
+  fi
   if [[ -n "$indexer_pid" ]]; then kill "$indexer_pid" 2>/dev/null || true; wait "$indexer_pid" 2>/dev/null || true; fi
   if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   rm -rf "$scratch"
@@ -33,6 +40,7 @@ for ((i=0; i<60; i++)); do
   sleep 1
 done
 if [[ "$ready" != true ]]; then tail -50 "$scratch/ledger/validator.log"; exit 1; fi
+bun scripts/wait-programs.ts "$rpc" "$scratch/payer.json" "$program" "$gacha_id" 3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4 CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d
 export ANCHOR_PROVIDER_URL="$rpc" ANCHOR_WALLET="$scratch/payer.json"
 export INDEXER_TEST_URL="http://127.0.0.1:$((port+60))"
 INDEXER_PORT="$((port+60))" INDEXER_RPC_URL="$rpc" INDEXER_GENESIS="$(solana -u "$rpc" genesis-hash)" \

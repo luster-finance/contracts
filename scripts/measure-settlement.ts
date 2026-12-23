@@ -201,9 +201,16 @@ function startHost(database: string, chain: RelayerChain) {
   };
 }
 
+const attempt = Number(process.env.MEASURE_ATTEMPT ?? 1);
+function store(result: Result, output: string) {
+  mkdirSync(output, { recursive: true });
+  const file = join(output, `${result.condition}-${result.attempt}.json`);
+  writeFileSync(file, JSON.stringify(result, null, 2));
+  return result;
+}
+
 async function measure(name: ConditionName, upstream: string, output: string) {
   const { fault, purchases } = conditions[name];
-  const attempt = Number(process.env.MEASURE_ATTEMPT ?? 1);
   const direct = new Connection(upstream, 'confirmed');
   const genesisHash = await direct.getGenesisHash();
   const admin = Keypair.fromSecretKey(
@@ -287,11 +294,8 @@ async function measure(name: ConditionName, upstream: string, output: string) {
   const stopLoad = fault.kind === 'load' ? startLoad(direct, buyer) : async () => {};
 
   const rows: Row[] = [];
-  const save = (): Result => {
-    const result = { condition: name, attempt, slotMs: slots.slotMs(), rows };
-    writeFileSync(join(output, `${name}-${attempt}.json`), JSON.stringify(result, null, 2));
-    return result;
-  };
+  const save = (finished: boolean) =>
+    store({ condition: name, attempt, slotMs: slots.slotMs(), rows, finished }, output);
   try {
     for (let i = 0; i < purchases; i++) {
       // Spread the purchases evenly over the three seconds between two passes.
@@ -339,7 +343,7 @@ async function measure(name: ConditionName, upstream: string, output: string) {
         outcome: job?.outcome ?? 'pending',
         claimed: job?.outcome === 'refunded' && job.finished,
       });
-      save();
+      save(false);
       console.log(JSON.stringify(rows.at(-1)));
       // The fixed pool accepts one purchase at a time, so an unresolved one ends the run.
       if (!job?.finished) break;
@@ -352,11 +356,11 @@ async function measure(name: ConditionName, upstream: string, output: string) {
     await slots.stop();
     await proxy.stop();
   }
-  return save();
+  return save(true);
 }
 
-function publish(results: Result[], output: string) {
-  const { passed, markdown } = report(results);
+function publish(results: Result[], output: string, expected: ConditionName[] = []) {
+  const { passed, markdown } = report(results, expected);
   writeFileSync(join(output, 'report.md'), markdown);
   if (process.env.GITHUB_STEP_SUMMARY)
     writeFileSync(process.env.GITHUB_STEP_SUMMARY, markdown, { flag: 'a' });
@@ -370,17 +374,15 @@ if (command === 'run' && argument in conditions) {
   if (url.hostname !== '127.0.0.1') throw new Error('Use the local validator RPC');
   publish([await measure(argument as ConditionName, url.origin, output)], output);
 } else if (command === 'report') {
-  const order = Object.keys(conditions);
+  const order = Object.keys(conditions) as ConditionName[];
   const results = readdirSync(argument)
     .filter((file) => file.endsWith('.json'))
     .map((file) => JSON.parse(readFileSync(join(argument, file), 'utf8')) as Result)
     .toSorted((a, b) => order.indexOf(a.condition) - order.indexOf(b.condition));
-  const missing = order.filter((name) => !results.some(({ condition }) => condition === name));
-  publish(results, argument);
-  if (missing.length) {
-    console.error(`Missing conditions: ${missing.join(', ')}`);
-    process.exitCode = 1;
-  }
+  publish(results, argument, order);
+} else if (command === 'begin' && argument in conditions) {
+  const condition = argument as ConditionName;
+  store({ condition, attempt, slotMs: null, rows: [], finished: false }, output);
 } else if (command === 'ticks' && argument in conditions) {
   console.log(conditions[argument as ConditionName].ticksPerSlot);
-} else throw new Error('Use run <condition> [output], ticks <condition>, or report <directory>');
+} else throw new Error('Use begin or run <condition> [output], ticks <condition>, or report <directory>');

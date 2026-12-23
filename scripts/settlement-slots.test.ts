@@ -64,6 +64,7 @@ const result = (changes: Partial<Result> = {}): Result => ({
   attempt: 1,
   slotMs: 201.23,
   rows: Array.from({ length: 30 }, () => row()),
+  finished: true,
   ...changes,
 });
 
@@ -103,6 +104,27 @@ test('long slots make a condition invalid, on average or for one purchase', () =
   expect(report([withOne(300)]).markdown).toContain('slots took 300 ms instead of 200');
 });
 
+test('an attempt that broke counts as not valid, and one with a failed purchase stays failed', () => {
+  const started = result({ slotMs: null, rows: [], finished: false });
+  expect(judge(started)).toBe('not valid');
+  expect(judge(result({ rows: result().rows.slice(5), finished: false }))).toBe('not valid');
+  const failed = result({ rows: [row({ outcome: 'pending', landed: null, elapsedMs: null })] });
+  expect(judge(failed)).toBe('failed');
+  expect(judge({ ...failed, finished: false })).toBe('failed');
+  expect(report([started, result({ attempt: 2 })]).passed).toBe(true);
+});
+
+test('the report names missing conditions and the overall result', () => {
+  const missing = report([result()], ['idle', 'load', 'restart']);
+  expect(missing.passed).toBe(false);
+  expect(missing.markdown).toContain(
+    '**Overall result: failed.** Conditions without a result: load, restart.',
+  );
+  expect(report([result()], ['idle']).markdown).toContain(
+    '**Overall result: passed.** Conditions without a result: none.',
+  );
+});
+
 test('the 0.24-second condition is informative whatever it shows', () => {
   const rows = [row({ outcome: 'pending', landed: null, elapsedMs: null })];
   const only = report([result({ condition: 'idle-devnet', slotMs: 300, rows })]);
@@ -118,8 +140,9 @@ test('only an invalid attempt can be repeated, and every attempt stays listed', 
   expect(run(invalid, good).passed).toBe(true);
   expect(run(invalid, invalid, good).passed).toBe(true);
   expect(run(invalid, invalid, invalid).passed).toBe(false);
-  // The fourth attempt is one too many.
+  // The fourth attempt is one too many, also when an earlier one left no file.
   expect(run(invalid, invalid, invalid, good).passed).toBe(false);
+  expect(report([result({ ...invalid }), result({ attempt: 4 })]).passed).toBe(false);
   const repeated = run(failed, good);
   expect(repeated.passed).toBe(false);
   expect(repeated.markdown).toContain('| passed, does not count |');

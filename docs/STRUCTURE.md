@@ -37,6 +37,8 @@ These modules carry a fixed purchase paid in SOL to its delivery, or to its refu
 | [settler/service.ts](../settler/service.ts), [guard.ts](../settler/guard.ts) | Reservations, automatic stops and resuming, without a Cloudflare API. |
 | [settler/store.ts](../settler/store.ts), [checks.ts](../settler/checks.ts) | SQLite state of the Durable Object, and the public files in R2. |
 | [settler/pool.ts](../settler/pool.ts), [worker.ts](../settler/worker.ts) | Durable Object and Worker entry points. |
+| [settler-secrets.ts](../scripts/settler-secrets.ts), [verify-prover-check.ts](../scripts/verify-prover-check.ts) | Store the worker's secrets without showing them, and check the stored seed. |
+| [require-agave.sh](../scripts/require-agave.sh), [wait-programs.ts](../scripts/wait-programs.ts) | Stop a localnet run early on a wrong validator version or a program that cannot be called. |
 | [measure-settlement.ts](../scripts/measure-settlement.ts) | Slots from purchase to settlement under faults on a local validator. |
 
 A new transaction is built only after preflight explicitly fails, after a landed failure, or after the previous transaction expires, and only while the finalized ticket still needs it. A timeout or a lost reply repeats the saved transaction. From a finalized block at the deadline on, `refund_ecvrf` and then `claim_payment` are sent as separate transactions.

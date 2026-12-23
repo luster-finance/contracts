@@ -3,11 +3,19 @@
 set -euo pipefail
 condition=${1:?Use a condition name of scripts/settlement-slots.ts}
 output=${2:-.demo/settlement-slots}
+# Every attempt leaves a result, also one that stops before its first purchase.
+bun scripts/measure-settlement.ts begin "$condition" "$output"
+bash scripts/require-agave.sh
 ticks=$(bun scripts/measure-settlement.ts ticks "$condition")
 bash scripts/test-fixtures.sh
 scratch=$(mktemp -d)
 pid=
 cleanup() {
+  local status=$?
+  if [[ $status -ne 0 && -f "$scratch/validator.log" ]]; then
+    tail -n 40 "$scratch/validator.log" >&2
+    if [[ -f "$scratch/ledger/validator.log" ]]; then tail -n 60 "$scratch/ledger/validator.log" >&2; fi
+  fi
   if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   rm -rf "$scratch"
 }
@@ -31,4 +39,5 @@ for ((i=0; i<60; i++)); do
   sleep 1
 done
 if [[ "$ready" != true ]]; then cat "$scratch/validator.log"; exit 1; fi
+bun scripts/wait-programs.ts "$rpc" "$scratch/payer.json" "$payments" "$gacha" CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d
 ANCHOR_PROVIDER_URL="$rpc" ANCHOR_WALLET="$scratch/payer.json" bun scripts/measure-settlement.ts run "$condition" "$output"

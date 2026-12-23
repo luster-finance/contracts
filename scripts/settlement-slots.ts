@@ -100,7 +100,15 @@ export type Row = {
 };
 
 /** One run of one condition. `attempt` is the attempt of the workflow run. */
-export type Result = { condition: ConditionName; attempt: number; slotMs: number; rows: Row[] };
+export type Result = {
+  condition: ConditionName;
+  attempt: number;
+  /** Null when the attempt stopped before it measured anything. */
+  slotMs: number | null;
+  rows: Row[];
+  /** False until every purchase was tried. An attempt that crashed keeps it. */
+  finished: boolean;
+};
 
 export function slotsOf({ accepted, finalized, landed, elapsedMs }: Row) {
   const total = landed === null ? null : landed - accepted;
@@ -126,21 +134,31 @@ export function failureOf(row: Row, condition: Condition) {
 
 export type Verdict = 'passed' | 'failed' | 'not valid' | 'informative';
 
-export function judge({ condition: name, slotMs, rows }: Result): Verdict {
+export function judge({ condition: name, slotMs, rows, finished }: Result): Verdict {
   const condition: Condition = conditions[name];
   if (condition.expected === null) return 'informative';
   const lengths = rows.map((row) => slotsOf(row).slotMs).filter((ms) => ms !== null);
-  if (!(slotMs <= validity.averageSlotMs) || lengths.some((ms) => ms > validity.purchaseSlotMs))
+  if (
+    slotMs === null ||
+    !(slotMs <= validity.averageSlotMs) ||
+    lengths.some((ms) => ms > validity.purchaseSlotMs)
+  )
     return 'not valid';
-  // A run that stopped early must not pass on the purchases it did complete.
-  const complete = rows.length === condition.purchases;
-  return complete && rows.every((row) => failureOf(row, condition) === null) ? 'passed' : 'failed';
+  if (rows.some((row) => failureOf(row, condition) !== null)) return 'failed';
+  // The measurement itself broke. A purchase that never ended is a row of its own and fails above.
+  if (!finished) return 'not valid';
+  return rows.length === condition.purchases ? 'passed' : 'failed';
 }
 
-/** The first valid attempt decides, so a failed condition cannot be repeated until it passes. */
+/**
+ * The first valid attempt decides, so a failed condition cannot be repeated until it passes. Attempts are
+ * numbered by the workflow run, so one that left no result counts too.
+ */
 export function decide(results: Result[]) {
   const ordered = results.toSorted((a, b) => a.attempt - b.attempt);
-  return ordered.slice(0, validity.attempts).find((result) => judge(result) !== 'not valid') ?? null;
+  return (
+    ordered.find((result) => result.attempt <= validity.attempts && judge(result) !== 'not valid') ?? null
+  );
 }
 
 const cell = (value: number | string | null) => String(value ?? '-');
@@ -181,13 +199,14 @@ function rowLine(row: Row, index: number, condition: Condition) {
   ]);
 }
 
-export function report(results: Result[]) {
+export function report(results: Result[], expected: readonly ConditionName[] = []) {
   const names = (Object.keys(conditions) as ConditionName[]).filter((name) =>
     results.some(({ condition }) => condition === name),
   );
   const summary: string[] = [];
   const details: string[] = [];
-  let passed = names.length > 0;
+  const missing = expected.filter((name) => !names.includes(name));
+  let passed = names.length > 0 && !missing.length;
   for (const name of names) {
     const condition: Condition = conditions[name];
     const attempts = results
@@ -247,9 +266,11 @@ export function report(results: Result[]) {
     markdown: [
       '## Slots from purchase to settlement',
       '',
+      `**Overall result: ${passed ? 'passed' : 'failed'}.** Conditions without a result: ${missing.join(', ') || 'none'}.`,
+      '',
       `Rule fixed at ${rule.decidedAt}, before any measurement: \`${rule.formula}\`. The finality wait is measured for each purchase. Limits: ${rule.normalLimit} normally, ${rule.lostSendsLimit} after one or two lost sends.`,
       '',
-      `Validity fixed at ${validity.decidedAt}, before any measurement: a condition counts only if its slots last ${validity.averageSlotMs / 1_000} seconds or less on average, and no purchase saw slots longer than ${validity.purchaseSlotMs / 1_000} seconds. A condition that is not valid is measured again at most twice. The first valid attempt decides, and every attempt stays listed.`,
+      `Validity fixed at ${validity.decidedAt}, before any measurement: a condition counts only if its slots last ${validity.averageSlotMs / 1_000} seconds or less on average, and no purchase saw slots longer than ${validity.purchaseSlotMs / 1_000} seconds. A condition that is not valid is measured again at most twice, in the same workflow run. An attempt that stops without a result counts as not valid. The first valid attempt decides, and every attempt stays listed.`,
       '',
       'A condition with the limit `none` has no slot standard. It passes when every purchase ends as a settlement, or as a refund whose principal was claimed. `idle-devnet` is informative and neither passes nor fails.',
       '',
