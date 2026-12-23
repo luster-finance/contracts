@@ -125,7 +125,11 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
     return (await store.save(next)) ? next : null;
   }
 
-  async function send(job: SettlementJob, attempt: Attempt, first: boolean): Promise<SettlementProgress> {
+  async function send(
+    job: SettlementJob,
+    attempt: Attempt,
+    { first = false, reread = false },
+  ): Promise<SettlementProgress> {
     const { purpose, signature } = attempt;
     const result = await chain.send(attempt, { skipPreflight: attempt.preflightPassed });
     if (result.status === 'unknown') return { status: 'unconfirmed', purpose, signature };
@@ -137,20 +141,37 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
     }
     // If this save is lost, the next send only repeats the preflight.
     if (!attempt.preflightPassed) await commit({ ...job, attempt: { ...attempt, preflightPassed: true } });
-    return result.status === 'duplicate' ? step(job.ticket) : { status: 'sent', purpose, signature };
+    // Read the result once. Another duplicate right after it means that the status is unreadable.
+    return result.status === 'duplicate' && !reread
+      ? step(job.ticket, true)
+      : { status: 'sent', purpose, signature };
   }
 
-  async function readView({ purchase, attempt, past }: SettlementJob): Promise<ChainView> {
+  async function readView({ ticket: id, purchase, attempt, past }: SettlementJob): Promise<ChainView> {
     // A height read before the statuses proves that a missing signature has expired.
     const finalizedBlockHeight = await chain.finalizedBlockHeight();
     const signatures = [...past, ...(attempt ? [attempt] : [])].map(({ signature }) => signature);
-    const statuses = signatures.length ? await chain.readStatuses(signatures) : new Map();
+    let failure: unknown = null;
+    const statuses = signatures.length
+      ? await chain.readStatuses(signatures).catch((error) => {
+          failure = error;
+          return new Map<string, SignatureView>();
+        })
+      : new Map<string, SignatureView>();
     const ticket = await chain.readTicket(purchase);
     const confirmedSlot = await chain.confirmedSlot();
+    if (confirmedSlot >= purchase.deadlineSlot) overdue.add(id);
+    if (failure) {
+      // Before the deadline, another settlement could follow one that landed. From a finalized block at the
+      // deadline on, the ticket alone decides: the contract refuses every settlement, a second refund and a
+      // second claim, so a transaction of unknown result cannot pay twice.
+      if (ticket.state === 'pending' && ticket.slot < purchase.deadlineSlot) throw failure;
+      report({ code: 'unavailable', ticket: id, reason: failureReason(failure) });
+    }
     return { now: clock.now(), finalizedBlockHeight, statuses, ticket, confirmedSlot };
   }
 
-  async function step(ticket: string): Promise<SettlementProgress> {
+  async function step(ticket: string, reread = false): Promise<SettlementProgress> {
     let job = await store.load(ticket);
     if (!job) {
       const known = unsupported.get(ticket);
@@ -180,19 +201,18 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
     let chainView: ChainView;
     try {
       chainView = await readView(job);
-      if (chainView.confirmedSlot >= job.purchase.deadlineSlot) overdue.add(ticket);
     } catch (error) {
       const { attempt } = job;
       if (!(error instanceof RpcFailure) || !attempt || attempt.rejected) throw error;
       if (attempt.purpose === 'settle' && (!canSettle || overdue.has(ticket))) throw error;
       // The same bytes can land at most once, so an RPC that refuses reads does not hold them back.
       report({ code: 'unavailable', ticket, reason: error.reason });
-      return send(job, attempt, false);
+      return send(job, attempt, { reread });
     }
     const { ticket: view, now } = chainView;
     const planned = planSettlement(job, chainView, limits, canSettle);
     const { action } = planned;
-    if (action.do === 'send') return send(job, action.attempt, false);
+    if (action.do === 'send') return send(job, action.attempt, { reread });
 
     let next = planned.job;
     let progress: SettlementProgress;
@@ -220,7 +240,7 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
           const saved = await commit({ ...next, attempt });
           if (!saved) return { status: 'contended' };
           events.forEach(report);
-          return await send(saved, attempt, true);
+          return await send(saved, attempt, { first: true, reread });
         }
         progress = { status: 'waiting', for: late ? 'deadline' : 'finality' };
       } catch (error) {
