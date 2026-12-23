@@ -99,9 +99,35 @@ impl Order {
         price: u64,
         expires_at: i64,
     ) -> Self {
-        let fixed = pool_key == pool();
+        Self::with_prefix(
+            net, pool_key, currency, signer, price, expires_at, expires_at,
+        )
+    }
+
+    fn with_prefix(
+        net: &Localnet,
+        pool_key: Pubkey,
+        currency: Currency,
+        signer: &Keypair,
+        price: u64,
+        expires_at: i64,
+        prefix: i64,
+    ) -> Self {
         let mut nonce = request_id();
-        nonce[..8].copy_from_slice(&expires_at.to_le_bytes());
+        nonce[..8].copy_from_slice(&prefix.to_le_bytes());
+        Self::with_nonce(net, pool_key, currency, signer, price, expires_at, nonce)
+    }
+
+    fn with_nonce(
+        net: &Localnet,
+        pool_key: Pubkey,
+        currency: Currency,
+        signer: &Keypair,
+        price: u64,
+        expires_at: i64,
+        nonce: [u8; 16],
+    ) -> Self {
+        let fixed = pool_key == pool();
         let buyer = net.buyer();
         let receipt = ticket(pool_key, buyer, nonce);
         let record = ecvrf_record(receipt);
