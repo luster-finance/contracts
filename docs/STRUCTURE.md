@@ -34,7 +34,7 @@ Fixed and weighted draws both use the [ECVRF purchase route](LUS-97-design.md) i
 
 ### Read fixed-pool ECVRF state without the indexer
 
-`readEcvrfDraw(connection, { ticket, purchaseSignature, settlementSignature, refundSignature, claimSignature })` rebuilds one fixed-pool draw from finalized accounts and transactions. Only `ticket` is required. `data` has the shape of an indexed ECVRF `Draw` without `sequence`, and `finalized.slot` is the slot of the account read.
+`readEcvrfDraw(connection, { ticket, purchaseSignature, settlementSignature, refundSignature, claimSignature })` rebuilds one fixed-pool draw from finalized accounts and transactions. Only `ticket` is required. `data` has the shape of an indexed ECVRF `Draw` without `sequence`, and `finalized.slot` is the slot of the account read. A settled draw always has `ecvrf.settlement.slotHash`, the recorded bank hash of `admission.acceptedSlot` as 64 lowercase hex characters. `settlement` is null for a pending or refunded draw.
 
 Pass every signature you have saved. The function checks each one against the ticket. It calls `getSignaturesForAddress` only when the accounts show a purchase, settlement, refund or claim whose signature you did not pass.
 

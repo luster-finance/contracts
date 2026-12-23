@@ -326,6 +326,9 @@ test('a pending fixed purchase uses one finalized account snapshot and its suppl
   assert.equal(data.ecvrf.admission.quoteSigner, signer.publicKey.toBase58());
   assert.equal(data.ecvrf.admission.quoteSignature, quoteSignature.toString('hex'));
   assert.equal(data.ecvrf.admission.quoteBinding, fixed.quoteBinding);
+  assert.equal(data.replayRule, 'ecvrf-2');
+  assert.equal(data.seed, fixed.seed);
+  assert.equal(data.ecvrf.admission.seed, fixed.seed);
   assert.equal(data.ecvrf.settlement, null);
   data satisfies Omit<Draw, 'sequence'>;
   assert(!Object.hasOwn(data, 'sequence'));
@@ -377,6 +380,8 @@ test('settlement ignores failed, unrelated, and other-ticket transactions in the
   assert.equal(data.status, 'settled');
   assert.equal(data.updatedSlot, settleSlot);
   assert.equal(data.signature, settlementSignature);
+  assert(data.ecvrf.settlement);
+  assert.match(data.ecvrf.settlement.slotHash, /^[0-9a-f]{64}$/);
   assert.deepEqual(data.ecvrf.settlement, {
     asset: fixed.asset,
     prize: fixed.prize,
