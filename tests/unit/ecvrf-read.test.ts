@@ -532,7 +532,7 @@ test.each(['won', 'refunded'] as const)(
     const first = await readEcvrfProof(before.connection, options);
     const restored = await restoreEcvrfProof(after.connection, { ...options, closeSignature });
     assert.equal(JSON.stringify(restored), JSON.stringify(first));
-    assert.deepEqual(await verifyEcvrfProof(after.connection, restored), { status: 'verified' });
+    assert.deepEqual(await verifyEcvrfProof(after.connection, restored, read), { status: 'verified' });
     assert(![...before.calls, ...after.calls].some(({ method }) => method.includes('Account')));
     if (first.outcome.status === 'settled') {
       const settlement = { ...first.outcome.settlement, signature: wrongSignature };
@@ -540,7 +540,7 @@ test.each(['won', 'refunded'] as const)(
       assert(first.candidates);
       verifyEcvrfDelivery(first.admission, settlement, first.candidates);
       const proof = { ...first, outcome: { ...first.outcome, signature: wrongSignature, settlement } };
-      assert.deepEqual(await verifyEcvrfProof(after.connection, proof), { status: 'mismatch' });
+      assert.deepEqual(await verifyEcvrfProof(after.connection, proof, read), { status: 'mismatch' });
     }
 
     function* leaves(value: unknown, path: string[] = []): Generator<string[]> {
@@ -560,12 +560,100 @@ test.each(['won', 'refunded'] as const)(
         );
       const field = path.at(-1)!;
       value[field] = field === 'signature' ? wrongSignature : value[field] === null ? true : null;
-      assert.notEqual((await verifyEcvrfProof(after.connection, proof)).status, 'verified', path.join('.'));
+      assert.notEqual(
+        (await verifyEcvrfProof(after.connection, proof, read)).status,
+        'verified',
+        path.join('.'),
+      );
     }
     after.replies.set(purchaseSignature, null);
-    assert.deepEqual(await verifyEcvrfProof(after.connection, first), { status: 'unavailable' });
+    assert.deepEqual(await verifyEcvrfProof(after.connection, first, read), { status: 'unavailable' });
   },
 );
+
+test.each([false, true])(
+  'incomplete purchase and settlement traces are unavailable after closure (CPI: %s)',
+  async (cpi) => {
+    const { connection, replies, transactions } = await scenario('won', { cpi, closed: true, claimed: true });
+    const options = { ...read, settlementSignature };
+    const proof = await readEcvrfProof(connection, options);
+    for (const signature of [purchaseSignature, settlementSignature]) {
+      const original = transactions.get(signature)!;
+      const { innerInstructions: _, ...withoutInner } = original.meta;
+      const incomplete = [null];
+      const metadata = cpi
+        ? [...incomplete, withoutInner, { ...withoutInner, innerInstructions: null }]
+        : incomplete;
+      for (const meta of metadata) {
+        replies.set(signature, { ...original, meta });
+        await assert.rejects(readEcvrfProof(connection, options), hasCode('historyUnavailable'));
+        await assert.rejects(readEcvrfDraw(connection, options), hasCode('historyUnavailable'));
+        assert.deepEqual(await verifyEcvrfProof(connection, proof, read), { status: 'unavailable' });
+      }
+
+      replies.set(signature, { ...original, slot: accountSlot + 1 });
+      await assert.rejects(readEcvrfProof(connection, options), hasCode('transactionNotFound'));
+      await assert.rejects(readEcvrfDraw(connection, options), hasCode('historyUnavailable'));
+      assert.deepEqual(await verifyEcvrfProof(connection, proof, read), { status: 'unavailable' });
+
+      replies.set(signature, { ...original, meta: { ...original.meta, err: 'AccountNotFound' } });
+      assert.deepEqual(await verifyEcvrfProof(connection, proof, read), { status: 'mismatch' });
+      const unrelated = transactions.get(unrelatedSignature)!;
+      replies.set(signature, {
+        ...unrelated,
+        slot: original.slot,
+        transaction: { ...unrelated.transaction, signatures: [signature] },
+      });
+      assert.deepEqual(await verifyEcvrfProof(connection, proof, read), { status: 'mismatch' });
+      replies.delete(signature);
+    }
+  },
+);
+
+test('a valid proof from another ticket or purchase is a mismatch', async () => {
+  const { connection, calls } = await scenario('won', { accountsUnavailable: true });
+  const proof = await readEcvrfProof(connection, { ...read, settlementSignature });
+  assert.deepEqual(await verifyEcvrfProof(connection, proof, read), { status: 'verified' });
+  calls.length = 0;
+  for (const expected of [
+    { ...read, ticket: otherTicket },
+    { ...read, purchaseSignature: wrongSignature },
+  ]) {
+    assert.deepEqual(await verifyEcvrfProof(connection, proof, expected), { status: 'mismatch' });
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('without accounts or a close, a supplied signature needs evidence of a finalized purchase', async () => {
+  const { connection, calls, transactions, replies, history } = await scenario('pending', {
+    missing: true,
+    cpi: true,
+  });
+  history.length = 0;
+  const original = transactions.get(purchaseSignature)!;
+  const unrelated = transactions.get(unrelatedSignature)!;
+  for (const [reply, code] of [
+    [original, 'historyUnavailable'],
+    [{ ...original, meta: null }, 'historyUnavailable'],
+    [{ ...original, meta: { ...original.meta, innerInstructions: null } }, 'historyUnavailable'],
+    [{ ...original, slot: accountSlot + 1 }, 'ticketNotFound'],
+    [{ ...original, meta: { ...original.meta, err: 'AccountNotFound' } }, 'ticketNotFound'],
+    [
+      { ...unrelated, transaction: { ...unrelated.transaction, signatures: [purchaseSignature] } },
+      'ticketNotFound',
+    ],
+    [null, 'ticketNotFound'],
+  ] as const) {
+    replies.set(purchaseSignature, reply);
+    calls.length = 0;
+    await assert.rejects(readEcvrfDraw(connection, read), hasCode(code));
+    assert.equal(
+      calls.filter(({ method, params }) => method === transactionRead && params[0] === purchaseSignature)
+        .length,
+      1,
+    );
+  }
+});
 
 test('closure restoration scans past a full page of unrelated transactions', async () => {
   const after = await scenario('refunded', { closed: true, claimed: true });
@@ -773,10 +861,11 @@ test('a transaction that the client cannot parse does not hide the settlement', 
   replies.set(wrongSignature, { ...unresolved, transaction: { ...unresolved.transaction, message } });
   const { data } = await readEcvrfDraw(connection, read);
   assert.equal(data.signature, settlementSignature);
-  await assert.rejects(
-    readEcvrfDraw(connection, { ...read, settlementSignature: unrelatedSignature }),
-    hasCode('transactionMismatch'),
-  );
+  for (const unreadable of [unrelatedSignature, wrongSignature])
+    await assert.rejects(
+      readEcvrfDraw(connection, { ...read, settlementSignature: unreadable }),
+      hasCode('historyUnavailable'),
+    );
 });
 
 test('history search continues past a full page of failed transactions', async () => {

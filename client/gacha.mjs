@@ -931,7 +931,6 @@ function ecvrfTransactions(connection, ticket, finalizedSlot, checkSignature = t
     const transactions = new Map();
     const history = [];
     let moreHistory = true;
-    // A transaction this client cannot parse has no instructions, so it matches nothing.
     async function fetchTransaction(signature) {
         let tx;
         try {
@@ -940,7 +939,7 @@ function ecvrfTransactions(connection, ticket, finalizedSlot, checkSignature = t
         catch (error) {
             const unsupported = SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION;
             if (error instanceof EcvrfReadError && errorCode(error.cause) === unsupported)
-                return { slot: -1, instructions: [] };
+                return { slot: -1, instructions: [], missingTrace: true };
             throw error;
         }
         if (!tx)
@@ -968,8 +967,9 @@ function ecvrfTransactions(connection, ticket, finalizedSlot, checkSignature = t
         return tx;
     }
     return async function locate({ kind, signature, minSlot, maxSlot = finalizedSlot, match, }) {
+        const latestSlot = Math.min(maxSlot, finalizedSlot);
         function find(tx, signature) {
-            if (tx.slot < minSlot || tx.slot > maxSlot)
+            if (tx.slot < minSlot || tx.slot > latestSlot)
                 return null;
             for (const ix of tx.instructions) {
                 if (!ix.program?.equals(gachaProgram))
@@ -982,13 +982,13 @@ function ecvrfTransactions(connection, ticket, finalizedSlot, checkSignature = t
         }
         if (signature !== undefined) {
             const tx = await load(signature);
-            if (!tx)
-                throw new EcvrfReadError('transactionNotFound', `Missing ${kind} transaction ${signature}`);
+            if (!tx || tx.slot > finalizedSlot)
+                throw new EcvrfReadError('transactionNotFound', `Missing finalized ${kind} transaction ${signature}`);
             const found = find(tx, signature);
             if (found)
                 return found;
-            if (kind === 'close' &&
-                (tx.missingTrace ||
+            if (tx.missingTrace ||
+                (kind === 'close' &&
                     tx.instructions.some((ix) => ix.program?.equals(gachaProgram) &&
                         ix.accounts[0] === ticket.toBase58() &&
                         ix.data.equals(closeTag))))
@@ -1005,7 +1005,7 @@ function ecvrfTransactions(connection, ticket, finalizedSlot, checkSignature = t
             const entry = history[i];
             if (!entry || entry.slot < minSlot)
                 break;
-            if (entry.err !== null || entry.slot > maxSlot)
+            if (entry.err !== null || entry.slot > latestSlot)
                 continue;
             const tx = await load(entry.signature);
             const found = tx?.slot === entry.slot && find(tx, entry.signature);
@@ -1235,14 +1235,17 @@ export async function restoreEcvrfProof(connection, options) {
         throw new EcvrfReadError('transactionMismatch', 'The purchase history and close event differ');
     return proof;
 }
-/** Verify every field of a public proof without account reads. */
-export async function verifyEcvrfProof(connection, proof) {
+/** Verify every field of a public proof against the expected purchase without account reads. */
+export async function verifyEcvrfProof(connection, proof, { ticket, purchaseSignature }) {
     try {
-        if (!proof.admission.signature || !proof.outcome.signature)
+        if (proof.admission.ticket !== ticket.toBase58() ||
+            !purchaseSignature ||
+            proof.admission.signature !== purchaseSignature ||
+            !proof.outcome.signature)
             return { status: 'mismatch' };
         const expected = await readEcvrfProof(connection, {
-            ticket: new PublicKey(proof.admission.ticket),
-            purchaseSignature: proof.admission.signature,
+            ticket,
+            purchaseSignature,
             settlementSignature: proof.outcome.status === 'settled' ? proof.outcome.signature : undefined,
             refundSignature: proof.outcome.status === 'refunded' ? proof.outcome.signature : undefined,
         });
@@ -1283,24 +1286,22 @@ async function readClosedEcvrf(locate, { ticket, purchaseSignature, closeSignatu
     catch (error) {
         if (!(error instanceof EcvrfReadError) || error.code !== 'transactionNotFound')
             throw error;
-        let knownPurchase = purchaseSignature !== undefined;
-        if (!knownPurchase) {
-            try {
-                await locate({
-                    kind: 'purchase',
-                    minSlot: 0,
-                    match: (ix) => ix.accounts[1] === ticket.toBase58() && ix.data.subarray(0, 8).equals(requestTag) ? true : null,
-                });
-                knownPurchase = true;
-            }
-            catch (cause) {
-                if (!(cause instanceof EcvrfReadError) || cause.code !== 'transactionNotFound')
-                    throw cause;
-            }
+        const receipt = ticket.toBase58();
+        try {
+            await locate({
+                kind: 'purchase',
+                signature: purchaseSignature,
+                minSlot: 0,
+                match: (ix) => ix.accounts[1] === receipt && ix.data.subarray(0, 8).equals(requestTag) ? true : null,
+            });
         }
-        if (knownPurchase || closeSignature !== undefined)
-            throw new EcvrfReadError('historyUnavailable', `Missing finalized closure history for ${ticket}`);
-        throw new EcvrfReadError('ticketNotFound', `Missing finalized ticket ${ticket}`);
+        catch (cause) {
+            if (cause instanceof EcvrfReadError &&
+                (cause.code === 'transactionNotFound' || cause.code === 'transactionMismatch'))
+                throw new EcvrfReadError('ticketNotFound', `Missing finalized ticket ${ticket}`);
+            throw cause;
+        }
+        throw new EcvrfReadError('historyUnavailable', `Missing finalized closure history for ${ticket}`);
     }
 }
 /** Read one fixed-pool ECVRF purchase and its finalized outcome. */

@@ -244,12 +244,14 @@ if (action === 'ecvrf capture proof' || action === 'ecvrf restore proof') {
       fetch(input, options);
     },
   });
-  const options = { ticket: publicKey('receipt'), closeSignature: args.closeSignature as string | undefined };
+  assert(typeof args.purchaseSignature === 'string');
+  const expected = { ticket: publicKey('receipt'), purchaseSignature: args.purchaseSignature };
+  const options = { ...expected, closeSignature: args.closeSignature as string | undefined };
   const proof =
     action === 'ecvrf capture proof'
       ? await readEcvrfProof(accountReadsUnavailable, options)
       : await restoreEcvrfProof(accountReadsUnavailable, options);
-  assert.deepEqual(await verifyEcvrfProof(accountReadsUnavailable, proof), { status: 'verified' });
+  assert.deepEqual(await verifyEcvrfProof(accountReadsUnavailable, proof, expected), { status: 'verified' });
   console.log(JSON.stringify(proof));
   process.exit(0);
 }

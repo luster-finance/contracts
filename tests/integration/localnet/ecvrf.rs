@@ -505,10 +505,10 @@ impl Order {
         self.compare_sdk(net, &claimed);
     }
 
-    fn capture_proof(&self, net: &Localnet) -> Vec<u8> {
+    fn capture_proof(&self, net: &Localnet, purchase_signature: &str) -> Vec<u8> {
         net.sdk_output(
             "ecvrf capture proof",
-            json!({"receipt":self.receipt.to_string()}),
+            json!({"receipt":self.receipt.to_string(),"purchaseSignature":purchase_signature}),
         )
     }
 
@@ -600,7 +600,7 @@ impl Order {
         }
         let restored = net.sdk_output(
             "ecvrf restore proof",
-            json!({"receipt":receipt,"closeSignature":tx.signature}),
+            json!({"receipt":receipt,"closeSignature":tx.signature,"purchaseSignature":draw["ecvrf"]["admission"]["signature"]}),
         );
         assert_eq!(restored, proof);
         let gacha_compute = format!("Program {DRAW} consumed ");
@@ -1099,8 +1099,8 @@ pub fn run(net: &Localnet) {
         (w_proof, w_output),
     );
     net.sdk("ecvrf delivery", json!({"payer":net.admin().to_string(), "receipt":fixed.receipt.to_string(), "proof":hex(&f_proof.0)}), &[]);
-    let fixed_proof = fixed.capture_proof(net);
-    let weighted_proof = weighted.capture_proof(net);
+    let fixed_proof = fixed.capture_proof(net, &fixed_tx.signature);
+    let weighted_proof = weighted.capture_proof(net, &weighted_sig);
     let rotate_treasury = |treasury| {
         let update = ix(
             payments::ID,
@@ -1181,10 +1181,10 @@ pub fn run(net: &Localnet) {
         &fixed.watched(net),
     );
     let refunded = fixed.refund(net, &f, true);
-    let refunded_proof = fixed.capture_proof(net);
+    let refunded_proof = fixed.capture_proof(net, &f_request);
     fixed_admission(net, "after ECVRF timeout refund", refunded.slot, 99, false);
     let token_refund = weighted.refund(net, &w, false);
-    let token_proof = weighted.capture_proof(net);
+    let token_proof = weighted.capture_proof(net, &w_request);
     let claimed = claim(net, weighted.receipt, token22, &token_refund, true);
     weighted.compare_sdk(net, &claimed);
     assert_eq!(net.owner(selected.0, "finalized"), pool());

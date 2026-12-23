@@ -1304,6 +1304,10 @@ export type FixedEcvrfDraw = FixedEcvrfDrawBase &
   );
 export type ReadEcvrfDrawOptions = {
   ticket: PublicKey;
+  /**
+   * A saved purchase signature. If finalized history returns no transaction, the SDK cannot tell
+   * whether it arrived or was pruned. Use your saved confirmation to make that distinction.
+   */
   purchaseSignature?: string;
   settlementSignature?: string;
   refundSignature?: string;
@@ -1330,7 +1334,6 @@ function ecvrfTransactions(
   const history: Awaited<ReturnType<Connection['getSignaturesForAddress']>> = [];
   let moreHistory = true;
 
-  // A transaction this client cannot parse has no instructions, so it matches nothing.
   async function fetchTransaction(signature: string): Promise<EcvrfTransaction | null> {
     let tx: VersionedTransactionResponse | null;
     try {
@@ -1340,7 +1343,7 @@ function ecvrfTransactions(
     } catch (error) {
       const unsupported = SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION;
       if (error instanceof EcvrfReadError && errorCode(error.cause) === unsupported)
-        return { slot: -1, instructions: [] };
+        return { slot: -1, instructions: [], missingTrace: true };
       throw error;
     }
     if (!tx) return null;
@@ -1380,8 +1383,9 @@ function ecvrfTransactions(
     maxSlot?: number;
     match: (ix: ExecutedInstruction) => T | null;
   }) {
+    const latestSlot = Math.min(maxSlot, finalizedSlot);
     function find(tx: EcvrfTransaction, signature: string) {
-      if (tx.slot < minSlot || tx.slot > maxSlot) return null;
+      if (tx.slot < minSlot || tx.slot > latestSlot) return null;
       for (const ix of tx.instructions) {
         if (!ix.program?.equals(gachaProgram)) continue;
         const data = match(ix);
@@ -1391,12 +1395,13 @@ function ecvrfTransactions(
     }
     if (signature !== undefined) {
       const tx = await load(signature);
-      if (!tx) throw new EcvrfReadError('transactionNotFound', `Missing ${kind} transaction ${signature}`);
+      if (!tx || tx.slot > finalizedSlot)
+        throw new EcvrfReadError('transactionNotFound', `Missing finalized ${kind} transaction ${signature}`);
       const found = find(tx, signature);
       if (found) return found;
       if (
-        kind === 'close' &&
-        (tx.missingTrace ||
+        tx.missingTrace ||
+        (kind === 'close' &&
           tx.instructions.some(
             (ix) =>
               ix.program?.equals(gachaProgram) &&
@@ -1418,7 +1423,7 @@ function ecvrfTransactions(
       }
       const entry = history[i];
       if (!entry || entry.slot < minSlot) break;
-      if (entry.err !== null || entry.slot > maxSlot) continue;
+      if (entry.err !== null || entry.slot > latestSlot) continue;
       const tx = await load(entry.signature);
       const found = tx?.slot === entry.slot && find(tx, entry.signature);
       if (found) return found;
@@ -1715,13 +1720,23 @@ export async function restoreEcvrfProof(
   return proof;
 }
 
-/** Verify every field of a public proof without account reads. */
-export async function verifyEcvrfProof(connection: Connection, proof: EcvrfProof) {
+/** Verify every field of a public proof against the expected purchase without account reads. */
+export async function verifyEcvrfProof(
+  connection: Connection,
+  proof: EcvrfProof,
+  { ticket, purchaseSignature }: { ticket: PublicKey; purchaseSignature: string },
+) {
   try {
-    if (!proof.admission.signature || !proof.outcome.signature) return { status: 'mismatch' as const };
+    if (
+      proof.admission.ticket !== ticket.toBase58() ||
+      !purchaseSignature ||
+      proof.admission.signature !== purchaseSignature ||
+      !proof.outcome.signature
+    )
+      return { status: 'mismatch' as const };
     const expected = await readEcvrfProof(connection, {
-      ticket: new PublicKey(proof.admission.ticket),
-      purchaseSignature: proof.admission.signature,
+      ticket,
+      purchaseSignature,
       settlementSignature: proof.outcome.status === 'settled' ? proof.outcome.signature : undefined,
       refundSignature: proof.outcome.status === 'refunded' ? proof.outcome.signature : undefined,
     });
@@ -1766,23 +1781,24 @@ async function readClosedEcvrf(
     });
   } catch (error) {
     if (!(error instanceof EcvrfReadError) || error.code !== 'transactionNotFound') throw error;
-    let knownPurchase = purchaseSignature !== undefined;
-    if (!knownPurchase) {
-      try {
-        await locate({
-          kind: 'purchase',
-          minSlot: 0,
-          match: (ix) =>
-            ix.accounts[1] === ticket.toBase58() && ix.data.subarray(0, 8).equals(requestTag) ? true : null,
-        });
-        knownPurchase = true;
-      } catch (cause) {
-        if (!(cause instanceof EcvrfReadError) || cause.code !== 'transactionNotFound') throw cause;
-      }
+    const receipt = ticket.toBase58();
+    try {
+      await locate({
+        kind: 'purchase',
+        signature: purchaseSignature,
+        minSlot: 0,
+        match: (ix) =>
+          ix.accounts[1] === receipt && ix.data.subarray(0, 8).equals(requestTag) ? true : null,
+      });
+    } catch (cause) {
+      if (
+        cause instanceof EcvrfReadError &&
+        (cause.code === 'transactionNotFound' || cause.code === 'transactionMismatch')
+      )
+        throw new EcvrfReadError('ticketNotFound', `Missing finalized ticket ${ticket}`);
+      throw cause;
     }
-    if (knownPurchase || closeSignature !== undefined)
-      throw new EcvrfReadError('historyUnavailable', `Missing finalized closure history for ${ticket}`);
-    throw new EcvrfReadError('ticketNotFound', `Missing finalized ticket ${ticket}`);
+    throw new EcvrfReadError('historyUnavailable', `Missing finalized closure history for ${ticket}`);
   }
 }
 
