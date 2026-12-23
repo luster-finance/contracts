@@ -1,0 +1,37 @@
+{
+  "condition": "lost-3",
+  "attempt": 1,
+  "slotMs": 215.3703136573705,
+  "rows": [
+    {
+      "ticket": "5crUrrtG2ZtSmaiVu4urV1mbGPF2gRae8KvquEHg1UoW",
+      "accepted": 122,
+      "finalized": 153,
+      "notYetFinalized": 152,
+      "elapsedMs": 17878.731903,
+      "readable": 162,
+      "built": 163,
+      "firstSend": 163,
+      "sends": 4,
+      "transactions": 1,
+      "landed": 205,
+      "outcome": "settled",
+      "claimed": false
+    },
+    {
+      "ticket": "8vMCoMA7yuv33LdTyU3gupyxnjuGzQbmF7NzMKcV3SDF",
+      "accepted": 249,
+      "finalized": 280,
+      "notYetFinalized": 279,
+      "elapsedMs": 17635.201087,
+      "readable": 288,
+      "built": 288,
+      "firstSend": 288,
+      "sends": 4,
+      "transactions": 1,
+      "landed": 331,
+      "outcome": "settled",
+      "claimed": false
+    }
+  ]
+}

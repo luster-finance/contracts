@@ -8,6 +8,19 @@ bun scripts/measure-settlement.ts begin "$condition" "$output"
 bash scripts/require-agave.sh
 ticks=$(bun scripts/measure-settlement.ts ticks "$condition")
 bash scripts/test-fixtures.sh
+# Only this condition separates the cores. The settler keeps sharing its cores with the whole load.
+validator_run=()
+settler_run=()
+if [[ "$condition" == load ]]; then
+  cores=$(nproc)
+  if ((cores < 4)); then echo "The load condition needs four cores, and this machine has $cores" >&2; exit 1; fi
+  VALIDATOR_CORES=$(seq -s, 0 $((cores / 2 - 1)))
+  SETTLER_CORES=$(seq -s, $((cores / 2)) $((cores - 1)))
+  export VALIDATOR_CORES SETTLER_CORES
+  validator_run=(taskset -c "$VALIDATOR_CORES")
+  settler_run=(taskset -c "$SETTLER_CORES")
+  echo "cores=$cores validator=$VALIDATOR_CORES settler=$SETTLER_CORES"
+fi
 scratch=$(mktemp -d)
 pid=
 cleanup() {
@@ -26,7 +39,7 @@ solana-keygen new --no-bip39-passphrase --silent -o "$scratch/payer.json" >/dev/
 payer=$(solana-keygen pubkey "$scratch/payer.json")
 payments=$(bun -p "(await Bun.file('client/idl/payments.json').json()).address")
 gacha=$(bun -p "(await Bun.file('client/idl/gacha.json').json()).address")
-solana-test-validator --quiet --ticks-per-slot "$ticks" --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" \
+${validator_run[@]+"${validator_run[@]}"} solana-test-validator --quiet --ticks-per-slot "$ticks" --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" \
   --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" --mint "$payer" \
   --upgradeable-program "$payments" target/deploy/payments.so "$payer" \
   --upgradeable-program "$gacha" target/deploy/gacha.so "$payer" \
@@ -40,4 +53,4 @@ for ((i=0; i<60; i++)); do
 done
 if [[ "$ready" != true ]]; then cat "$scratch/validator.log"; exit 1; fi
 bun scripts/wait-programs.ts "$rpc" "$scratch/payer.json" "$payments" "$gacha" CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d
-ANCHOR_PROVIDER_URL="$rpc" ANCHOR_WALLET="$scratch/payer.json" bun scripts/measure-settlement.ts run "$condition" "$output"
+ANCHOR_PROVIDER_URL="$rpc" ANCHOR_WALLET="$scratch/payer.json" ${settler_run[@]+"${settler_run[@]}"} bun scripts/measure-settlement.ts run "$condition" "$output"

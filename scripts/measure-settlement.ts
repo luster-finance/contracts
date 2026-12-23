@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { availableParallelism } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { publicKeyFromSeed } from '@collectorcrypt/ecvrf';
@@ -34,40 +34,28 @@ import { createPoolStore } from '../settler/store';
 import { connectEcvrfChain, connectRpc, type RelayerChain } from './ecvrf-relayer';
 import { createEcvrfSettler } from './ecvrf-settler';
 import { createEcvrfWatch } from './ecvrf-watch';
+import { averageUsage, coreList, readCoreTimes } from './core-usage';
 import { startFaultRpc } from './fault-rpc';
-import { conditions, remaining, report, type ConditionName, type Result, type Row } from './settlement-slots';
+import { NotAccepted, sendFresh } from './send-fresh';
+import {
+  type Archive,
+  type ConditionName,
+  type Result,
+  type Row,
+  conditions,
+  fromArchive,
+  remaining,
+  report,
+} from './settlement-slots';
 
 const INTERVAL_MS = 3_000;
 const PRICE = 120_000;
 const DEPLOYMENT = 'a1'.repeat(32);
+/** Describes the untouched files of an earlier run in the same directory. */
+const ARCHIVE = 'archive.json';
 const PURCHASE_TIMEOUT_MS = 180_000;
 
 type Observed = Pick<Row, 'readable' | 'built' | 'firstSend' | 'sends' | 'transactions'>;
-
-/**
- * Send with a blockhash of its own. web3.js reuses one for 30 seconds, and with short slots that is longer
- * than its 150 blocks. An error therefore means that the transaction did not land.
- */
-async function sendFresh(connection: Connection, transaction: Transaction, signer: Keypair) {
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
-  transaction.recentBlockhash = blockhash;
-  transaction.lastValidBlockHeight = lastValidBlockHeight;
-  transaction.feePayer = signer.publicKey;
-  transaction.sign(signer);
-  // A preflight failure throws here, before the transaction is sent.
-  const signature = await connection.sendRawTransaction(transaction.serialize(), {
-    preflightCommitment: 'confirmed',
-  });
-  for (;;) {
-    // The height is read first, so a missing status after it is final.
-    const height = await connection.getBlockHeight('confirmed');
-    const { value } = await connection.getSignatureStatus(signature);
-    if (value?.err) throw new Error(`Transaction failed: ${JSON.stringify(value.err)}`);
-    if (value && value.confirmationStatus !== 'processed') return value.slot;
-    if (!value && height > lastValidBlockHeight) throw new Error('Transaction expired without landing');
-    await sleep(100);
-  }
-}
 
 /** Sample both slots faster than they change, independently of the settler's connection. */
 function sampleSlots(connection: Connection) {
@@ -110,9 +98,14 @@ function sampleSlots(connection: Connection) {
   };
 }
 
-/** Transfers in every block and one spinning process for every two cores. */
+/** All cores of the machine, also when this process may use only some. */
+const coreCount = () => readCoreTimes()?.length ?? cpus().length;
+/** One spinning process for every two cores, as in the first run. */
+const burnerCount = () => Math.ceil(coreCount() / 2);
+
+/** Transfers in every block and the spinning processes. All of them run on the cores of this process. */
 function startLoad(connection: Connection, payer: Keypair) {
-  const burners: ChildProcess[] = Array.from({ length: Math.ceil(availableParallelism() / 2) }, () =>
+  const burners: ChildProcess[] = Array.from({ length: burnerCount() }, () =>
     spawn(process.execPath, ['-e', 'for (;;) Math.sqrt(Math.random())'], { stdio: 'ignore' }),
   );
   let running = true;
@@ -325,10 +318,28 @@ async function measure(name: ConditionName, upstream: string, output: string) {
   await host.start();
   const stopLoad = fault.kind === 'load' ? startLoad(direct, buyer) : async () => {};
 
+  const coresBefore = readCoreTimes();
+  const cores = (): Result['cores'] => ({
+    total: coreCount(),
+    validator: coreList(process.env.VALIDATOR_CORES),
+    settler: coreList(process.env.SETTLER_CORES),
+    spinning: fault.kind === 'load' ? burnerCount() : 0,
+    usage: averageUsage(coresBefore, readCoreTimes()),
+  });
   const rows: Row[] = [];
-  const save = (finished: boolean, stop: Pick<Result, 'stopped' | 'acceptedUnsaved'> = {}) =>
+  let completed: Result;
+  const save = (finished: boolean, stop: Pick<Result, 'stopped' | 'unsavedPurchase'> = {}) =>
     store(
-      { condition: name, attempt, ticksPerSlot, slotMs: slots.slotMs(), rows, finished, ...stop },
+      {
+        condition: name,
+        attempt,
+        ticksPerSlot,
+        slotMs: slots.slotMs(),
+        rows,
+        finished,
+        cores: cores(),
+        ...stop,
+      },
       output,
     );
   try {
@@ -355,11 +366,12 @@ async function measure(name: ConditionName, upstream: string, output: string) {
       try {
         accepted = await sendFresh(direct, new Transaction().add(...purchase), buyer);
       } catch (error) {
-        // Every way out of `sendFresh` means that this purchase was not accepted. The ticket confirms it.
-        const acceptedUnsaved = (await direct.getAccountInfo(new PublicKey(ticket), 'confirmed')) !== null;
-        const text = error instanceof Error ? error.message : 'unknown';
-        const reason = text.split('\n').find((part) => part.startsWith('Message: ')) ?? text;
-        save(false, { stopped: `purchase ${i + 1} was not sent. ${reason.slice(0, 160)}`, acceptedUnsaved });
+        const unsavedPurchase = error instanceof NotAccepted ? 'not accepted' : 'unknown';
+        const reason = error instanceof Error ? error.message : 'unknown error';
+        save(false, {
+          stopped: `purchase ${i + 1} ${unsavedPurchase}. ${reason.slice(0, 160)}`,
+          unsavedPurchase,
+        });
         throw error;
       }
       const until = Date.now() + PURCHASE_TIMEOUT_MS;
@@ -396,17 +408,19 @@ async function measure(name: ConditionName, upstream: string, output: string) {
     }
     const pool = await readPool(direct);
     if (pool!.queue.length !== pool!.settled) console.error('A ticket is still pending in the pool');
+    // Saved before the load ends, so that the usage covers only the measurement.
+    completed = save(true);
   } finally {
     host.stop();
     await stopLoad();
     await slots.stop();
     await proxy.stop();
   }
-  return save(true);
+  return completed;
 }
 
-function publish(results: Result[], output: string, expected: ConditionName[] = []) {
-  const { passed, markdown } = report(results, expected);
+function publish(results: Result[], output: string, complete = false) {
+  const { passed, markdown } = report(results, complete);
   writeFileSync(join(output, 'report.md'), markdown);
   if (process.env.GITHUB_STEP_SUMMARY)
     writeFileSync(process.env.GITHUB_STEP_SUMMARY, markdown, { flag: 'a' });
@@ -414,10 +428,15 @@ function publish(results: Result[], output: string, expected: ConditionName[] = 
   process.exitCode = passed ? 0 : 1;
 }
 
-const readResults = (directory: string) =>
-  readdirSync(directory)
-    .filter((file) => file.endsWith('.json'))
-    .map((file) => JSON.parse(readFileSync(join(directory, file), 'utf8')) as Result);
+function readResults(directory: string): Result[] {
+  const files = readdirSync(directory)
+    .filter((name) => name.endsWith('.json') && name !== ARCHIVE)
+    .map((name) => ({ name, content: readFileSync(join(directory, name), 'utf8') }));
+  const archive = join(directory, ARCHIVE);
+  return existsSync(archive)
+    ? fromArchive(JSON.parse(readFileSync(archive, 'utf8')) as Archive, files)
+    : files.map(({ content }) => JSON.parse(content) as Result);
+}
 
 const [command, argument, output = '.demo/settlement-slots'] = Bun.argv.slice(2);
 if (command === 'run' && argument in conditions) {
@@ -427,7 +446,7 @@ if (command === 'run' && argument in conditions) {
 } else if (command === 'report') {
   // Earlier attempts come first, and the report goes into the last directory.
   const directories = Bun.argv.slice(3);
-  publish(directories.flatMap(readResults), directories.at(-1)!, Object.keys(conditions) as ConditionName[]);
+  publish(directories.flatMap(readResults), directories.at(-1)!, true);
 } else if (command === 'remaining') {
   console.log(JSON.stringify(remaining(Bun.argv.slice(3).flatMap(readResults))));
 } else if (command === 'begin' && argument in conditions) {

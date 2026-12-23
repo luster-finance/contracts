@@ -1,0 +1,82 @@
+{
+  "condition": "blocked",
+  "attempt": 1,
+  "slotMs": 215.09388464247309,
+  "rows": [
+    {
+      "ticket": "5xFuiWSiGqEZjSbnuexm2yPhejwQyfn5vEc9rYfVcKKu",
+      "accepted": 121,
+      "finalized": 152,
+      "notYetFinalized": 151,
+      "elapsedMs": 29903.284184,
+      "readable": 161,
+      "built": 162,
+      "firstSend": 162,
+      "sends": 6,
+      "transactions": 3,
+      "landed": 260,
+      "outcome": "refunded",
+      "claimed": true
+    },
+    {
+      "ticket": "134HC9FYLB8YrdnaWjKrBih1guNpxQYie7vWyFHbHthB",
+      "accepted": 347,
+      "finalized": 378,
+      "notYetFinalized": 377,
+      "elapsedMs": 29248.626852,
+      "readable": 385,
+      "built": 385,
+      "firstSend": 385,
+      "sends": 7,
+      "transactions": 3,
+      "landed": 483,
+      "outcome": "refunded",
+      "claimed": true
+    },
+    {
+      "ticket": "CiRByV9ad1T1d4x4Pxv18MSHfRw9gPjp2Mi7PwGtorMw",
+      "accepted": 573,
+      "finalized": 604,
+      "notYetFinalized": 603,
+      "elapsedMs": 28596.832542000004,
+      "readable": 608,
+      "built": 608,
+      "firstSend": 608,
+      "sends": 7,
+      "transactions": 3,
+      "landed": 706,
+      "outcome": "refunded",
+      "claimed": true
+    },
+    {
+      "ticket": "2N8xkzpUTp8cgp8FquXpq9Px6nAsSwwK5Qmd1B3J9uD1",
+      "accepted": 799,
+      "finalized": 830,
+      "notYetFinalized": 829,
+      "elapsedMs": 28175.36615700001,
+      "readable": 831,
+      "built": 831,
+      "firstSend": 831,
+      "sends": 7,
+      "transactions": 3,
+      "landed": 930,
+      "outcome": "refunded",
+      "claimed": true
+    },
+    {
+      "ticket": "TdHmwGePAFB5tbiPFxK4e1ZL9fbAxBz5qTwwrDWHrmJ",
+      "accepted": 1025,
+      "finalized": 1056,
+      "notYetFinalized": 1055,
+      "elapsedMs": 27552.66439999998,
+      "readable": 1068,
+      "built": 1068,
+      "firstSend": 1068,
+      "sends": 6,
+      "transactions": 3,
+      "landed": 1153,
+      "outcome": "refunded",
+      "claimed": true
+    }
+  ]
+}

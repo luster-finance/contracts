@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 /** Both rules were fixed before any value was measured, on 2026-12-23. They do not follow the results. */
 export const rule = {
   decidedAt: '2026-12-23 10:10 JST',
@@ -30,6 +32,9 @@ export const slotLength = {
   firstTicksPerSlot: 32,
   ticksPerSlot: 30,
 } as const;
+
+/** Decided after the first results. The spinning processes had slowed down the validator itself. */
+export const separateCores = { decidedAt: '2026-12-23 11:27 JST', leastUsage: 0.8 } as const;
 
 /** The finality delay of the public clusters, in slots. */
 const CLUSTER_FINALITY = 2;
@@ -126,13 +131,60 @@ export type Result = {
   rows: Row[];
   /** False until every purchase was tried. An attempt that crashed or was cancelled keeps it. */
   finished: boolean;
+  /** Which cores were used, and how busy each one was during the purchases. */
+  cores?: {
+    total: number;
+    validator: number[] | null;
+    settler: number[] | null;
+    /** Processes that only use up a core. */
+    spinning: number;
+    usage: number[] | null;
+  };
   /** Why the script stopped although no purchase was open, such as a purchase that could not be sent. */
   stopped?: string;
-  /** The purchase at which the script stopped was accepted, although it has no row. */
-  acceptedUnsaved?: boolean;
+  /** What is known about the purchase without a row at which the script stopped. */
+  unsavedPurchase?: 'not accepted' | 'unknown';
   /** The commit whose rules judge an attempt that was measured before the later rules existed. */
   judgedBy?: typeof later.measuredCommit;
 };
+
+/** Describes result files that are kept exactly as a workflow run uploaded them. */
+export type Archive = {
+  run: string;
+  commit: string;
+  ticksPerSlot: number;
+  judgedBy: typeof later.measuredCommit;
+  files: {
+    name: string;
+    artifact: number;
+    sha256: string;
+    /** Where the condition used a setting of its own. */
+    ticksPerSlot?: number;
+    stopped?: string;
+    /** From the log. A failed preflight shows that the purchase was never sent. */
+    unsavedPurchase?: 'not accepted' | 'unknown';
+  }[];
+};
+
+/** Add what the files of an earlier script version do not contain. Throws if a file was changed or added. */
+export function fromArchive(archive: Archive, files: { name: string; content: string }[]): Result[] {
+  const known = new Map(archive.files.map((file) => [file.name, file]));
+  if (files.length !== known.size) throw new Error('The archive and its files differ');
+  return files.map(({ name, content }) => {
+    const entry = known.get(name);
+    if (entry?.sha256 !== createHash('sha256').update(content).digest('hex'))
+      throw new Error(`${name} differs from the archive`);
+    const result = JSON.parse(content) as Pick<Result, 'condition' | 'attempt' | 'slotMs' | 'rows'>;
+    return {
+      ...result,
+      ticksPerSlot: entry.ticksPerSlot ?? archive.ticksPerSlot,
+      judgedBy: archive.judgedBy,
+      finished: result.rows.length === conditions[result.condition].purchases,
+      ...(entry.stopped !== undefined && { stopped: entry.stopped }),
+      ...(entry.unsavedPurchase && { unsavedPurchase: entry.unsavedPurchase }),
+    };
+  });
+}
 
 export function slotsOf({ accepted, finalized, landed, elapsedMs }: Row) {
   const total = landed === null ? null : landed - accepted;
@@ -158,22 +210,30 @@ export function failureOf(row: Row, condition: Condition) {
 
 export type Verdict = 'passed' | 'failed' | 'not valid' | 'informative';
 
+/** The average busy share of some cores, or null when it was not recorded. */
+function usageOf(cores: Result['cores'], of: 'validator' | 'settler') {
+  const [list, usage] = [cores?.[of], cores?.usage];
+  return list?.length && usage ? list.reduce((sum, core) => sum + usage[core], 0) / list.length : null;
+}
+
 export function judge({
   condition: name,
   slotMs,
   rows,
   finished,
   judgedBy,
-  acceptedUnsaved,
+  cores,
+  unsavedPurchase,
 }: Result): Verdict {
   const condition: Condition = conditions[name];
   if (condition.expected === null) return 'informative';
-  if (acceptedUnsaved) return 'failed';
+  if (unsavedPurchase === 'unknown') return 'failed';
   // A purchase is saved once its slot is known. The settler runs in the same process, so a crash can be its
   // own fault, and no length of the slots excuses it.
   if (!finished && !judgedBy) return rows.length ? 'failed' : 'not valid';
-  // A purchase that never ends is no question of slots either.
-  if (rows.some(({ outcome }) => outcome === 'pending')) return 'failed';
+  // A purchase that never settles, or a refund that never reaches the buyer, is no question of slots.
+  const open = ({ outcome, claimed }: Row) => outcome === 'pending' || (outcome === 'refunded' && !claimed);
+  if (rows.some(open)) return 'failed';
   // Long slots make the counts smaller, so a value above the limit is real in spite of them.
   const { limit } = condition;
   if (limit !== null && rows.some((row) => (slotsOf(row).adjusted ?? 0) > limit)) return 'failed';
@@ -183,6 +243,9 @@ export function judge({
     !(slotMs <= validity.averageSlotMs) ||
     lengths.some((ms) => ms > validity.purchaseSlotMs)
   )
+    return 'not valid';
+  // Without enough load on the settler's cores, the condition measured something else.
+  if (condition.fault.kind === 'load' && !((usageOf(cores, 'settler') ?? 0) >= separateCores.leastUsage))
     return 'not valid';
   // A run that ended early must not pass on the purchases it did complete.
   const complete = rows.length === condition.purchases;
@@ -215,6 +278,20 @@ function difference({ total, nominal, slotMs }: ReturnType<typeof slotsOf>) {
   return `slots took ${slotMs.toFixed(0)} ms instead of ${NOMINAL_SLOT_MS}`;
 }
 
+function coreLines(cores: Result['cores']) {
+  if (!cores) return ['Cores: not recorded, and shared by every process.', ''];
+  const part = (of: 'validator' | 'settler') => {
+    const usage = usageOf(cores, of);
+    const share = usage === null ? 'not recorded' : `${(usage * 100).toFixed(0)}% busy`;
+    return cores[of] ? `${of} on ${cores[of].join(', ')} (${share})` : `${of} on any core`;
+  };
+  const each = cores.usage?.map((usage, core) => `${core}: ${(usage * 100).toFixed(0)}%`).join(', ');
+  return [
+    `Cores: ${cores.total}, ${part('validator')}, ${part('settler')}, spinning processes: ${cores.spinning}. Busy share of each core: ${each ?? 'not recorded'}.`,
+    '',
+  ];
+}
+
 function rowLine(row: Row, index: number, condition: Condition) {
   const since = (slot: number | null) => (slot === null ? null : slot - row.accepted);
   const slots = slotsOf(row);
@@ -238,8 +315,17 @@ function rowLine(row: Row, index: number, condition: Condition) {
   ]);
 }
 
+/** A lost result of the first run could hide a failure, so every condition needs exactly one. */
+function requireFirstAttempts(results: Result[]) {
+  const wrong = (Object.keys(conditions) as ConditionName[]).filter(
+    (name) => results.filter(({ condition, attempt }) => condition === name && attempt === 1).length !== 1,
+  );
+  if (wrong.length) throw new Error(`Not exactly one first attempt: ${wrong.join(', ')}`);
+}
+
 /** Conditions to measure again. Throws once one has failed, because a repetition must not hide that. */
 export function remaining(results: Result[]) {
+  requireFirstAttempts(results);
   const names = Object.keys(conditions) as ConditionName[];
   const states = names.map((name) => {
     const deciding = decide(results.filter(({ condition }) => condition === name));
@@ -250,14 +336,19 @@ export function remaining(results: Result[]) {
   return states.filter(({ verdict }) => verdict === null).map(({ name }) => name);
 }
 
-export function report(results: Result[], expected: readonly ConditionName[] = []) {
+/** `complete` reports the whole measurement instead of one attempt of one condition. */
+export function report(results: Result[], complete = false) {
+  if (complete) requireFirstAttempts(results);
   const names = (Object.keys(conditions) as ConditionName[]).filter((name) =>
     results.some(({ condition }) => condition === name),
   );
   const summary: string[] = [];
   const details: string[] = [];
-  const missing = expected.filter((name) => !names.includes(name));
-  let passed = names.length > 0 && !missing.length;
+  const undecided = names.filter(
+    (name) =>
+      conditions[name].expected !== null && !decide(results.filter(({ condition }) => condition === name)),
+  );
+  let passed = names.length > 0;
   for (const name of names) {
     const condition: Condition = conditions[name];
     const attempts = results
@@ -296,6 +387,7 @@ export function report(results: Result[], expected: readonly ConditionName[] = [
       details.push(
         `### ${name}, attempt ${attempt}, ${ticksPerSlot} ticks per slot`,
         '',
+        ...coreLines(result.cores),
         line([
           '#',
           'Ticket',
@@ -324,19 +416,23 @@ export function report(results: Result[], expected: readonly ConditionName[] = [
     markdown: [
       '## Slots from purchase to settlement',
       '',
-      `**Overall result: ${passed ? 'passed' : 'failed'}.** Conditions without a result: ${missing.join(', ') || 'none'}.`,
+      `**Overall result: ${passed ? 'passed' : 'failed'}.** Conditions without a valid attempt: ${undecided.join(', ') || 'none'}.`,
       '',
       `Rule fixed at ${rule.decidedAt}, before any measurement: \`${rule.formula}\`. The finality wait is measured for each purchase. Limits: ${rule.normalLimit} normally, ${rule.lostSendsLimit} after one or two lost sends.`,
       '',
       `Validity fixed at ${validity.decidedAt}, before any measurement: a condition counts only if its slots last ${validity.averageSlotMs / 1_000} seconds or less on average, and no purchase saw slots longer than ${validity.purchaseSlotMs / 1_000} seconds. A condition that is not valid is measured again at most twice. The first valid attempt decides, and every attempt stays listed.`,
       '',
-      `Decided at ${running.decidedAt}, before any measurement: only the first workflow run counts, a repeated attempt belongs to the same run, and an attempt without a result counts as one of the three.`,
+      `Decided at ${running.decidedAt}, before any measurement: only the first workflow run counts, a repeated attempt belongs to the same run, and an attempt without a result counts as one of the three. The second of these rules changed at ${slotLength.decidedAt}.`,
       '',
       `Added at ${later.decidedAt}, while the measurement of ${later.measuredCommit} was running, and not used for it: an attempt that stops after the slot of a purchase was saved has failed, whether it broke or was cancelled. One that stops before that is not valid, also if its first purchase was already sent.`,
       '',
-      `Added at ${pending.decidedAt}, during the measurement: a purchase that never ends fails its condition, however long the slots were. For the measurement of ${later.measuredCommit} this is checked by hand.`,
+      `Added at ${pending.decidedAt}, during the measurement: a purchase that never settles, or a refund that never reaches the buyer, fails its condition, however long the slots were. This also applies to the first run. A purchase without a row cannot be found in a result, so the logs of the attempts that stopped were read for it.`,
       '',
-      `Decided at ${slotLength.decidedAt}, during the measurement and after its first results: the first attempts used ${slotLength.firstTicksPerSlot} ticks per slot. Their slots lasted about 7 percent longer than the intended 0.2 seconds, so the same setting would have been invalid again. Repeated attempts use ${slotLength.ticksPerSlot}. The rule, the limits and the validity stay unchanged. In a condition with a limit, one purchase above it now fails the condition even if its slots were too long, because long slots only make the counts smaller. This also applies to the first attempts. Nothing is repeated once a condition has failed.`,
+      `Decided at ${slotLength.decidedAt}, during the measurement and after its first results: the first attempts used ${slotLength.firstTicksPerSlot} ticks per slot. Their slots lasted about 7 percent longer than the intended 0.2 seconds, so the same setting would have been invalid again. Repeated attempts use ${slotLength.ticksPerSlot}. \`idle-devnet\` keeps ${conditions['idle-devnet'].ticksPerSlot}. The rule, the limits and the validity stay unchanged. In a condition with a limit, one purchase above it now fails the condition even if its slots were too long, because long slots only make the counts smaller. This also applies to the first attempts.`,
+      '',
+      `Changed at ${slotLength.decidedAt} as well, after the first results: the rule of ${running.decidedAt} that repetitions stay in the first run. The setting cannot change inside a run, so one new run is allowed, and the label is added again once for it. Its attempts are numbered from 2, with three in total. It does not start if a condition has failed. If one fails in the new run, the operator repeats nothing.`,
+      '',
+      `Changed at ${separateCores.decidedAt}, after the first results: in the first attempt of \`load\`, the spinning processes shared all cores with the validator, and its slots lasted about 369 ms. The validator now has its own cores. The settler, the transfers and the same number of spinning processes share the others. The attempt counts only if those cores were at least ${separateCores.leastUsage * 100}% busy on average. The other conditions are not bound to cores.`,
       '',
       'A condition with the limit `none` has no slot standard. It passes when every purchase ends as a settlement, or as a refund whose principal was claimed. `idle-devnet` is informative and neither passes nor fails.',
       '',

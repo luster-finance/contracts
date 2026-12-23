@@ -76,7 +76,7 @@ Requests fail on a redirect, so a key never reaches another host. This needs the
 
 ### Daily RPC requests
 
-Every request counts for its RPC, also after a 429 or a timeout, and the count survives a restart. New reservations stop when fewer than 200 × (open reservations + unfinished tickets + 1) requests are left. Accepted purchases continue past the limit. The pool opens again at midnight UTC, unless a numbered stop is active. The count belongs to the name in `RPC_NAMES`, so a new name starts at 0 on the same day.
+Every request counts for its RPC, also after a 429 or a timeout, and the count survives a restart. New reservations stop when fewer than 200 × (open reservations + unfinished tickets + 1) requests are left. Accepted purchases continue past the limit. The pool opens again at midnight UTC, unless a numbered stop is active. After a 429, a log line can name `transport` instead of `rateLimit`. The count belongs to the name in `RPC_NAMES`, so a new name starts at 0 on the same day.
 
 A refund with its claim and record needs about 75 requests, counted in [refund.harness.ts](../settler/refund.harness.ts). Watching one reservation adds up to 40. The rest of the 200 is left for retries.
 
@@ -161,4 +161,12 @@ The settlement of a purchase must happen within 96 slots, so a purchase that is 
 
 `bun run test:settler` runs the bundled worker in `workerd` with a stand-in for web and for the RPC. It carries the recorded purchase through a settlement and through a refund drill, and covers the alarm, a restart that keeps the storage, the conditional R2 write and the log lines. `scripts/wrangler-local.sh` keeps Wrangler's files inside `.demo/`. After a change to `settler/wrangler.jsonc`, run `bun run generate:settler-types`.
 
-The label `measure-settlement` on a pull request measures the slots from purchase to settlement on local validators. [Conditions and limits](../scripts/settlement-slots.ts) To repeat one condition whose slots were too long, rerun only its job. The report keeps every attempt, and the first valid one decides. Add the label once. Only the first workflow run counts, and at most three attempts of it. Attempts are numbered for the whole run. If several conditions are not valid, wait until all have ended and rerun them together with **Re-run failed jobs**. An attempt that stops after the slot of a purchase was saved has failed and is not repeated. One that stops earlier counts as not valid, also if its first purchase was already sent. If an attempt leaves no result file, look in its log for an accepted purchase and write what you find into the pull request. Earlier results are in `docs/settlement-slots/`, and a new run measures only the conditions that they leave open. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally.
+The label `measure-settlement` on a pull request measures the slots from purchase to settlement on local validators. [Conditions and limits](../scripts/settlement-slots.ts)
+
+- **Runs that count.** The first run and one new run, for which the label is added again once. The new run was allowed on 2026-12-23 at 11:17 JST, after the first results, because the validator setting cannot change inside a run.
+- **Attempts.** Each condition has at most three. The first run was attempt 1, and the new run starts at 2 and measures only the conditions that are still open. The first valid attempt decides, and the report keeps every attempt.
+- **Repeating.** Only a condition that is not valid may be measured again. Wait until all jobs have ended, and use **Re-run failed jobs** once. Do not repeat anything after a condition has failed.
+- **Stopped attempts.** One that stops after the slot of a purchase was saved has failed. One that stops earlier is not valid, unless the outcome of its purchase is unknown, which is a failure. If an attempt leaves no complete result, look in its log for an accepted purchase and write what you find into the pull request.
+- **Cores under load.** In `load`, the validator has half of the cores to itself. The settler shares the other half with the whole load, and the attempt counts only if that half was at least 80% busy on average.
+
+The results of attempt 1 are in `docs/settlement-slots/` as they were uploaded. `archive.json` names their run, artifacts and SHA-256. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally. `load` needs Linux and four cores.

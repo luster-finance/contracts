@@ -40,6 +40,8 @@ These modules carry a fixed purchase paid in SOL to its delivery, or to its refu
 | [settler-secrets.ts](../scripts/settler-secrets.ts), [verify-prover-check.ts](../scripts/verify-prover-check.ts) | Store the worker's secrets without showing them, and check the stored seed. |
 | [require-agave.sh](../scripts/require-agave.sh), [wait-programs.ts](../scripts/wait-programs.ts) | Stop a localnet run early on a wrong validator version or a program that cannot be called. |
 | [measure-settlement.ts](../scripts/measure-settlement.ts) | Slots from purchase to settlement under faults on a local validator. |
+| [send-fresh.ts](../scripts/send-fresh.ts), [core-usage.ts](../scripts/core-usage.ts) | Purchases of that measurement with a blockhash of their own, and how busy each core was. |
+| [settlement-slots/](settlement-slots/archive.json) | Results of its first run as they were uploaded. |
 
 A new transaction is built only after preflight explicitly fails, after a landed failure, or after the previous transaction expires, and only while the finalized ticket still needs it. A timeout or a lost reply repeats the saved transaction. From a finalized block at the deadline on, `refund_ecvrf` and then `claim_payment` are sent as separate transactions.
 

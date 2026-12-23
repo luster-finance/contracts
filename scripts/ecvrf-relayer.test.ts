@@ -288,6 +288,38 @@ test('minContextSlot is the later of the blockhash slot and the slot after the a
   }
 });
 
+test('every build reads a new blockhash, however short the time since the last one', async () => {
+  const { connection, blockhash } = await rpc('http://127.0.0.1:1');
+  const hashes = Array.from({ length: 3 }, () => Keypair.generate().publicKey.toBase58());
+  hashes.forEach((value, i) =>
+    blockhash.mockResolvedValueOnce({
+      context: { slot: accepted + 3 },
+      value: { blockhash: value, lastValidBlockHeight: 900 + i },
+    }),
+  );
+  // web3.js puts a blockhash of its own cache into what `sendTransaction` sends.
+  const cached = spyOn(connection, 'sendTransaction');
+  const chain = connect([connection]);
+  const used = [];
+  for (const [i] of hashes.entries()) {
+    const built = await chain.build('settle', purchased, {
+      admission,
+      fromSlot: accepted + 3,
+      alternate: 0,
+    });
+    expect(built!.lastValidBlockHeight).toBe(900 + i);
+    const send = spyOn(connection, 'sendRawTransaction').mockResolvedValue(built!.signature);
+    await chain.send(
+      { ...built!, purpose: 'settle', preflightPassed: false, rejected: null },
+      { skipPreflight: false },
+    );
+    used.push(Transaction.from(Buffer.from(send.mock.lastCall![0] as Buffer)).recentBlockhash);
+  }
+  expect(used).toEqual(hashes);
+  expect(blockhash).toHaveBeenCalledTimes(3);
+  expect(cached).not.toHaveBeenCalled();
+});
+
 test('the configured priority fee is added within its limit for one transaction', async () => {
   const { connection } = await rpc('http://127.0.0.1:1');
   const priorityFee = { unitPrice: 50_000, unitLimit: 100_000, maxLamports: 5_000 };
