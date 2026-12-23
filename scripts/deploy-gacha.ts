@@ -48,6 +48,8 @@ export interface Target extends Approval {
   programKey: string;
   /** Keypair file of the buffer. Keep it until the deployment is verified, because a resume needs it. */
   bufferKey: string;
+  /** Only the localnet test sets it, because rent costs more there. The limit is MAX_PROGRAM_COST. */
+  costLimit?: number;
 }
 
 /** The only Devnet target of the deployment and of the pool. */
@@ -131,9 +133,12 @@ export async function readBuffer(connection: Connection, buffer: PublicKey) {
 }
 
 /** Refuse a deployment above a limit, before anything is sent. */
-export function checkDeployBudget({ fees, cost, available }: Record<'fees' | 'cost' | 'available', number>) {
+export function checkDeployBudget(
+  { fees, cost, available }: Record<'fees' | 'cost' | 'available', number>,
+  limit = MAX_PROGRAM_COST,
+) {
   assert.ok(fees <= MAX_DEPLOY_FEES, `The fees would exceed ${sol(MAX_DEPLOY_FEES)}. Nothing was sent`);
-  assert.ok(cost <= MAX_PROGRAM_COST, `The cost would exceed ${sol(MAX_PROGRAM_COST)}. Nothing was sent`);
+  assert.ok(cost <= limit, `The cost would exceed ${sol(limit)}. Nothing was sent`);
   assert.ok(available > cost, 'The payer cannot cover the cost. Nothing was sent');
 }
 
@@ -266,7 +271,7 @@ export async function upload(target: Target, payer: Keypair, stop?: AbortSignal)
   console.log('Binary', binary.length, 'bytes', sha256(binary));
   console.log('Payer', target.admin.toBase58(), 'holds', sol(balance));
   console.log('Expected cost', sol(cost), 'including fees of', sol(fees));
-  checkDeployBudget({ fees, cost, available: balance + (pending?.lamports ?? 0) });
+  checkDeployBudget({ fees, cost, available: balance + (pending?.lamports ?? 0) }, target.costLimit);
   if ((pending || landed.length) && (await waitForEarlierAttempt(connection, program, stop))) return;
   checkpoint(stop);
 

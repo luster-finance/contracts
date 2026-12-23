@@ -19,6 +19,7 @@ import {
   deploy,
   handoverInstruction,
   LOADER,
+  MAX_PROGRAM_COST,
   readBuffer,
   readProgram,
   type Target,
@@ -37,6 +38,9 @@ const binary = 'target/deploy/gacha.so';
 const build = readFileSync(binary);
 const sha256 = createHash('sha256').update(build).digest('hex');
 
+/** The validator charges 6,960 lamports of rent for a byte and Devnet 2,575. */
+const costLimit = Math.ceil((MAX_PROGRAM_COST * 6_960) / 2_575);
+
 const targetFor = async (name: string, url = rpc): Promise<Target> => ({
   rpc: url,
   genesisHash: await connection.getGenesisHash(),
@@ -45,6 +49,7 @@ const targetFor = async (name: string, url = rpc): Promise<Target> => ({
   bufferKey: join(directory, `${name}-buffer.json`),
   binary,
   sha256,
+  costLimit,
 });
 
 // The parent runs each operation in a child, as an operator would, so that it can interrupt it and read all output.
@@ -87,15 +92,16 @@ async function run(
       stderr: 'pipe',
     },
   );
-  const [stdout, stderr, code] = await Promise.all([
+  const [stdout, stderr, code, problem] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
-    during?.(child),
+    during?.(child).catch((error: Error) => error),
   ]);
   const output = stdout + stderr;
   conceals(output, 'the output');
   assert.ok(!output.includes(directory!), 'A keypair path appears in the output');
+  assert.ok(!problem, `${problem?.message}\n${output}`);
   return { ok: code === 0, output };
 }
 
@@ -155,6 +161,10 @@ const stranger = Keypair.generate();
 await assert.rejects(deploy({ ...planned, genesisHash: LOADER.toBase58() }, payer), /another cluster/);
 await assert.rejects(deploy(planned, stranger), /not the approved admin/);
 await assert.rejects(deploy({ ...planned, sha256: '00'.repeat(32) }, payer), /not the approved build/);
+await assert.rejects(
+  deploy({ ...planned, costLimit: undefined }, payer),
+  /cost would exceed 1\.978640400 SOL/,
+);
 await assert.rejects(closeBuffer(planned, payer), /does not exist/);
 await createBuffer(early.buffer, stranger.publicKey);
 await assert.rejects(deploy(planned, payer), /belongs to another authority/);
