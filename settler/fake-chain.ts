@@ -66,6 +66,18 @@ export async function createFakeChain(genesisHash: string) {
   let base = accepted - 20;
   let states: State[] = [];
   const landed = new Map<string, Landed>();
+  // The creation of the pool, which shows that the RPC serves history.
+  const created = new Transaction({
+    feePayer: PublicKey.default,
+    blockhash: PublicKey.default.toBase58(),
+    lastValidBlockHeight: 1,
+  }).add({ programId: gachaProgram, keys: [], data: Buffer.alloc(0) });
+  landed.set(bs58.encode(Buffer.alloc(64, 1)), {
+    slot: accepted - 1_000,
+    err: null,
+    message: encodeMessage(created),
+    accounts: [poolAddress.toBase58()],
+  });
   const sent: { signature: string; purpose: Purpose }[] = [];
   /** Sends that reach nobody, as if the reply and the transaction were both lost. */
   let dropped = 0;

@@ -865,6 +865,30 @@ test('429 on every read does not hold back the saved transaction', async () => {
   expect(w.builds).toHaveLength(1);
 });
 
+test('a failed read after the known deadline does not send the settlement again', async () => {
+  const { w, start } = world();
+  w.faults.settle = ['ignore'];
+  const settler = start();
+  w.slot = deadline - 6;
+  await settler.advance('ticket');
+  w.pass(6);
+  expect(await settler.advance('ticket')).toEqual({ status: 'waiting', for: 'deadline' });
+  w.limited.add('readTicket');
+  for (let i = 0; i < 3; i++) {
+    expect(await settler.advance('ticket')).toEqual({ status: 'unavailable', reason: 'rateLimit' });
+    w.pass(2);
+  }
+  expect(signatures(w)).toEqual(['settle-1']);
+  w.limited.clear();
+  for (let i = 0; i < 8; i++) {
+    await settler.advance('ticket');
+    w.pass(4);
+  }
+  expect(w.read('ticket')).toMatchObject({ state: 'refunded', claimed: true });
+  // Only the refund and the claim cost a fee.
+  expect(w.fees).toBe(10_000);
+});
+
 test('429 on the send repeats the same transaction', async () => {
   const { w, start, run } = world();
   w.limited.add('send');

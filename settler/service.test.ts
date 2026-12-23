@@ -30,6 +30,7 @@ function fixture() {
     failure: null as null | RpcFailure,
     limited: false,
     rightPool: true,
+    history: true,
     tickets: new Map<string, PurchaseView>(),
     events: [] as ServiceEvent[],
     files: [] as StateFile[],
@@ -77,6 +78,7 @@ function fixture() {
       chain: {
         rightCluster: read(() => true),
         rightPool: read(() => s.rightPool),
+        servesHistory: read(() => s.history),
         async readPurchase(ticket) {
           if (s.failure) throw s.failure;
           return s.tickets.get(ticket)!;
@@ -558,6 +560,18 @@ test('a pool that registered another deployment or key takes no reservation', as
   expect(s.events).toContainEqual({ code: 'wrong-pool-config' });
   expect(store.countReservations(start)).toBe(0);
   s.rightPool = true;
+  expect((await service.reserve(request(1))).state).toBe('reserved');
+});
+
+test('an RPC without transaction history takes no reservation until it serves one', async () => {
+  const { s, boot, request, store } = fixture();
+  s.history = false;
+  const service = boot();
+  expect(await service.status(pool)).toEqual({ state: 'unavailable' });
+  expect(await service.reserve(request(1))).toEqual({ state: 'unavailable' });
+  expect(s.events).toContainEqual({ code: 'no-history' });
+  expect(store.countReservations(start)).toBe(0);
+  s.history = true;
   expect((await service.reserve(request(1))).state).toBe('reserved');
 });
 

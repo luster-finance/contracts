@@ -19,7 +19,7 @@ Bind `SETTLER` to service `luster-settler`, entrypoint `SettlerEntrypoint`. Copy
 | `stopped`, `refunded` | A purchase missed its deadline and was refunded. |
 | `stopped`, `limit` | A transaction failed too often, an operator set `MANUAL_STOP`, or the RPC requests of the day cannot carry one more purchase. |
 | `stopped`, `funds` | The fee payer holds less than 329,600 + 30,000 × (open reservations + unfinished tickets + 1) lamports. It opens again by itself after a top-up. |
-| `unavailable` | The RPC, a setting or an argument is unusable, the pool registered another deployment ID or prover key, or a purchase is unconfirmed after more than 72 slots. |
+| `unavailable` | The RPC, a setting or an argument is unusable, the RPC serves no transaction history, the pool registered another deployment ID or prover key, or a purchase is unconfirmed after more than 72 slots. |
 
 A reservation needs an expiry at most 120 seconds ahead and ends 30 seconds after it. A purchase and its reservation both count until then.
 
@@ -173,6 +173,6 @@ Ten conditions were measured on local validators on 2026-12-23. [Conditions and 
 
 The first deployment therefore checks five test purchases on Devnet.
 
-The measured commits are `e25c183`, `7c849e6` and `0d29553`. Their settler is the one in this repository. Since then, only the program ID has changed in the files of `client/` that the settler uses, from `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` to `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6`, and in the program itself. The measurement was not repeated with the new ID.
+The measured commits are `e25c183`, `7c849e6` and `0d29553`. Since then, two fixes changed the settler: it refuses reservations while the RPC serves no history, and it does not repeat a settlement after its deadline. Neither changes a settlement that is on time. In the files of `client/` that the settler uses, only the program ID has changed, from `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` to `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6`, and in the program itself. The measurement was not repeated with the new ID.
 
 The results are in `docs/settlement-slots/`, `second-run/` and `third-run/` as they were uploaded. An `archive.json` in each names the run, artifacts and SHA-256. The report lists every purchase, the reasons for each later run and the times of all decisions: `bun scripts/measure-settlement.ts report docs/settlement-slots docs/settlement-slots/second-run docs/settlement-slots/third-run <output directory>`. The label `measure-settlement` on a pull request makes that last attempt. Do not rerun its job. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally. `load` needs Linux and four cores.

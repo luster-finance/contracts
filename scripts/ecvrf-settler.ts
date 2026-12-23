@@ -116,6 +116,8 @@ export const failureReason = (error: unknown) => (error instanceof RpcFailure ? 
 export function createEcvrfSettler({ store, chain, clock, limits, report, drill, canSettle = true }: Ports) {
   type Unsupported = Extract<SettlementProgress, { status: 'unsupported' }>;
   const unsupported = new Map<string, { progress: Unsupported; until: number }>();
+  /** Tickets seen at their deadline. A settlement sent after it can only fail and cost its fee. */
+  const overdue = new Set<string>();
 
   /** Save a change and return the stored job, or null when another worker was first. */
   async function commit(job: SettlementJob) {
@@ -165,7 +167,10 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
       if (!(await store.save(job))) return { status: 'contended' };
       if (job.drill !== null) report({ code: 'refund-drill', ticket, drill: job.drill });
     }
-    if (job.finished && job.outcome) return { status: job.outcome };
+    if (job.finished && job.outcome) {
+      overdue.delete(ticket);
+      return { status: job.outcome };
+    }
     if (clock.now() < job.retryAt) {
       const purpose = job.outcome === 'refunded' ? 'claim' : 'refund';
       const reason = job.failures[purpose]?.halted;
@@ -175,10 +180,11 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
     let chainView: ChainView;
     try {
       chainView = await readView(job);
+      if (chainView.confirmedSlot >= job.purchase.deadlineSlot) overdue.add(ticket);
     } catch (error) {
       const { attempt } = job;
       if (!(error instanceof RpcFailure) || !attempt || attempt.rejected) throw error;
-      if (attempt.purpose === 'settle' && !canSettle) throw error;
+      if (attempt.purpose === 'settle' && (!canSettle || overdue.has(ticket))) throw error;
       // The same bytes can land at most once, so an RPC that refuses reads does not hold them back.
       report({ code: 'unavailable', ticket, reason: error.reason });
       return send(job, attempt, false);

@@ -185,6 +185,8 @@ export type RelayerChain = SettlementChain &
     rightCluster(): Promise<boolean>;
     /** Whether the pool registered the configured deployment ID and the prover's public key. */
     rightPool(): Promise<boolean>;
+    /** Whether the settling RPC serves transactions. A purchase whose transaction is unreadable cannot be settled. */
+    servesHistory(): Promise<boolean>;
     feePayerBalance(): Promise<number>;
   };
 
@@ -291,6 +293,18 @@ export function connectEcvrfChain(options: Options): RelayerChain {
         Buffer.from(config.deployment).toString('hex') === deployment &&
         Buffer.from(config.publicKey).equals(Buffer.from(publicKeyFromSeed(proverSeed)))
       );
+    },
+
+    async servesHistory() {
+      const [newest] = await rpc(connection.getSignaturesForAddress(poolAddress, { limit: 1 }, 'finalized'));
+      if (!newest) return false;
+      const transaction = await rpc(
+        connection.getTransaction(newest.signature, {
+          commitment: 'finalized',
+          maxSupportedTransactionVersion: 0,
+        }),
+      );
+      return transaction?.slot === newest.slot;
     },
 
     async readPurchase(address) {

@@ -31,7 +31,7 @@ export type ServiceEvent =
   | { code: 'request-limit-ended' }
   | { code: 'slow-settlement'; ticket: string; slots: number }
   | { code: 'low-balance'; balance: number; required: number }
-  | { code: 'wrong-cluster' | 'wrong-pool-config' }
+  | { code: 'wrong-cluster' | 'wrong-pool-config' | 'no-history' }
   | {
       code: 'pass-failed' | 'admission-unavailable' | 'state-file-unavailable' | 'outcome-unavailable';
       reason: string;
@@ -65,6 +65,8 @@ type Ports = {
     rightCluster(): Promise<boolean>;
     /** Whether the pool registered the configured deployment ID and the prover's public key. */
     rightPool(): Promise<boolean>;
+    /** Whether the settling RPC serves transactions. Without them, every purchase would end as a refund. */
+    servesHistory(): Promise<boolean>;
     readPurchase(ticket: string): Promise<PurchaseView>;
     queueHead(): Promise<string | null>;
     finalizedSlot(): Promise<number>;
@@ -310,12 +312,14 @@ export function createPoolService(ports: Ports) {
     if (early) return early;
     if (config.issues.length) return unavailable;
     if (ports.limited()) return unavailable;
-    // The pool registers both values once, so one comparison per process is enough.
+    // The pool registers both values once, so one comparison per process is enough. The history is read with
+    // it, because a check for every reservation would double its requests.
     if (!rightTarget) {
       const cluster = await chain.rightCluster();
-      rightTarget = cluster && (await chain.rightPool());
+      const registered = cluster && (await chain.rightPool());
+      rightTarget = registered && (await chain.servesHistory());
       if (!rightTarget) {
-        report({ code: cluster ? 'wrong-pool-config' : 'wrong-cluster' });
+        report({ code: registered ? 'no-history' : cluster ? 'wrong-pool-config' : 'wrong-cluster' });
         return unavailable;
       }
     }
