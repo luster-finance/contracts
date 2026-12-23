@@ -33,7 +33,10 @@ import {
 const base = 'https://testnet.luster.finance/inventory';
 const edition = 'Luster Coin Pack';
 const [command, directory] = Bun.argv.slice(2);
-assert.ok(['metadata', 'seed', 'verify'].includes(command), 'Use metadata [directory], seed or verify');
+assert.ok(
+  ['metadata', 'initialize', 'seed', 'verify'].includes(command),
+  'Use metadata [directory], initialize, seed or verify',
+);
 assert.ok(
   !directory || command === 'metadata',
   'A local directory is only supported for metadata validation',
@@ -157,7 +160,36 @@ const save = () => {
   writeFileSync(journalPath + '.tmp', JSON.stringify(journal, null, 2));
   renameSync(journalPath + '.tmp', journalPath);
 };
-if (command === 'seed') {
+const finalized = new Connection(clusters.devnet.rpc, 'finalized');
+const unpack = <T>(
+  key: PublicKey | string,
+  info: Awaited<ReturnType<Connection['getAccountInfo']>>,
+  decode: (account: Parameters<typeof deserializeAssetV1>[0]) => T,
+) => {
+  assert.ok(info);
+  assert.equal(info?.owner.toBase58(), MPL_CORE_PROGRAM_ID);
+  return decode({
+    publicKey: publicKey(key.toString()),
+    owner: MPL_CORE_PROGRAM_ID,
+    data: info.data,
+    lamports: lamports(info.lamports),
+    executable: false,
+  });
+};
+async function checkCollection(minted: number) {
+  const collection = unpack(
+    collectionAddress,
+    await finalized.getAccountInfo(collectionAddress),
+    deserializeCollectionV1,
+  );
+  assert.equal(collection.updateAuthority, poolAddress.toString());
+  assert.equal(collection.numMinted, minted);
+  assert.equal(collection.currentSize, minted);
+  assert.equal(collection.name, collectionMeta.data.name);
+  assert.equal(collection.uri, collectionMeta.uri);
+  return collection;
+}
+if (command === 'initialize' || command === 'seed') {
   const admin = devnetPayer();
   const send = (...ix: TransactionInstruction[]) =>
     sendAndConfirmTransaction(
@@ -178,6 +210,12 @@ if (command === 'seed') {
     rootAt[pool.seeded].toString('hex'),
     'Remote metadata differs from committed prefix',
   );
+  if (command === 'initialize') {
+    for (let i = 0; i < 60 && !(await readPool(finalized)); i++) await Bun.sleep(1000);
+    const { name } = await checkCollection(pool.seeded);
+    console.log('Finalized pool', poolAddress.toString(), 'collection', collectionAddress.toString(), name);
+    process.exit(0);
+  }
   for (let start = pool.seeded; start < rows.length; start += 5) {
     const batch = rows.slice(start, start + 5);
     const sig = await send(
@@ -192,7 +230,6 @@ if (command === 'seed') {
     console.log('Seeded through', batch[batch.length - 1].serial, sig);
   }
 }
-const finalized = new Connection(clusters.devnet.rpc, 'finalized');
 let pool;
 for (let i = 0; i < 60; i++) {
   pool = await readPool(finalized);
@@ -202,31 +239,7 @@ for (let i = 0; i < 60; i++) {
 }
 assert.equal(pool?.seeded, inventorySize);
 assert.equal(Buffer.from(pool.root).toString('hex'), root);
-const unpack = <T>(
-  key: PublicKey | string,
-  info: Awaited<ReturnType<Connection['getAccountInfo']>>,
-  decode: (account: Parameters<typeof deserializeAssetV1>[0]) => T,
-) => {
-  assert.ok(info);
-  assert.equal(info?.owner.toBase58(), MPL_CORE_PROGRAM_ID);
-  return decode({
-    publicKey: publicKey(key.toString()),
-    owner: MPL_CORE_PROGRAM_ID,
-    data: info.data,
-    lamports: lamports(info.lamports),
-    executable: false,
-  });
-};
-const collection = unpack(
-  collectionAddress,
-  await finalized.getAccountInfo(collectionAddress),
-  deserializeCollectionV1,
-);
-assert.equal(collection.updateAuthority, poolAddress.toString());
-assert.equal(collection.numMinted, inventorySize);
-assert.equal(collection.currentSize, inventorySize);
-assert.equal(collection.name, collectionMeta.data.name);
-assert.equal(collection.uri, collectionMeta.uri);
+const collection = await checkCollection(inventorySize);
 const snapshot = await finalized.getMultipleAccountsInfoAndContext(rows.map((r) => new PublicKey(r.asset)));
 let held = 0;
 for (const [i, row] of rows.entries()) {

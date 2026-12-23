@@ -1,0 +1,228 @@
+# Devnet deployment of the ECVRF Gacha program (LUS-97)
+
+This runbook puts the ECVRF program under a new program ID. It runs in two stages. Stage 1 creates the program, the pool and 100 coins. Stage 2 connects the settlement worker, registers its public key and makes six trial purchases. Each stage needs the owner's approval.
+
+| Identity | Address |
+| --- | --- |
+| New Gacha program | `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6` |
+| Payer, pool admin and final upgrade authority | `2KTk6hE1Gvp8WEF8bqY74D74Xxdk4N9yAMz2xwLYxjWo` |
+| Devnet genesis hash | `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG` |
+
+The recorded program `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` and the Payments program and configuration stay as they are.
+
+## Limits
+
+Values marked "estimate" were not measured on Devnet for this build. Stop and ask before sending anything above a limit.
+
+| Value | Estimate | Limit |
+| --- | --- | --- |
+| `gacha.so` | 555,576 bytes, before the ID change | 776,782 bytes |
+| Deployment fees | 6,504,893 lamports with the handover | 10,000,000 lamports |
+| Stage 1 | 1,666,981,293 lamports | 2,380,161,500 lamports |
+| Stage 2 | 19,838,500 lamports | 19,838,500 lamports |
+| Both stages | 1,686,819,793 lamports | 2,400,000,000 lamports |
+| Purchase to settlement | Not measured on Devnet | 48 slots, or 72 after two lost transactions |
+
+The size limit assumes 0.370 SOL for the pool and coins, the highest estimate. With that value both stages cost 1,827,819,368 lamports.
+
+| Stage 1 cost | Lamports |
+| --- | --- |
+| Program data and program account, returned only when the program is closed | 1,431,475,975 |
+| Buffer creation, 644 writes and the deployment | 6,494,893 |
+| Handover of the upgrade authority | 10,000 |
+| Pool, collection and 100 coins at the length of the live metadata | 229,000,425 |
+
+| Stage 2 cost | Lamports |
+| --- | --- |
+| Registration of the public key | 520,000 |
+| Top-up of the settlement worker | 834,600 |
+| Accounts and fees of six tickets | 17,763,900 |
+| Price of six purchases at 120,000 | 720,000 |
+
+Stage 1 sends 668 transactions: 646 for the deployment, 1 handover, 1 for the pool and 20 for the coins. Stage 2 sends about 20: the registration, the top-up, and a purchase, a settlement or refund, and a claim for each of six tickets. Funding a separate buyer adds one.
+
+## Stage 1: program, pool and coins
+
+Expect 15 to 40 minutes (estimate). Start only when every condition holds:
+
+- The ID change is merged with green CI, and the working tree is that commit.
+- `just test-deploy` passed for the scripts in that commit, and someone other than their author reviewed them.
+- The slots from purchase to settlement are within the limit. If they are not, do not start stage 1 before the cause is known. A change of the 96-slot deadline needs an upgrade, whose temporary buffer of about 1.431 SOL does not fit into the total limit.
+- The owner approved stage 1.
+
+### 1. Build for the new program ID
+
+The change of the ID is prepared once, in its pull request:
+
+```sh
+bun scripts/set-gacha-program.ts GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6
+bun run generate:clients
+just test-e2e | tee localnet.log
+```
+
+The recorded localnet draws name the program, so take them again from the `observed` field of these lines in `localnet.log`: `ECVRF weighted finalized witness` goes to `tests/fixtures/ecvrf-localnet-proof.json`, and `ECVRF inventory finalized witness` is the observed draw of the fixed pool. Update the values in [the evidence](LUS-97-evidence.md) from both, then run `just verify`.
+
+Deploy from the operator's clone, because only that clone has `.env`. Do not change or copy `.env`. Bring the clone to the approved commit without discarding anything:
+
+```sh
+git status --short
+git branch --show-current
+git fetch origin
+git merge --ff-only <approved commit>
+git rev-parse HEAD
+```
+
+`git status` must print nothing, the branch must be `main`, and the last line must be the approved commit. Otherwise stop and ask. Do not use `git checkout --`, `git restore`, `git reset` or `git stash` here.
+
+Put Agave 4.4.2 first in `PATH` for this shell only, and build in that clone:
+
+```sh
+solana --version
+just build
+shasum -a 256 target/deploy/gacha.so
+stat -f %z target/deploy/gacha.so
+```
+
+The SHA-256 must equal the one from the final `just verify` of that commit. If it differs, do not deploy. Do not rebuild before stage 1 is verified.
+
+### 2. Check the keys and the metadata
+
+The scripts read the payer from `.env`. The program key and the buffer key are files outside the checkout, in the same folder with mode 700 and each with mode 600. Create the buffer key once, after stage 1 is approved to start and before the first attempt. The command refuses to overwrite a file:
+
+```sh
+umask 077
+solana-keygen new --no-bip39-passphrase --silent --outfile <buffer key>
+```
+
+Keep the buffer key until stage 1 is verified. Without it an interrupted deployment cannot be resumed.
+
+```sh
+bun scripts/gacha-devnet.ts metadata
+```
+
+This reads the live collection, 100 names and 11 images. The inventory hash must be `4d0501351111ef7bd5927fb45cef9763828c1451031b3f5482777ddc952224bf`, as read on 2026-12-23. The names and hashes cannot be changed after the coins exist.
+
+### 3. Deploy and hand the authority over
+
+Pass the two paths for this run only, and replace them with placeholders in every record:
+
+```sh
+GACHA_PROGRAM_KEY=<program key> GACHA_BUFFER=<buffer key> bun scripts/deploy-gacha.ts deploy
+```
+
+[The script](../scripts/deploy-gacha.ts) works in this order and stops at the first mismatch:
+
+1. It checks the CLI version, the payer address, the genesis hash, the balance and the limits above.
+2. It runs the official `solana program deploy` command with the program key as upgrade authority. The payer key goes to that command once, through standard input. It never appears in a file, an argument or the environment of the command.
+3. It gives the upgrade authority to the admin with `SetAuthorityChecked`, which both keys sign. Before sending, it reads the signed transaction back and compares the program, the current authority and the new authority.
+4. It reads the finalized upgrade authority and compares the SHA-256 of the deployed bytes with the local build.
+
+The program key can upgrade the program between steps 2 and 3, normally for a few minutes. After step 3 it cannot. Success is the line `Verified at finalized`. Do not continue without it.
+
+The upload alone took from 6 seconds to 10 minutes in earlier deployments:
+
+| Deployment | Writes | Priority fee | Time |
+| --- | --- | --- | --- |
+| Gacha, 2026-12-09 | 389 | Yes | 6 seconds |
+| Payments, first deployment | 179,320 bytes | No | 581 seconds, with gaps between the writes |
+
+The priority fee and the way the writes were sent probably explain the difference. The RPC and CLI version of those deployments were not recorded. This script pays a priority fee. In the worst case it signs again up to 30 times and stops after 45 minutes.
+
+Run the script directly and not through `just`, which puts the values of `.env` into the environment of the shell that it starts.
+
+### 4. Create the pool and the coins
+
+```sh
+bun scripts/deploy-gacha.ts verify && bun scripts/gacha-devnet.ts initialize
+bun scripts/gacha-devnet.ts seed
+bun scripts/gacha-devnet.ts verify
+```
+
+The first line repeats the check of the upgrade authority and the program bytes, creates the pool and its collection, and prints the finalized collection name. It must be `Luster Coin Pack`. Only then mint the coins. Earlier, 20 transactions took 22 seconds. The last line must report 100 coins in the pool.
+
+### 5. Confirm that purchases are closed
+
+A purchase needs the `ecvrf-config` account of the pool, and that account does not exist before stage 2. Read it from the chain:
+
+```sh
+bun -e "
+import { Connection } from '@solana/web3.js';
+import clusters from './client/clusters.json';
+import { readFixedEcvrfAdmission } from './client/gacha.mjs';
+console.log(await readFixedEcvrfAdmission(new Connection(clusters.devnet.rpc, 'finalized')));
+"
+```
+
+The result must be `open: false` with the reason `unconfigured`.
+
+### 6. Record the deployment
+
+Commit the public receipt with these values for Gacha, and the same for the running Payments program: cluster and genesis hash, program ID, program data address, deployment signature and slot, handover signature, upgrade authority, commit, build command, tool versions, SHA-256 and size of the `.so`, SHA-256 of the IDL. Publish the `.so` of each version and never delete an older row.
+
+Anyone can then compare:
+
+1. The program account names the recorded program data address.
+2. The first 45 bytes of that account hold the last deployment slot and the upgrade authority.
+3. The remaining bytes, without trailing zeros, have the SHA-256 of a build from the recorded commit.
+4. `declare_id!` and the address in the IDL are the program ID.
+5. After stage 2, `ecvrf-config` holds the recorded public key and deployment ID.
+
+`solana program dump <program ID> gacha.so` downloads the bytes. The build uses `Cargo.lock`, Agave 4.4.2, platform tools v1.57, `--arch v3` and Anchor 1.2.2. Whether another machine produces the same bytes has not been checked. While an upgrade authority exists, a match describes only the moment of the read.
+
+## If stage 1 fails
+
+"Rerun" means the deploy command of step 3 with the same two paths. It reads the chain and continues. When it stops, it prints the current upgrade authority, the buffer address and the lamports in the buffer.
+
+| State | Action |
+| --- | --- |
+| Stopped during the upload | Rerun. Only missing writes are sent. |
+| Deployed, handover failed | Rerun. Only the handover is repeated. Do not run `solana program deploy` by hand, because it would write the whole program again as an upgrade. |
+| The computer or the script was killed | Check that no `solana` process is left, then rerun. |
+| Another authority or other bytes | Stop. Do not create the pool. Ask before the next step. |
+| The deployment is given up before the program exists | The same command with `close-buffer` in place of `deploy` returns the lamports in the buffer, about 1.431 SOL, to the payer. The fees that were paid are lost. |
+
+If the pool or coin commands stop, rerun the same command. It continues after the last coin on chain.
+
+A mistake in the program can be corrected by an upgrade. A mistake in the pool, the collection or the registered key cannot, because each program ID has one fixed pool. A new program ID costs stage 1 again. Closing the previous program returns about 1.431 SOL, about 0.23 SOL stays spent, and a closed ID can never be used again. Closing needs its own approval.
+
+## A later upgrade
+
+The deadline of the fixed pool is the constant `FIXED_TIMEOUT` in `programs/gacha/src/ecvrf.rs`, and the SDK repeats it. Each ticket stores the deadline it was accepted with. A change therefore needs an upgrade of the program and the SDK. The program ID, pool, coins and registered key stay usable. A change of the settlement worker alone needs no upgrade.
+
+An upgrade needs a buffer of about 1.431 SOL for as long as it runs, which returns on success, and about 6,500,000 lamports in fees, which do not. A larger program also needs an extension of its data account. This script refuses upgrades. Prepare and approve one separately.
+
+## Stage 2: settlement worker and trial purchases
+
+Expect 30 to 60 minutes up to the registration and 15 to 30 minutes for the trial (estimate). The wait for the Web quote service is not included. Start only when every condition holds:
+
+- Every check of stage 1 passed.
+- The settlement worker is merged with green CI.
+- An authenticated Devnet RPC is registered for the worker. The published limits of the keyless ones are too low. The Cloudflare account already has the paid Workers plan, so no other subscription is needed.
+- The owner approved stage 2.
+
+The guide of the settlement worker (`docs/SETTLER.md`, added with the worker) describes each setting. Keep this order:
+
+1. Deploy the worker without secrets. It refuses every reservation.
+2. Generate and store its keys with the worker's own script. It passes them through standard input and prints only names and public keys. Record those.
+3. Store the RPC URL as a secret.
+4. Fund the fee payer from the official faucet with at most 829,600 lamports. If the faucet is unavailable, ask before using the admin's balance.
+5. Run the prover check and verify its proof against the recorded public key.
+6. Compare the public key and the deployment ID once more, then register them with `configure_ecvrf`, signed by the pool admin. This cannot be undone or repeated.
+7. Read `ecvrf-config` at finalized and compare both values. Repeat the read in step 5 of stage 1. `open` must now be `true`.
+8. Fill in the remaining settings and deploy the worker again.
+
+Start the trial only after the Web quote service is live and issues quotes to nobody but the trial wallet and the owner's wallet. Buy five coins and confirm that each settles within the slot limit. For the sixth, set `REFUND_DRILL`, confirm the refund after the deadline and the claim, and then resume the worker as its guide describes. On 2026-12-23 one Devnet slot took about 0.24 seconds, so 96 slots are about 23 seconds.
+
+| Failure | Action |
+| --- | --- |
+| The worker or its proof check fails | Do not register the key. Purchases stay closed. Fix the worker and repeat the check. |
+| A wrong key was registered | Stop. A new program ID is needed. |
+| A purchase does not settle | The ticket can be refunded after its deadline. Set `MANUAL_STOP` and find the cause. |
+
+## Open points
+
+- The final size and SHA-256 of `gacha.so`. The ID change alters the bytes.
+- No script in this repository sends `configure_ecvrf` to Devnet. It needs one that takes the pool admin from `devnetPayer()`, before stage 2.
+- The provider of the authenticated RPC.
+- Whether the trial buyer needs funding.
+- Whether two machines build the same bytes, and whether `solana-verify` supports this toolchain.

@@ -33,8 +33,29 @@ deploy-devnet-payments:
     test "$(solana-keygen pubkey "${PAYMENTS_PROGRAM_KEY:?Set PAYMENTS_PROGRAM_KEY in .env}")" = "$(bun -p "(await Bun.file('client/idl/payments.json').json()).address")"
     solana -u devnet -k "${DEMO_PAYER:?Set DEMO_PAYER in .env}" program deploy target/deploy/payments.so --program-id "$PAYMENTS_PROGRAM_KEY" --upgrade-authority "$DEMO_PAYER" --buffer "${PAYMENTS_BUFFER:?Set PAYMENTS_BUFFER in .env}" --with-compute-unit-price 20000 --max-sign-attempts 30
 
+# Create or resume the program, then hand its upgrade authority to the admin. Bun reads the payer from .env itself.
+deploy-devnet-gacha:
+    cmp target/idl/gacha.json client/idl/gacha.json
+    exec env -u PRIVATE_KEY -u DEMO_PAYER bun scripts/deploy-gacha.ts deploy
+
+# Return the lamports of an unfinished deployment.
+close-devnet-gacha-buffer:
+    exec env -u PRIVATE_KEY -u DEMO_PAYER bun scripts/deploy-gacha.ts close-buffer
+
+# Compare the finalized upgrade authority and program bytes with the admin and the local build.
+verify-devnet-gacha:
+    exec env -u PRIVATE_KEY -u DEMO_PAYER bun scripts/deploy-gacha.ts verify
+
+# Exercise the deployment, an interruption, the handover and the refund with throwaway keys.
+test-deploy: build
+    exec env -u PRIVATE_KEY -u DEMO_PAYER bash scripts/test-deploy.sh
+
 setup-paid-devnet quote_signer treasury:
     bun scripts/paid-devnet.ts setup "$1" "$2"
+
+# Create the pool and its collection without minting a coin.
+initialize-devnet-inventory: verify-devnet-gacha
+    bun scripts/gacha-devnet.ts initialize
 
 seed-devnet-inventory:
     bun scripts/gacha-devnet.ts seed
