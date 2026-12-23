@@ -305,7 +305,7 @@ test('claims overdue for 48 hours alert once per UTC day without closing admissi
     firstSeen,
     firstSeen + 2 * day,
     firstSeen + 2 * day + 1,
-    firstSeen + 2 * day + 15_001,
+    firstSeen + 2 * day + 300_001,
     firstSeen + 3 * day,
   ]) {
     s.now = t;
@@ -454,6 +454,45 @@ test.each([
     }
   },
 );
+
+test('an RPC that fails for two hours leaves most requests of the day to the wins', async () => {
+  const { s, store, claims, follow, start } = await winners(['win']);
+  claims.advance = async (_ticket, run) => {
+    for (let i = 0; i < 3; i++) run.request();
+    return { status: 'unavailable', reason: 'transport' };
+  };
+  const service = start();
+  await service.kick();
+  await follow(service, 2);
+  expect(store.winnerRequests(utcDay(s.now))).toBeLessThan(90);
+});
+
+test('a claim that meets a purchase pass waits for 15 seconds', async () => {
+  const { s, flush, claims, request, start } = await winners(['win']);
+  let send = () => {};
+  const sent: boolean[] = [];
+  claims.advance = async (_ticket, run) => {
+    await new Promise<void>((resolve) => (send = resolve));
+    sent.push(run.maySend(10_000_000));
+    return undefined;
+  };
+  const service = start();
+  await service.reserve(request(1));
+  s.now = s.alarm!;
+  await service.wake();
+  // The next pass reads the pool when the claim is ready to send.
+  s.duringAlarm = () => send();
+  s.now += 3_000;
+  await service.wake();
+  await flush();
+  expect(sent).toEqual([false]);
+  s.duringAlarm = null;
+  s.now += 15_000;
+  await service.wake();
+  send();
+  await flush();
+  expect(sent).toEqual([false, true]);
+});
 
 test('one win at a time may owe a fee, and a refund does not wait for it', async () => {
   const { s, store, save, flush, claims, start } = await winners(['first', 'second']);

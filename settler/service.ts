@@ -54,7 +54,7 @@ const LONGEST_PAUSE_MS = 60_000;
 const DAY_MS = 86_400_000;
 /** Between two passes of one winner's claim. By then a sent payment is final, so one read ends the claim. */
 const CLAIM_INTERVAL_MS = 15_000;
-/** Until winners' claims are tried again after the day's requests, or a pass, left no room. */
+/** Until winners' claims are tried again after the RPC failed, or the day or a pass left no room. */
 const CLAIM_RETRY_MS = 5 * 60_000;
 /** The same when the balance was too low or the RPC refused the scan. Finding that out costs requests. */
 const CLAIM_LONG_RETRY_MS = 60 * 60_000;
@@ -589,6 +589,8 @@ export function createPoolService(ports: Ports) {
         const critical = { ...openPurchases(), reservations: Infinity };
         const funded = value >= requiredBalance(critical) + claims.feeLamports;
         if (!funded) retryMs = CLAIM_LONG_RETRY_MS;
+        // A purchase pass goes first, and it takes a moment.
+        else if (settling) retryMs = CLAIM_INTERVAL_MS;
         const allowed =
           !settling &&
           !!remaining &&
@@ -605,7 +607,9 @@ export function createPoolService(ports: Ports) {
       (async () => {
         try {
           if (ticket) {
-            await claims.advance(ticket, run);
+            const result = await claims.advance(ticket, run);
+            // An RPC that does not answer would otherwise use up the day's requests within minutes.
+            blocked ||= result?.status === 'unavailable';
             store.delayClaim(ticket, clock.now() + CLAIM_INTERVAL_MS);
           } else if (await claims.recover(run)) {
             store.setNumber('winnerScannedAt', seconds());
