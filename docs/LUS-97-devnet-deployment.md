@@ -116,6 +116,8 @@ This reads the live collection, 100 names and 11 images. The inventory hash must
 
 ### 3. Deploy and hand the authority over
 
+Record a finalized slot first. An indexer for this deployment starts there, because Gacha is new and Marketplace is not deployed on Devnet. If Marketplace exists by then, start at [its initialization](INDEXING.md#cursor-recovery-and-rollout) instead.
+
 In the shell that has the two paths:
 
 ```sh
