@@ -1,48 +1,185 @@
-# LUS-162 Gacha upgrade rehearsal
+# LUS-162 Gacha upgrade
 
-The release requires both LUS-162 pull requests and the local validator rehearsal. Production-facing commands below require a separate rollout decision. The rehearsal uses loopback, a new ledger and throwaway signers under Agave 4.4.2.
+The release requires both LUS-162 pull requests and the local validator rehearsal. The Devnet commands below require a separate rollout decision. The rehearsal uses loopback, a new ledger and throwaway signers under Agave 4.4.2.
+
+## Never return to the previous build
+
+After the upgrade, do not install the previous Gacha build again (SHA-256 `d499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407`). Anyone can close a finished ticket on the new build. The previous build does not bind a request ID to the expiry of its quote, so it would let a closed ticket be created again at the same address. One closed ticket is enough, and closing cannot be ruled out once the upgrade has landed.
+
+[deploy-gacha.ts](../scripts/deploy-gacha.ts) refuses that hash as a new build. Do not go around it with `solana program upgrade` or `solana program deploy`. Use one of these instead:
+
+- To stop closures, install [the recovery build](#replace-the-program-with-the-recovery-build). It keeps the check of the request ID and has no close instruction.
+- For any other fault, stop issuing quotes, correct the program and upgrade to a reviewed build that keeps that check.
 
 ## Rehearse locally
 
-1. In a separate checkout of deployment source commit `5f2c8e35a773c09220bad0a7f049ccc28956f321`, run `just --no-dotenv build`. Preserve the 555,576-byte Gacha build with SHA-256 `d499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407` for the starting program. The validator checks the hash before starting. See the [deployment record](LUS-97-devnet-deployment.md).
-2. In the LUS-162 checkout, run `just --no-dotenv test-gacha-upgrade /path/to/previous/gacha.so`. The recipe builds both release artifacts and runs the upgrade and immediate recovery on one validator. Preserve stdout as evidence. It records binary hashes and sizes, transaction signatures, balance changes, fees, rent, spill and phase durations.
+1. In a separate checkout of deployment source commit `5f2c8e35a773c09220bad0a7f049ccc28956f321`, run `just --no-dotenv build`. Preserve the 555,576-byte Gacha build with the SHA-256 above for the starting program. The validator checks the hash before starting. See the [deployment record](LUS-97-devnet-deployment.md).
+2. In the LUS-162 checkout, run `just --no-dotenv test-gacha-upgrade /path/to/previous/gacha.so`. The recipe builds both release artifacts. On one validator it recovers a buffer, interrupts an upload and resumes it, upgrades the program and installs the recovery build. Preserve stdout as evidence. It records binary hashes and sizes, transaction signatures, balance changes, fees, rent, spill and phase durations.
 3. Compare the baseline and current `target/deploy/payments.so` with `cmp`. `just verify` checks the generated IDLs against the checked-in IDLs and drivers. To isolate the ABI diff, run `bun test tests/unit/gacha-abi.test.ts`.
 
 The rehearsal measures purchase intake stop, expiry wait, program upgrade, test purchase, refund, closure and resumption. Intake stop is represented by stopping quote issuance in the rehearsal. Deployment timing for Web and the settlement worker is measured separately. The remaining-stock estimate of 91 prizes already includes the winning test purchase.
 
-## Stage, upgrade and recover
+## Upgrade Devnet
 
-Build and hash both `target/deploy/gacha.so` and `target/deploy/gacha-recovery.so` before staging. Obtain the prior hash from the approved deployment evidence and record cumulative spend in lamports. The rehearsal starts with `spent=1713553043`, including the full 12,700,000 lamports funded for the LUS-190 trial. The first upgrade includes its write-buffer rent and fees in the peak. The recovery calculation starts from the amount still committed after the first upgrade and includes the temporary test-purchase reserve. Both peaks must fit the 3,300,000,000-lamport limit.
+Run the steps in order in one bash or zsh shell, because later steps use the variables of earlier ones. Stop at the first command that fails or prints another value than described. Every program command is safe to repeat.
 
-With the approved authority in `DEMO_PAYER` and a dedicated buffer keypair file in `GACHA_BUFFER`, stage the normal ELF before stopping new purchases.
+### 1. Prepare the shell and the builds
+
+Use the operator's clone at the approved commit and Agave 4.4.2, as in [step 1 of the deployment](LUS-97-devnet-deployment.md#1-build-for-the-new-program-id). Do not rebuild until the upgrade is finished.
 
 ```sh
+ulimit -c 0
+umask 077
+solana --version
+just --no-dotenv build build-gacha-recovery
+rpc=https://api.devnet.solana.com
+admin=2KTk6hE1Gvp8WEF8bqY74D74Xxdk4N9yAMz2xwLYxjWo
+program=GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6
+prior_sha=d499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407
+new_sha=$(shasum -a 256 target/deploy/gacha.so | cut -d' ' -f1)
+recovery_sha=$(shasum -a 256 target/deploy/gacha-recovery.so | cut -d' ' -f1)
+echo "new $new_sha recovery $recovery_sha"
+```
+
+Both printed hashes must equal the hashes that were approved with the rehearsal of this commit. `prior_sha` is the build that runs now. The commands compare it with the finalized program.
+
+Enter the path of the admin's keypair file and two new paths for the buffer keys. A `PRIVATE_KEY` in `.env` is not enough here. All three files stay outside the checkout with mode 600, in a folder with mode 700. Enter the lines one at a time, so that the paths do not enter the shell history:
+
+```sh
+read -r DEMO_PAYER
+read -r normal_buffer
+read -r recovery_buffer
+export DEMO_PAYER
+```
+
+Create one buffer key for the update and another one for the recovery build. The command refuses to overwrite a file. Keep both until the last step, because a resume and a recovery need them. Record the two public addresses that the loop prints:
+
+```sh
+for key in "$normal_buffer" "$recovery_buffer"; do
+  solana-keygen new --config /dev/null --no-bip39-passphrase --silent --outfile "$key"
+  chmod 600 "$key"
+  solana-keygen pubkey "$key"
+done
+```
+
+`GACHA_BUFFER` selects the key that a command uses. Set it before each stage as shown below, and compare the line `Buffer address` of every command with the recorded address.
+
+### 2. Write the update into its buffer
+
+Purchases stay open during this step. Read the cumulative spend directly before each command that takes it:
+
+```sh
+export GACHA_BUFFER="$normal_buffer"
+spent=$(bun scripts/deploy-gacha.ts upgrade-spend)
+echo "$spent"
 bun scripts/deploy-gacha.ts write-upgrade-buffer "$new_sha" "$prior_sha" "$spent" normal "$recovery_sha"
 ```
 
-Confirm the staged bytes and buffer authority. After intake stops, allow outstanding quotes to expire and confirm there are no pending purchases. Apply the staged upgrade and verify finalized program bytes, slot and spill.
+`upgrade-spend` prints one number in lamports. It starts from the recorded 1,700,853,043 lamports at an admin balance of 13,296,046,983 (finalized slot 536174280) and adds what has left the wallet since. It never prints less than 1,713,553,043, which includes the full 12,700,000 lamports of the LUS-190 trial, and the upgrade commands refuse a smaller value. The lamports in the selected buffer are left out, because the budget adds the whole buffer. If another wallet paid for something, or if the admin received SOL from outside after that slot, add that amount to `spent`.
+
+The command prints `Upgrade cost estimates` and stops before sending if a peak exceeds 3,300,000,000 lamports. The peak covers the update and an immediate change to the recovery build.
+
+Success is the line `Verified buffer` with the address, the lamports and `new_sha`. If the command was interrupted or failed, repeat this whole block with the same buffer key. It sends only the missing writes and does not fund the buffer again. If the terminal was killed, first check that no `solana` process is left. When the buffer is complete, the command sends nothing and prints the same line.
+
+Check the content and the authority separately:
 
 ```sh
-bun scripts/deploy-gacha.ts upgrade "$new_sha" "$prior_sha" "$spent" normal "$recovery_sha"
-bun scripts/deploy-gacha.ts verify "$new_sha" normal
+buffer=$(solana-keygen pubkey "$GACHA_BUFFER")
+dump=$(mktemp)
+solana --config /dev/null --keypair "$DEMO_PAYER" --url "$rpc" program show "$buffer" --output json
+solana --config /dev/null --keypair "$DEMO_PAYER" --url "$rpc" program dump "$buffer" "$dump"
+shasum -a 256 "$dump"
+echo "$new_sha"
 ```
 
-For an aborted write or unsuccessful upgrade, recover the buffer with its dedicated `GACHA_BUFFER` keypair and the approved `DEMO_PAYER` authority. Recovery checks the on-chain buffer and returns its lamports to that authority. This works after rebuilding or discarding the candidate ELF. After recovery, record the buffer closure and fees before recalculating cumulative spend.
+`authority` must be the admin address and the two hashes must be equal.
+
+### 3. Stop purchases and wait
+
+Stop the quotes of the Web app and set `MANUAL_STOP` in the settlement worker. Continue only when both are confirmed. The worker accepts no quote that expires more than 120 seconds ahead, so this is an upper bound for the newest one:
+
+```sh
+last_expiry=$(($(date +%s) + 120))
+until bun scripts/check-upgrade-ready.ts "$last_expiry"; do sleep 10; done
+```
+
+[check-upgrade-ready.ts](../scripts/check-upgrade-ready.ts) reads finalized accounts and prints them. The loop ends with `"ready": true` when all of these hold:
+
+- `chainTime`, the finalized clock that the program reads, is later than `lastExpiry`.
+- `pending` is empty.
+- `unpaidRefunds` contains no refund without a known reason. The only known reason is `belowMinimum`: the buyer's wallet would stay below the minimum balance, so the payment fails. Record the ticket, buyer and amount of such a refund and pay it after the upgrade.
+
+If a pending ticket or a refund stays, interrupt the loop and find the cause. Do not upgrade.
+
+### 4. Upgrade and verify
+
+```sh
+spent=$(bun scripts/deploy-gacha.ts upgrade-spend)
+echo "$spent"
+bun scripts/deploy-gacha.ts upgrade "$new_sha" "$prior_sha" "$spent" normal "$recovery_sha"
+verified=$(bun scripts/deploy-gacha.ts verify "$new_sha" normal)
+echo "$verified"
+upgrade_slot=$(echo "$verified" | awk '/^Verified at finalized/ { print $NF }')
+echo "$upgrade_slot"
+```
+
+`Verified upgrade` gives the slot and the returned lamports (`spill`), and `Upgrade signature` the transaction. `upgrade_slot` is the last value of the line `Verified at finalized`, and the count below starts there. If `upgrade` was interrupted, repeat the block. When the program already has the build, it sends nothing.
+
+If the upgrade cannot be completed, [recover the buffer](#recover-an-unfinished-buffer).
+
+### 5. Test, close and count
+
+Resume purchases for the tester only. Confirm a win, a refund and the removal of both tickets. Then count the finalized closures since the upgrade. Use an RPC with the full history. Its URL can contain a key, so it is not shown while you enter it:
+
+```sh
+read -rs GACHA_READ_RPC
+export GACHA_READ_RPC
+bun scripts/count-ecvrf-closures.ts "$upgrade_slot"
+```
+
+`count` is the number of closed tickets. The command exits with status 2 if a transaction is unreadable or if the history does not reach `upgrade_slot`, because the upgrade itself is in that slot. Then the count is not usable. Repeat it with another RPC.
+
+## Recover an unfinished buffer
+
+An unfinished buffer holds about 1.47 SOL. Recover it before you create another one, because two buffers exceed the limit. This also works after the ELF was rebuilt or discarded. `GACHA_BUFFER` must still select the key of that buffer:
 
 ```sh
 bun scripts/deploy-gacha.ts recover-upgrade-buffer
 ```
 
-To stop ticket closure while preserving admission and settlement, use a fresh buffer and stage the recovery ELF with the implemented release's hash as its prior hash. Use the updated cumulative spend. After applying it, verify the recovered program bytes and that open purchases can settle or refund. Stop automatic closure in the worker before resuming purchases.
+Success is the line `Recovered buffer` with the address and the returned lamports. If the buffer is not found, the command waits about a minute until no transaction of an earlier attempt can land and reads again. If it still does not exist, the command fails and prints the address and its latest transaction. Compare the address with the recorded one:
+
+- Another address: the wrong key is selected. Correct `GACHA_BUFFER` and repeat.
+- The recorded address: read the transaction with `solana --config /dev/null --url "$rpc" confirm -v <signature>`. It shows whether the buffer was closed or used by the upgrade. `It has no transaction` means that the buffer was never created.
+
+If the key file of a buffer is lost, the admin key and the address are enough to close it. The first command lists the open buffers of the admin. Enter the address of the lost one:
 
 ```sh
+solana --config /dev/null --keypair "$DEMO_PAYER" --url "$rpc" program show --buffers --buffer-authority "$admin" --lamports
+read -r lost_buffer
+solana --config /dev/null --keypair "$DEMO_PAYER" --url "$rpc" program close "$lost_buffer" --authority "$DEMO_PAYER" --recipient "$admin"
+```
+
+Read `upgrade-spend` again before the next attempt.
+
+## Replace the program with the recovery build
+
+This stops closures and keeps purchases, settlement and refunds. First stop automatic closure in the worker. The program now has `new_sha`, so that is the previous hash here. Use the second buffer key:
+
+```sh
+export GACHA_BUFFER="$recovery_buffer"
+spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend)
+echo "$spent_after_upgrade"
 bun scripts/deploy-gacha.ts write-upgrade-buffer "$recovery_sha" "$new_sha" "$spent_after_upgrade" recovery
+```
+
+The rules of steps 2 and 3 apply here too: repeat the block after an interruption, and stop purchases and wait before the upgrade. Then install and verify it:
+
+```sh
+spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend)
+echo "$spent_after_upgrade"
 bun scripts/deploy-gacha.ts upgrade "$recovery_sha" "$new_sha" "$spent_after_upgrade" recovery
 bun scripts/deploy-gacha.ts verify "$recovery_sha" recovery
 ```
 
-After confirming a win, a refund and both accounts' removal, count finalized closes starting at the recorded deployment slot. Use an archival RPC supplied through `GACHA_READ_RPC`. An incomplete count exits with status 2.
-
-```sh
-bun scripts/count-ecvrf-closures.ts "$upgrade_slot"
-```
+Confirm that an open purchase can settle or be refunded before purchases resume.
