@@ -95,7 +95,7 @@ type Ports = {
   clock: Clock;
   alarm: Alarm;
   settler: {
-    advanceAll(): Promise<ReadonlyMap<string, SettlementProgress>>;
+    advanceAll(head?: string | null): Promise<ReadonlyMap<string, SettlementProgress>>;
     recover(): Promise<boolean>;
     resume(ticket: string): Promise<boolean>;
   };
@@ -166,8 +166,8 @@ export function createPoolService(ports: Ports) {
   let denials = 0;
   /** `since` of the news of the feed that led to a purchase. */
   let answered = 0;
-  /** What the pass in progress read for reservations alone, `unsure`, or null when it did not read for them. */
-  let found: 'purchase' | 'nothing' | 'unsure' | null = null;
+  /** What the pass in progress read for reservations alone, or null when it did not read for them. */
+  let found: { head: string | null } | 'unsure' | null = null;
   /** When a purchase was found that the feed had not named, or 0. */
   let missedAt = 0;
   /** `at` is the time before the read, so its age is never too low. */
@@ -183,7 +183,8 @@ export function createPoolService(ports: Ports) {
 
   const watch = createEcvrfWatch({
     clock,
-    intervalMs: () => (watchGap() === WATCHED_GAP_MS ? WATCHED_INTERVAL_MS : INTERVAL_MS),
+    // An accepted purchase is sent again every three seconds.
+    intervalMs: () => (!accepted() && watchGap() === WATCHED_GAP_MS ? WATCHED_INTERVAL_MS : INTERVAL_MS),
     slowIntervalMs: SLOW_INTERVAL_MS,
     alarm: ports.alarm,
     store: {
@@ -197,9 +198,11 @@ export function createPoolService(ports: Ports) {
         await applyConfig();
         checkFeed();
         found = null;
-        if (!store.countUnfinished() && !store.unjudged().length) {
+        let head: string | null = null;
+        if (!accepted()) {
           found = await findPurchase();
-          if (found !== 'purchase') {
+          head = found === 'unsure' ? null : found.head;
+          if (!head) {
             flushState();
             // After the last reservation a purchase can still wait, and its deadline is seconds away.
             const ended = !store.countReservations(seconds());
@@ -207,8 +210,10 @@ export function createPoolService(ports: Ports) {
           }
           found = null;
         }
-        const progress = await settler.advanceAll();
+        const progress = await settler.advanceAll(head);
         await trackUnsaved(progress);
+        // Nothing follows this purchase yet, so the next pass has to find it again.
+        if (head && !accepted()) poolReadAt = answered = 0;
         await judge();
         flushState();
         // A record that cannot be published yet waits for the slow interval. A stopped settlement still
@@ -236,10 +241,13 @@ export function createPoolService(ports: Ports) {
     // The last reservation has just ended when this is called, so the read of the same pass answers it.
     async queueHead() {
       if (found === 'unsure') throw new Error('The pool was not read');
-      return found === 'nothing' ? null : chain.queueHead();
+      return found ? found.head : chain.queueHead();
     },
     background: ports.background,
   });
+
+  /** Whether an accepted purchase still needs a pass. */
+  const accepted = () => store.countUnfinished() > 0 || store.unjudged().length > 0;
 
   /** Milliseconds between two reads of the pool while nothing but unused reservations is open. */
   function watchGap() {
@@ -259,7 +267,7 @@ export function createPoolService(ports: Ports) {
    * Look for a purchase, as far as reservations alone justify a read. A wrong feed only delays it. The pool
    * is always read once after the last reservation, and that read counts like the others.
    */
-  async function findPurchase() {
+  async function findPurchase(): Promise<{ head: string | null } | 'unsure'> {
     const now = clock.now();
     const day = utcDay(now);
     const reads = store.watchReads(day);
@@ -285,10 +293,10 @@ export function createPoolService(ports: Ports) {
     denials = seen?.purchase && !head && now >= seen.until ? denials + 1 : 0;
     if (denials >= FEED_DENIALS) feed.distrust();
     const news = seen !== null && hasNews(seen, now);
-    if (!head) return news ? 'unsure' : 'nothing';
-    if (news) answered = seen.since;
-    else if (seen) missedAt = now;
-    return 'purchase';
+    if (!head && news) return 'unsure';
+    if (head && news) answered = seen.since;
+    else if (head && seen) missedAt = now;
+    return { head };
   }
 
   /** The message about a purchase can arrive a moment after the read that found it. */

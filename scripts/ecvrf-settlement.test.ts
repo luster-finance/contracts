@@ -644,6 +644,14 @@ test('failed refunds back off on the clock, not on the number of passes', async 
   expect(await settler.advance('ticket')).toMatchObject({ status: 'sent', purpose: 'refund' });
 });
 
+test('a queue head that the caller has read is advanced without a second read', async () => {
+  const { w, start, store } = world();
+  w.queue = [];
+  await start().advanceAll('ticket');
+  expect(w.builds).toHaveLength(1);
+  expect(await store.unfinished()).toEqual(['ticket']);
+});
+
 test('an RPC outage changes nothing and is not counted as a failure', async () => {
   const { w, start, run, store } = world();
   w.down = true;

@@ -98,6 +98,8 @@ export function createEcvrfWatch(ports: Ports) {
       if (over && recoverAt === null) await alarm.clear();
       else if (over) await alarm.set(Math.max(recoverAt!, clock.now() + intervalMs()));
       else if (!settled.value) await alarm.set(clock.now() + slowIntervalMs);
+      // The interval can be shorter now than before the pass, which may have found a purchase.
+      else await setWithin();
       // A reservation can arrive after `idle` read the time and before the alarm was changed.
       if (await reserved()) await setWithin();
     },

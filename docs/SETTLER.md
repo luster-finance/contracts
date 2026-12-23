@@ -189,27 +189,27 @@ All Durable Objects of the account share this amount. The feed is open only on d
 | Case | Requests | New purchases stop | Buyers refused | Most slots |
 | --- | --- | --- | --- | --- |
 | one | 4206 | no | 0 | - |
-| one, 48 purchases | 6686 | no | 0 | 19 |
+| one, 48 purchases | 6636 | no | 0 | 19 |
 | ten | 4206 | no | 0 | - |
-| ten, 48 purchases | 6735 | no | 0 | 19 |
-| ten, 72 purchases | 7625 | after 21.2 hours | 7 | 19 |
-| pauses, 48 purchases | 7000 | no | 0 | 19 |
-| bursts, 48 purchases | 7000 | no | 0 | 19 |
-| bursts every 124 seconds, 48 purchases | 6673 | no | 0 | 19 |
-| bursts every 600 seconds, 48 purchases | 6616 | no | 0 | 22 |
-| one, 48 purchases, from 6:00 | 5779 | no | 0 | 19 |
-| one, 48 purchases, from 18:00 | 5068 | no | 0 | 19 |
-| 48 purchases | 5373 | no | 0 | 19 |
-| one, 48 purchases, transfers | 7406 | no | 0 | 19 |
-| ten, 48 purchases, transfers | 7399 | after 22.7 hours | 1 | 19 |
-| one, 48 purchases, feed late | 6881 | no | 0 | 50 |
+| ten, 48 purchases | 6684 | no | 0 | 19 |
+| ten, 72 purchases | 7608 | after 21.5 hours | 6 | 19 |
+| pauses, 48 purchases | 6946 | no | 0 | 19 |
+| bursts, 48 purchases | 6946 | no | 0 | 19 |
+| bursts every 124 seconds, 48 purchases | 6625 | no | 0 | 19 |
+| bursts every 600 seconds, 48 purchases | 6568 | no | 0 | 22 |
+| one, 48 purchases, from 6:00 | 5740 | no | 0 | 19 |
+| one, 48 purchases, from 18:00 | 5031 | no | 0 | 19 |
+| 48 purchases | 5325 | no | 0 | 19 |
+| one, 48 purchases, transfers | 7356 | no | 0 | 19 |
+| ten, 48 purchases, transfers | 7350 | after 23.2 hours | 1 | 19 |
+| one, 48 purchases, feed late | 6841 | no | 0 | 50 |
 | one, feed refused | 6978 | no | 0 | - |
-| one, 48 purchases, feed refused | 9459 | after 23.2 hours | 0 | 65 |
-| one, 48 purchases, feed drops | 9696 | after 22.7 hours | 1 | 66 |
-| one, 48 purchases, feed stalls | 9672 | after 22.7 hours | 1 | 63 |
-| ten, 48 purchases, feed refused | 8896 | after 17.7 hours | 11 | 65 |
-| pauses, 48 purchases, feed refused | 9848 | after 16.7 hours | 13 | 62 |
-| one, 48 purchases, feed silent | 601 | after 0.7 hours | 46 | 75 |
+| one, 48 purchases, feed refused | 9411 | after 23.2 hours | 0 | 65 |
+| one, 48 purchases, feed drops | 9621 | after 23.2 hours | 1 | 66 |
+| one, 48 purchases, feed stalls | 9600 | after 23.2 hours | 1 | 63 |
+| ten, 48 purchases, feed refused | 8860 | after 18.2 hours | 11 | 65 |
+| pauses, 48 purchases, feed refused | 9847 | after 16.7 hours | 13 | 62 |
+| one, 48 purchases, feed silent | 599 | after 0.7 hours | 46 | 75 |
 
 "One" reserves every 100 seconds and never buys. "Ten" stands for ten wallets behind three IP addresses, which is one reservation every four seconds with web's limits. "Pauses" is one reservation every 135 seconds, so that every reservation has ended in between. "Bursts" are 13 reservations at once every 135 seconds, from three wallets behind three IP addresses. Every 600 seconds they are 15, and the worker forgets its memory in between. The purchases are those of other buyers. In "transfers", somebody writes to the account of the pool in every slot and names the pool in 20 KB of logs a second.
 
@@ -235,9 +235,9 @@ The same test buys once at 15 different times after the last read, with the shar
 
 **What remains:**
 
-- **More than about 55 purchases a day together with many unused reservations.** With 72 purchases, new ones stop after 21.2 hours, until midnight UTC.
-- **A feed that fails all day.** With 48 purchases, new ones stop after 22.7 to 23.2 hours with one buyer who never buys, and after 17.7 hours with ten. If the reservations have pauses as well, it is 16.7 hours, because each restart of the worker reads the chain again. Purchases still settle, after up to 66 slots.
-- **Transfers and logs from others in every slot** together with ten wallets and 48 purchases: new ones stop after 22.7 hours.
+- **More than about 55 purchases a day together with many unused reservations.** With 72 purchases, new ones stop after 21.5 hours, until midnight UTC.
+- **A feed that fails all day.** With 48 purchases, new ones stop after 23.2 hours with one buyer who never buys, and after 18.2 hours with ten. If the reservations have pauses as well, it is 16.7 hours, because each restart of the worker reads the chain again. Purchases still settle, after up to 66 slots.
+- **Transfers and logs from others in every slot** together with ten wallets and 48 purchases: new ones stop after 23.2 hours.
 - **A purchase that both the account and the logs leave out,** while the feed stays connected. The deadline is 96 slots, or 24 seconds, and the pool is read every 30. In the test, 11 of 15 settled, after up to 93 slots, and 4 were refunded. A refund, and a settlement after 73 slots or more, stops the pool until [an operator resumes it](#automatic-stop-and-resume). This needs a spent share, so it cannot happen in the usual state. Reading every 15 seconds would settle all 15, after up to 65 slots. But it takes 2,880 reads more a day, so with ten wallets and 48 purchases, new ones would stop after 17.7 hours instead of not at all.
 - **A node that answers over HTTP far behind the feed.** At 20 seconds, all 15 purchases settled, but after up to 93 slots, which stops the pool. Further behind, they are refunded, because the deadline is 24 seconds after the purchase.
 - Anyone who uses all 30 reservations of a minute keeps others from getting a quote. This limit does not depend on the requests.
@@ -335,7 +335,10 @@ Each incident has a number, a reason, a time and a ticket. All four appear in th
    | `feed-lost`, or only `watch-saving` earlier on the same UTC day | The purchase was found too late behind [the share](#unused-reservations). | It can happen again until midnight UTC, when the share starts anew. |
    | None of these | Not known. | Do not resume. Compare the record of the ticket in `ecvrf-checks/`, and ask the owner. |
 
-3. **Refund and claim.** Open `https://explorer.solana.com/address/<ticket>?cluster=devnet`. Both have ended when it lists a successful `RefundEcvrf` and a successful `ClaimPayment` after the purchase. Until then, wait. The worker repeats them while the pool is stopped.
+3. **Ticket.** Open `https://explorer.solana.com/address/<ticket>?cluster=devnet`. What to wait for depends on the `reason` of step 1:
+   - `refunded`: a successful `RefundEcvrf` and a successful `ClaimPayment` after the purchase. The worker repeats them while the pool is stopped.
+   - `late`: a successful `SettleEcvrf`. The purchase was delivered, only after 73 slots or more, so no refund follows.
+   - `limit`: nothing. A transaction of this ticket failed too often and is no longer sent. A settlement still turns into a refund at its deadline, and the others continue only after the resume. After step 5, come back and check that the ticket is settled, or refunded and claimed.
 4. **Cause.** Confirm the last column of the table in step 2. A resume does not remove a cause, and the next refund stops the pool again.
 5. **Resume.** Set `RESUME_STOP` to the highest number of step 1 and run `D`. The log shows `resumed` with this number. The cron applies a deployment within ten minutes.
 6. **Confirm.** `curl https://testnet.luster.finance/api/gacha/status` answers `open`, and the state file shows `open` with no `stops`.

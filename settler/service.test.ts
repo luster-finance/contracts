@@ -53,6 +53,8 @@ function fixture() {
     requests: 0,
     recoveries: 0,
     passes: 0,
+    /** The queue head that each pass handed over. */
+    heads: [] as (string | null | undefined)[],
     recovered: true,
     duringBalance: null as null | (() => void | Promise<void>),
     duringAlarm: null as null | (() => void),
@@ -84,8 +86,9 @@ function fixture() {
         clear: async () => void (s.alarm = null),
       },
       settler: {
-        async advanceAll() {
+        async advanceAll(head) {
           s.passes++;
+          s.heads.push(head);
           return s.progress;
         },
         async recover() {
@@ -1191,6 +1194,40 @@ test('a purchase that only the logs name does not end the feed', async () => {
   await wake();
   expect(s.passes).toBe(passes + 1);
   expect(s.feed).not.toBeNull();
+});
+
+test('an accepted purchase gets a pass every three seconds, also while the feed watches', async () => {
+  const { s, save, wake } = await saving();
+  s.feed = { since: 1, purchase: false };
+  await wake();
+  await wake();
+  expect(s.alarm! - s.now).toBe(7_500);
+  await save('ticket');
+  await wake();
+  expect(s.alarm! - s.now).toBe(3_000);
+  await wake();
+  expect(s.alarm! - s.now).toBe(3_000);
+});
+
+test('a purchase that was found but not saved is read again with the next pass', async () => {
+  for (const feed of [null, { since: 1, purchase: false }, { since: start * 1_000, purchase: true }]) {
+    const { s, save, wake } = await saving();
+    s.feed = feed;
+    s.head = 'ticket';
+    s.alarm = s.now + 30_000;
+    const { head } = s.reads;
+    await wake();
+    // The pass uses the head that was read, because a second read could fail.
+    expect(s.heads).toEqual(['ticket']);
+    expect(s.reads.head).toBe(head + 1);
+    expect(s.alarm! - s.now).toBe(3_000);
+    await wake();
+    expect(s.heads).toEqual(['ticket', 'ticket']);
+    expect(s.reads.head).toBe(head + 2);
+    await save('ticket');
+    await wake();
+    expect(s.reads.head).toBe(head + 2);
+  }
 });
 
 test('a failed read of the pool is repeated with the next pass', async () => {
