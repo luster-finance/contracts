@@ -70,8 +70,32 @@ export const REQUESTS_PER_PURCHASE = 200;
 
 /** RPC requests of one settled purchase, counted in settlement.harness.ts with a lost send and a start. */
 export const REQUESTS_PER_SETTLEMENT = 50;
-/** The most requests that any number of reservations can cause. */
+/** 2,750 for reservations, leaving 7,250 requests of the 10,000-request day before unfinished purchases. */
 const RESERVATIONS_REQUEST_LIMIT = PASSES * REQUESTS_PER_SETTLEMENT + REQUESTS_PER_PURCHASE;
+const UTC_DAY_MS = 86_400_000;
+/** LUS-190's largest 24-hour model case without winner claims: pauses, 48 purchases, feed refused. */
+const DAILY_PURCHASE_TRAFFIC = 9_847;
+/** Only winner claims use this share. */
+export const WINNER_REQUESTS_PER_DAY = 180;
+/** One winner pass can read, build, send, or reconcile a saved claim within this many requests. */
+export const WINNER_REQUESTS_PER_PASS = 8;
+export const BASE_TRANSACTION_FEE = BASE_FEE;
+
+export function winnerRequestsFit(
+  used: number,
+  winnerUsed: number,
+  remaining: number,
+  limit: number,
+  unfinished: number,
+  now: number,
+) {
+  const futureTraffic = Math.ceil(DAILY_PURCHASE_TRAFFIC * (1 - (now % UTC_DAY_MS) / UTC_DAY_MS));
+  const heldForPurchases = RESERVATIONS_REQUEST_LIMIT + REQUESTS_PER_PURCHASE * unfinished;
+  return (
+    winnerUsed + remaining <= WINNER_REQUESTS_PER_DAY &&
+    used + remaining + heldForPurchases + futureTraffic <= limit
+  );
+}
 
 /** Whether one more purchase still fits into the day's requests. */
 export const fitsRequests = (used: number, limit: number, { reservations, unfinished }: Open) =>

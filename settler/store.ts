@@ -1,5 +1,5 @@
 import type { CheckStore, SlotHashReading } from '../scripts/ecvrf-check';
-import type { SettlementJob } from '../scripts/ecvrf-settlement';
+import type { ClaimState, SettlementJob } from '../scripts/ecvrf-settlement';
 import type { SettlementStore } from '../scripts/ecvrf-settler';
 import type { StopReason } from './api';
 import { RESERVATION_GRACE } from './guard';
@@ -62,12 +62,31 @@ type Named =
   | 'statusFailures'
   | 'statusRetryAt'
   | 'savingDay'
+  | 'winnerScannedAt'
+  | 'winnerRetryAt'
+  | 'winnerBacklogDay'
+  | 'settlementWakeAt'
+  | 'settlementWakeFor'
+  | 'claimScheduleReady'
   | `proverCheck:${string}`;
 
 export function createPoolStore(storage: SqlStorageHost) {
   const all = <T>(query: string, ...bindings: (string | number | null)[]) =>
     storage.sql.exec(query, ...bindings).toArray() as T[];
   for (const statement of schema.split(';')) if (statement.trim()) all(statement);
+  storage.transactionSync(() => {
+    const columns = new Set(all<{ name: string }>('PRAGMA table_info(jobs)').map(({ name }) => name));
+    if (!columns.has('claim_state')) all('ALTER TABLE jobs ADD COLUMN claim_state TEXT');
+    if (!columns.has('claim_at')) all('ALTER TABLE jobs ADD COLUMN claim_at INTEGER');
+    if (!columns.has('claim_since')) all('ALTER TABLE jobs ADD COLUMN claim_since INTEGER');
+    if (!columns.has('claim_fee')) all('ALTER TABLE jobs ADD COLUMN claim_fee TEXT');
+    if (!columns.has('claim_failures'))
+      all('ALTER TABLE jobs ADD COLUMN claim_failures INTEGER NOT NULL DEFAULT 0');
+    all(`UPDATE jobs SET claim_state = 'pending', claim_at = 0
+         WHERE finished = 1 AND outcome = 'settled' AND claim_state IS NULL`);
+    all(`UPDATE jobs SET claim_state = 'done', claim_at = NULL
+         WHERE finished = 1 AND outcome = 'refunded' AND claim_state IS NOT 'done'`);
+  });
 
   const read = (name: string) =>
     all<{ value: number }>('SELECT value FROM numbers WHERE name = ?', name)[0]?.value ?? 0;
@@ -87,15 +106,31 @@ export function createPoolStore(storage: SqlStorageHost) {
     all<{ ticket: string }>(`SELECT ticket FROM jobs WHERE ${where} ORDER BY rowid`).map(
       ({ ticket }) => ticket,
     );
+  /**
+   * The winner's claim whose fee may be unpaid goes before the others, unless it could not be read. A refund
+   * never waits for it.
+   */
+  const nextInLine = `(claim_state <> 'pending' OR claim_fee IS NOT NULL OR NOT EXISTS
+    (SELECT 1 FROM jobs AS sent WHERE sent.claim_state = 'pending' AND sent.claim_fee IS NOT NULL
+     AND sent.claim_failures = 0))`;
+  const unfinished = "finished = 0 AND claim_state IS NOT 'deferred_zero_balance'";
 
   const settlement: SettlementStore = {
     async load(ticket) {
-      const [row] = all<{ job: string }>('SELECT job FROM jobs WHERE ticket = ?', ticket);
-      return row ? (JSON.parse(row.job) as SettlementJob) : null;
+      const [row] = all<{ job: string; claim_state: ClaimState | null }>(
+        'SELECT job, claim_state FROM jobs WHERE ticket = ?',
+        ticket,
+      );
+      if (!row) return null;
+      const job = JSON.parse(row.job) as SettlementJob;
+      return row.claim_state ? { ...job, claimState: row.claim_state } : job;
     },
-    async save(next) {
+    async save(next, { recoveredWin = false } = {}) {
       const saved = storage.transactionSync(() => {
-        const [row] = all<{ revision: number }>('SELECT revision FROM jobs WHERE ticket = ?', next.ticket);
+        const [row] = all<{ revision: number; accepted_slot: number }>(
+          'SELECT revision, accepted_slot FROM jobs WHERE ticket = ?',
+          next.ticket,
+        );
         if ((row?.revision ?? 0) !== next.revision - 1) return false;
         if (!row && next.drill !== null) {
           // One drill number withholds one settlement, even when two workers see two purchases.
@@ -107,18 +142,28 @@ export function createPoolStore(storage: SqlStorageHost) {
           if (!taken) return false;
         }
         const halted = Object.values(next.failures).some((failures) => failures.halted !== null);
+        const claimAt = next.claimState && next.claimState !== 'done' ? next.retryAt : null;
         all(
-          `INSERT INTO jobs (ticket, revision, finished, outcome, halted, accepted_slot, job)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO jobs (ticket, revision, finished, outcome, halted, accepted_slot, job, claim_state,
+                             claim_at, judged, published)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (ticket) DO UPDATE SET revision = excluded.revision, finished = excluded.finished,
-             outcome = excluded.outcome, halted = excluded.halted, job = excluded.job`,
+             outcome = excluded.outcome, halted = excluded.halted, job = excluded.job,
+             claim_state = excluded.claim_state, claim_at = excluded.claim_at,
+             claim_fee = CASE WHEN claim_fee = json_extract(excluded.job, '$.attempt.signature')
+                              THEN claim_fee END`,
           next.ticket,
           next.revision,
           Number(next.finished),
           next.outcome,
           Number(halted),
-          next.purchase.acceptedSlot,
+          row?.accepted_slot ?? next.purchase.acceptedSlot,
           JSON.stringify(next),
+          next.claimState ?? null,
+          claimAt,
+          // Its settlement was judged and recorded before the storage was lost.
+          Number(recoveredWin),
+          Number(recoveredWin),
         );
         return true;
       });
@@ -126,7 +171,7 @@ export function createPoolStore(storage: SqlStorageHost) {
       if (saved) await storage.sync();
       return saved;
     },
-    unfinished: async () => tickets('finished = 0'),
+    unfinished: async () => tickets(unfinished),
   };
 
   const checks: Omit<CheckStore, 'publish'> = {
@@ -168,16 +213,76 @@ export function createPoolStore(storage: SqlStorageHost) {
 
     countUnfinished: () =>
       all<{ n: number }>(
-        'SELECT (SELECT count(*) FROM jobs WHERE finished = 0) + (SELECT count(*) FROM unsaved) AS n',
+        `SELECT (SELECT count(*) FROM jobs WHERE ${unfinished}) + (SELECT count(*) FROM unsaved) AS n`,
       )[0].n,
-    /** Tickets that will cost nothing more. */
+    /** Deliveries and completed refunds, for the balance cache. */
     countFinished: () => all<{ n: number }>('SELECT count(*) AS n FROM jobs WHERE finished = 1')[0].n,
+    countDeferredRefunds: () =>
+      all<{ n: number }>("SELECT count(*) AS n FROM jobs WHERE claim_state = 'deferred_zero_balance'")[0].n,
+    /** Waiting claims. The first call after an upgrade starts the age of the older ones. */
+    claimQueue(now: number, state: 'pending' | 'deferred_zero_balance') {
+      all('UPDATE jobs SET claim_since = ? WHERE claim_state = ? AND claim_since IS NULL', now, state);
+      return all<{ n: number; next: number | null; oldest: number | null }>(
+        `SELECT count(*) AS n, min(CASE WHEN ${nextInLine} THEN claim_at END) AS next,
+                min(claim_since) AS oldest FROM jobs WHERE claim_state = ?`,
+        state,
+      )[0];
+    },
+    /** The oldest first. A win whose last read failed goes after the others, so it cannot hold them back. */
+    nextDueClaim(now: number, state: 'pending' | 'deferred_zero_balance') {
+      return all<{ ticket: string }>(
+        `SELECT ticket FROM jobs WHERE claim_state = ? AND claim_at <= ? AND ${nextInLine}
+         ORDER BY claim_state = 'pending' AND claim_failures > 0, accepted_slot, rowid LIMIT 1`,
+        state,
+        now,
+      )[0]?.ticket;
+    },
+    delayClaim(ticket: string, at: number, { read = true } = {}) {
+      all(
+        `UPDATE jobs SET claim_at = max(claim_at, ?), claim_failures = iif(?, 0, claim_failures)
+         WHERE ticket = ? AND claim_state IS NOT 'done'`,
+        at,
+        Number(read),
+        ticket,
+      );
+    },
+    /** Wait twice as long after each read in a row that failed. The count outlives a restart. */
+    backOffClaim(ticket: string, now: number, { first, longest }: { first: number; longest: number }) {
+      all(
+        `UPDATE jobs SET claim_at = max(claim_at, ? + min(?, ? * (1 << min(claim_failures, 20)))),
+           claim_failures = claim_failures + 1
+         WHERE ticket = ? AND claim_state IS NOT 'done'`,
+        now,
+        longest,
+        first,
+        ticket,
+      );
+    },
+    /** Winners' claims that may still charge a fee, because their transaction was sent. */
+    pendingWinnerFees: (except?: string) =>
+      all<{ n: number }>(
+        `SELECT count(*) AS n FROM jobs
+         WHERE claim_state = 'pending' AND claim_fee IS NOT NULL AND ticket IS NOT ?`,
+        except ?? null,
+      )[0].n,
+    /** Mark the saved transaction of a claim as sent. False when another save has replaced it. */
+    reserveWinnerFee(ticket: string, signature: string) {
+      return (
+        all(
+          `UPDATE jobs SET claim_fee = ? WHERE ticket = ? AND claim_state = 'pending'
+         AND json_extract(job, '$.attempt.signature') = ? RETURNING ticket`,
+          signature,
+          ticket,
+          signature,
+        ).length > 0
+      );
+    },
     /** Tickets with a final outcome that has not been compared with the stop conditions. */
     unjudged: () => tickets('outcome IS NOT NULL AND judged = 0'),
     /** Unfinished tickets on which a purpose stopped, and no open `limit` incident. */
     unreportedHalts: () =>
       tickets(
-        `finished = 0 AND halted = 1 AND NOT EXISTS (SELECT 1 FROM stops WHERE stops.ticket = jobs.ticket
+        `${unfinished} AND halted = 1 AND NOT EXISTS (SELECT 1 FROM stops WHERE stops.ticket = jobs.ticket
            AND reason = 'limit' AND resumed_at IS NULL)`,
       ),
     /** Tickets with a final outcome and no public record. */
@@ -290,6 +395,13 @@ export function createPoolStore(storage: SqlStorageHost) {
     /** Count one request before it is sent. The write is on disk before the request leaves the object. */
     countRequest: (source: string, day: number) => countToday(`requests:${source}`, day),
     requests: (source: string, day: number) => read(`requests:${source}:${day}`),
+    winnerRequests: (day: number) => read(`winnerRequests:${day}`),
+    countWinnerRequest(source: string, day: number) {
+      storage.transactionSync(() => {
+        countToday(`requests:${source}`, day);
+        countToday('winnerRequests', day);
+      });
+    },
     /** Reads of the pool that only unused reservations caused. */
     countWatchRead: (day: number) => countToday('watchReads', day),
     watchReads: (day: number) => read(`watchReads:${day}`),

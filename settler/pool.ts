@@ -9,7 +9,8 @@ import { ConfigError, readConfig, readProverCheck, readProverSeed, type Settings
 import { createPoolFeed } from './feed';
 import { connectFeedSocket } from './feed-socket';
 import { createProverCheck } from './prover-check';
-import { createPoolService, drillOf, utcDay } from './service';
+import { createPoolService, drillOf, utcDay, type WinnerRun } from './service';
+import { BASE_TRANSACTION_FEE } from './guard';
 import { createPoolStore } from './store';
 
 const RPC_TIMEOUT_MS = 2_500;
@@ -22,6 +23,8 @@ const limits = {
   maxRebuildsAfterLanding: 1,
   retryDelayMs: 10_000,
   haltedCheckMs: 600_000,
+  // One try makes at most 11 requests, so the 16 of a day stay within REQUESTS_PER_PURCHASE.
+  deferredClaimMs: 5_400_000,
   unsupportedCheckMs: 3_600_000,
 };
 
@@ -50,7 +53,7 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
       return { name, endpoint, options, ...connectRpc(endpoint, options) };
     });
     const { genesisHash, deployment, proverSeed, feePayer, priorityFee, drill } = config;
-    const chain = connectEcvrfChain({
+    const chainOptions: Parameters<typeof connectEcvrfChain>[0] = {
       sources,
       genesisHash,
       deployment,
@@ -66,7 +69,43 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
         ...priorityFee,
         spend: (lamports) => store.spendPriorityFee(utcDay(clock.now()), lamports, priorityFee.dailyLamports),
       },
+    };
+    const chain = connectEcvrfChain(chainOptions);
+    let winnerRun: WinnerRun | null = null;
+    const primary = sources[0];
+    const winnerRpc = connectRpc(primary.endpoint, {
+      timeoutMs: RPC_TIMEOUT_MS,
+      onRequest() {
+        if (!winnerRun) throw new Error('No winner RPC budget');
+        winnerRun.request();
+      },
     });
+    const winnerChain = connectEcvrfChain({
+      ...chainOptions,
+      sources: [{ name: primary.name, connection: winnerRpc.connection }],
+      // Protect the daily priority-fee reserve for critical transactions.
+      priorityFee: { ...priorityFee, unitPrice: 0 },
+    });
+    const sendWinner = winnerChain.send;
+    winnerChain.send = async (attempt, options) => {
+      const balance = await winnerChain.feePayerBalance();
+      const run = winnerRun;
+      if (!run?.maySend(balance, attempt.signature)) return { status: 'unknown', reason: 'budget' };
+      run.invalidateBalance();
+      try {
+        return await sendWinner(attempt, options);
+      } finally {
+        run.invalidateBalance();
+      }
+    };
+    async function withWinnerBudget<T>(run: WinnerRun, action: () => Promise<T>): Promise<T> {
+      winnerRun = run;
+      try {
+        return await action();
+      } finally {
+        winnerRun = null;
+      }
+    }
     const settler = createEcvrfSettler({
       store: store.settlement,
       chain,
@@ -75,6 +114,7 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
       report: log,
       drill: (purchase) => drillOf(store, drill, purchase),
       canSettle: config.issues.length === 0,
+      winnerChain,
     });
     const publish = recordPublisher(this.env.ECVRF_CHECKS);
     const checker = createEcvrfChecker({
@@ -95,13 +135,19 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
         clear: () => this.ctx.storage.deleteAlarm(),
       },
       settler,
+      claims: {
+        advance: (ticket, run) => withWinnerBudget(run, () => settler.advanceClaim(ticket)),
+        advanceRefund: settler.advanceClaim,
+        recover: (run) => withWinnerBudget(run, () => settler.recoverWins(winnerChain.unclaimedWins)),
+        feeLamports: BASE_TRANSACTION_FEE,
+      },
       checkAll: checker.checkAll,
       chain,
       feed: createPoolFeed({
         pool,
         connect: () => connectFeedSocket(sources[0].endpoint, sources[0].options),
         clock,
-        onChange: () => this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now())),
+        onChange: () => this.ctx.waitUntil(this.#service!.notifyPurchase()),
         onTraffic: sources[0].options.onRequest,
         logTraffic: {
           count: () => store.countLogTraffic(utcDay(clock.now())),

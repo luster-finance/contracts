@@ -20,6 +20,8 @@ import {
   UNWATCHED_GAP_MS,
   validReservation,
   WATCHED_GAP_MS,
+  winnerRequestsFit,
+  WINNER_REQUESTS_PER_PASS,
   watchOnSchedule,
 } from './guard';
 import type { PoolStore, StopIncident } from './store';
@@ -49,9 +51,20 @@ const TARGET_AGE_MS = 10 * 60_000;
 /** After a failed read, nothing is read again for new calls this long. For a status it doubles every time. */
 const PAUSE_MS = 3_000;
 const LONGEST_PAUSE_MS = 60_000;
+const DAY_MS = 86_400_000;
+/** Between two passes of one winner's claim. By then a sent payment is final, so one read ends the claim. */
+const CLAIM_INTERVAL_MS = 15_000;
+/** Until winners' claims are tried again after the RPC failed, or the day or a pass left no room. */
+const CLAIM_RETRY_MS = 5 * 60_000;
+/** The same when the balance was too low or the RPC refused the scan. Finding that out costs requests. */
+const CLAIM_LONG_RETRY_MS = 60 * 60_000;
+/** Waits of one ticket whose claim cannot be read. The longest one is that of a refund the buyer cannot take. */
+const UNREAD_CLAIM_WAIT = { first: CLAIM_RETRY_MS, longest: 90 * 60_000 };
+/** Only lost storage hides an unpaid win from the saved claims, and that also loses the time of the scan. */
+const WINNER_SCAN_INTERVAL = 24 * 60 * 60;
 
 /** Budgets start again at midnight UTC. */
-export const utcDay = (now: number) => Math.floor(now / 86_400_000);
+export const utcDay = (now: number) => Math.floor(now / DAY_MS);
 
 /** Structured log lines. Every field is a fixed word, an address, a signature or a number. */
 export type ServiceEvent =
@@ -63,6 +76,7 @@ export type ServiceEvent =
   | { code: 'slow-settlement'; ticket: string; slots: number }
   | { code: 'low-balance'; balance: number; required: number }
   | { code: 'balance-warning'; balance: number }
+  | { code: 'winner-claims-overdue'; count: number; oldestAt: number }
   | { code: 'reservation-limit'; limit: number }
   /** From now on, unused reservations cause fewer reads, and the feed watches the pool. Once a day. */
   | { code: 'watch-saving'; reads: number }
@@ -89,6 +103,14 @@ export type StateFile = {
   writtenAt: number;
 };
 
+export type WinnerRun = {
+  request(): void;
+  maySend(balance: number, signature?: string): boolean;
+  invalidateBalance(): void;
+};
+
+class WinnerBudgetExhausted extends Error {}
+
 type Ports = {
   pool: string;
   store: PoolStore;
@@ -98,6 +120,12 @@ type Ports = {
     advanceAll(head?: string | null): Promise<ReadonlyMap<string, SettlementProgress>>;
     recover(): Promise<boolean>;
     resume(ticket: string): Promise<boolean>;
+  };
+  claims?: {
+    advance(ticket: string, run: WinnerRun): Promise<SettlementProgress | undefined>;
+    advanceRefund(ticket: string): Promise<SettlementProgress>;
+    recover(run: WinnerRun): Promise<boolean>;
+    feeLamports: number;
   };
   checkAll(): Promise<void>;
   chain: {
@@ -151,8 +179,11 @@ export function drillOf(store: PoolStore, drill: Ports['config']['drill'], purch
 }
 
 /** Reservations, automatic stops and passes of one pool, without any Cloudflare API. */
+const isUnread = (progress?: SettlementProgress) =>
+  progress?.status === 'unavailable' || progress?.unread === true;
+
 export function createPoolService(ports: Ports) {
-  const { pool, store, clock, settler, chain, feed, config, report } = ports;
+  const { pool, store, clock, settler, chain, feed, config, report, claims } = ports;
   const seconds = () => Math.floor(clock.now() / 1_000);
   let targetAt = 0;
   let writing = false;
@@ -174,6 +205,86 @@ export function createPoolService(ports: Ports) {
   let slot: { value: number; at: number } | null = null;
   /** `finished` is the number of finished tickets before the read. */
   let balance: { value: number; at: number; finished: number } | null = null;
+  let balanceVersion = 0;
+  let settling = false;
+  let claiming = false;
+  let refunding = false;
+  let alarmWrites = Promise.resolve();
+
+  function claimWakeAt() {
+    if (!claims) return null;
+    const now = clock.now();
+    const winners = store.claimQueue(now, 'pending');
+    const refunds = store.claimQueue(now, 'deferred_zero_balance');
+    const retry = store.number('winnerRetryAt');
+    const scan = (store.number('winnerScannedAt') + WINNER_SCAN_INTERVAL) * 1_000;
+    const reportAt =
+      winners.oldest === null
+        ? Infinity
+        : Math.max(winners.oldest + 2 * DAY_MS + 1, (store.number('winnerBacklogDay') + 1) * DAY_MS);
+    return Math.min(
+      claiming || settling ? Infinity : Math.max(Math.min(winners.next ?? Infinity, scan), retry),
+      refunding ? Infinity : (refunds.next ?? Infinity),
+      reportAt,
+    );
+  }
+
+  function saveSettlementAlarm(at: number) {
+    store.setNumber('settlementWakeAt', at);
+    store.setNumber('settlementWakeFor', store.number('watchUntil'));
+    store.setNumber('claimScheduleReady', 1);
+  }
+
+  /**
+   * Whether the alarm is, or may be, for a purchase. The previous version knows only the physical alarm. When
+   * it ran in between, its reservations and purchases are not covered by the time saved here.
+   */
+  function settlementDue() {
+    const at = store.number('settlementWakeAt');
+    return (
+      !store.number('claimScheduleReady') ||
+      (at > 0 && at <= clock.now()) ||
+      store.number('settlementWakeFor') !== store.number('watchUntil') ||
+      (at === 0 && accepted())
+    );
+  }
+
+  async function restoreSettlementAlarm() {
+    if (store.number('claimScheduleReady')) return;
+    const at = await ports.alarm.next();
+    if (!store.number('claimScheduleReady')) saveSettlementAlarm(at ?? 0);
+  }
+
+  // Only the physical alarm is shared. A claim-only wake does not run purchase polling.
+  function syncAlarm() {
+    const write = alarmWrites
+      .catch(() => {})
+      .then(async () => {
+        await restoreSettlementAlarm();
+        const next = Math.min(store.number('settlementWakeAt') || Infinity, claimWakeAt() ?? Infinity);
+        if (Number.isFinite(next)) await ports.alarm.set(Math.max(clock.now(), next));
+        else await ports.alarm.clear();
+      });
+    alarmWrites = write;
+    return write;
+  }
+
+  const settlementAlarm: Alarm = claims
+    ? {
+        next: async () => {
+          await restoreSettlementAlarm();
+          return store.number('settlementWakeAt') || null;
+        },
+        set: async (at) => {
+          saveSettlementAlarm(at);
+          await syncAlarm();
+        },
+        clear: async () => {
+          saveSettlementAlarm(0);
+          await syncAlarm();
+        },
+      }
+    : ports.alarm;
 
   if (store.number('readsFingerprint') !== config.fingerprint) {
     for (const name of ['targetAt', 'balanceAt', 'slotAt', 'statusFailures', 'statusRetryAt'] as const)
@@ -186,7 +297,7 @@ export function createPoolService(ports: Ports) {
     // An accepted purchase is sent again every three seconds.
     intervalMs: () => (!accepted() && watchGap() === WATCHED_GAP_MS ? WATCHED_INTERVAL_MS : INTERVAL_MS),
     slowIntervalMs: SLOW_INTERVAL_MS,
-    alarm: ports.alarm,
+    alarm: settlementAlarm,
     store: {
       watchUntil: async () => store.number('watchUntil'),
       async extendWatch(until) {
@@ -405,8 +516,129 @@ export function createPoolService(ports: Ports) {
 
   const openPurchases = (except?: string) => ({
     reservations: store.countReservations(seconds(), except),
-    unfinished: store.countUnfinished(),
+    unfinished: store.countUnfinished() + (claims ? store.countDeferredRefunds() : 0),
   });
+
+  function invalidateBalance() {
+    balanceVersion++;
+    balance = null;
+    store.setNumber('balanceAt', 0);
+  }
+
+  function advanceClaims() {
+    if (!claims) return;
+    const now = clock.now();
+    const day = utcDay(now);
+    const winner = store.claimQueue(now, 'pending');
+    if (
+      winner.oldest !== null &&
+      now - winner.oldest > 2 * DAY_MS &&
+      store.number('winnerBacklogDay') < day
+    ) {
+      store.setNumber('winnerBacklogDay', day);
+      report({ code: 'winner-claims-overdue', count: winner.n, oldestAt: winner.oldest });
+    }
+
+    const refund = !refunding && store.nextDueClaim(now, 'deferred_zero_balance');
+    if (refund) {
+      refunding = true;
+      ports.background(
+        (async () => {
+          try {
+            if (isUnread(await claims.advanceRefund(refund)))
+              store.backOffClaim(refund, clock.now(), UNREAD_CLAIM_WAIT);
+            else store.delayClaim(refund, clock.now() + INTERVAL_MS);
+            await judge();
+            flushState();
+          } finally {
+            refunding = false;
+            await syncAlarm();
+          }
+        })(),
+      );
+    }
+
+    if (settling || claiming || now < store.number('winnerRetryAt')) return;
+    const ticket = store.nextDueClaim(now, 'pending');
+    const scan = seconds() >= store.number('winnerScannedAt') + WINNER_SCAN_INTERVAL;
+    if (!ticket && !scan) return;
+    const source = ports.sources[0];
+    let remaining = WINNER_REQUESTS_PER_PASS;
+    let blocked = false;
+    let retryMs = CLAIM_RETRY_MS;
+    const fits = () =>
+      utcDay(clock.now()) === day &&
+      !ports.limited() &&
+      winnerRequestsFit(
+        store.requests(source, day),
+        store.winnerRequests(day),
+        remaining,
+        config.dailyRequests,
+        openPurchases().unfinished,
+        clock.now(),
+      );
+    const retry = () => store.setNumber('winnerRetryAt', Math.min(clock.now() + retryMs, (day + 1) * DAY_MS));
+    if (!fits()) {
+      retry();
+      return;
+    }
+    const run: WinnerRun = {
+      request() {
+        if (!remaining || !fits()) {
+          blocked = true;
+          throw new WinnerBudgetExhausted();
+        }
+        remaining--;
+        store.countWinnerRequest(source, day);
+      },
+      maySend(value, signature) {
+        const critical = { ...openPurchases(), reservations: Infinity };
+        const fees = store.pendingWinnerFees(ticket) + 1;
+        const funded = value >= requiredBalance(critical) + fees * claims.feeLamports;
+        if (!funded) retryMs = CLAIM_LONG_RETRY_MS;
+        // A purchase pass goes first, and it takes a moment.
+        else if (settling) retryMs = CLAIM_INTERVAL_MS;
+        const allowed =
+          !settling &&
+          !!remaining &&
+          fits() &&
+          funded &&
+          (!signature || (!!ticket && store.reserveWinnerFee(ticket, signature)));
+        blocked ||= !allowed;
+        return allowed;
+      },
+      invalidateBalance,
+    };
+    claiming = true;
+    ports.background(
+      (async () => {
+        try {
+          if (ticket) {
+            const unread = isUnread(await claims.advance(ticket, run));
+            // A pass that ran out of requests says nothing about its ticket.
+            if (unread && !blocked) store.backOffClaim(ticket, clock.now(), UNREAD_CLAIM_WAIT);
+            else store.delayClaim(ticket, clock.now() + CLAIM_INTERVAL_MS, { read: !unread });
+            // An RPC that does not answer would otherwise use up the day's requests within minutes.
+            blocked ||= unread;
+          } else if (await claims.recover(run)) {
+            store.setNumber('winnerScannedAt', seconds());
+          } else {
+            // Without `blocked` the RPC refused the scan. Otherwise the found tickets exceed one pass.
+            if (!blocked) retryMs = CLAIM_LONG_RETRY_MS;
+            blocked = true;
+          }
+        } catch (error) {
+          blocked = true;
+          if (!(error instanceof WinnerBudgetExhausted))
+            report({ code: 'pass-failed', reason: failureReason(error) });
+        } finally {
+          if (blocked) retry();
+          claiming = false;
+          await syncAlarm();
+        }
+      })(),
+    );
+  }
 
   /** Whether the day's requests can carry one more purchase. Accepted ones continue either way. */
   function requestsFit(except?: string) {
@@ -445,7 +677,8 @@ export function createPoolService(ports: Ports) {
 
   /** A pool without enough balance opens again by itself, so it is not an incident. */
   function lowFunds(value: number, except?: string): Stop | null {
-    const required = requiredBalance(openPurchases(except));
+    const required =
+      requiredBalance(openPurchases(except)) + (claims ? store.pendingWinnerFees() * claims.feeLamports : 0);
     if (value >= required) {
       store.setNumber('fundsSince', 0);
       return null;
@@ -476,7 +709,9 @@ export function createPoolService(ports: Ports) {
   const readBalance = shared(async () => {
     const at = clock.now();
     const finished = store.countFinished();
+    const version = balanceVersion;
     const value = await chain.feePayerBalance();
+    if (version !== balanceVersion) return;
     balance = { value, at, finished };
     store.setNumber('balanceValue', value);
     store.setNumber('balanceFinished', finished);
@@ -612,18 +847,30 @@ export function createPoolService(ports: Ports) {
 
   return {
     ...api,
+    notifyPurchase: () => settlementAlarm.set(clock.now()),
     /** One alarm. The watch sets the next one before anything can fail. */
     async wake() {
-      await watch.wake();
+      if (!claims) await watch.wake();
+      else if (!settling && settlementDue()) {
+        settling = true;
+        try {
+          await watch.wake();
+        } finally {
+          settling = false;
+        }
+      }
       // News that arrived after the read of this pass has set the alarm, but the end of the pass can replace it.
       const seen = feed.state();
       if (!accepted() && seen && hasNews(seen, poolReadAt)) await watch.soon();
+      advanceClaims();
+      if (claims) await syncAlarm();
     },
     /** Restart a pool whose alarm or saved state was lost, and apply a new configuration. */
     async kick() {
       await watch.start();
       await applyConfig();
       flushState();
+      if (claims) await syncAlarm();
     },
   };
 }

@@ -1,6 +1,6 @@
 # Settlement worker
 
-`luster-settler` settles fixed-pool purchases paid in SOL. Web reserves each purchase through a Service Binding before it signs the quote. The worker has no route, no `workers.dev` address and no preview URL. [File map](STRUCTURE.md#fixed-pool-settlement-off-chain)
+`luster-settler` settles fixed-pool purchases paid in SOL and sends the principal of finalized wins to the treasury recorded in each ticket. Web reserves each purchase through a Service Binding before it signs the quote. The worker has no route, no `workers.dev` address and no preview URL. [File map](STRUCTURE.md#fixed-pool-settlement-off-chain)
 
 Everyone can request a quote, so unused reservations must not close the pool. [What reservations hold back](#what-reservations-hold-back) lists the limits that remain.
 
@@ -46,7 +46,7 @@ The contract accepts a purchase only after the previous one was settled or refun
 - **Required balance:** 329,600 + the smaller of 30,000 × (open reservations + 1) and 285,000 + 30,000 × unfinished tickets.
 - **Required requests:** the smaller of 200 × (open reservations + 1) and 2,750, + 200 × unfinished tickets.
 
-One settled purchase makes 49 requests, counted in [settlement.harness.ts](../settler/settlement.harness.ts) with a lost send and the reads of a start.
+One settled purchase makes 50 requests, counted in [settlement.harness.ts](../settler/settlement.harness.ts) with a lost send and the reads of a start. One of them reads the transaction of the winner's claim for the public record. The claim itself [counts separately](#winner-proceeds).
 
 **Condition.** A slot takes at least 188 ms. A refund then occupies the pool for at least six passes and costs at most six transactions, so it is never dearer for its time than settlements. Devnet has about 250 ms. On a cluster with shorter slots, raise the reserve first. [worst-case.test.ts](../settler/worst-case.test.ts) runs the real settler against settlements, failures and refunds in several orders. It passes at 188, 250 and 400 ms. At 100 ms, refunds cost more than the reserve.
 
@@ -58,7 +58,7 @@ One settled purchase makes 49 requests, counted in [settlement.harness.ts](../se
 | Refunded without a landed settlement | 10,000, for the refund and the claim |
 | Most expensive                       | 30,000, for two transactions each    |
 
-A settlement that expires without a readable status counts as paid. After two, only the refund follows. A refund or claim that expires is always repeated, because lost sends alone must not hold back the buyer's money. Its fees stay limited: the contract allows a refund while the ticket is pending and a claim while it is unclaimed. One that passed its preflight therefore fails on chain only after another one succeeded, and then nothing is repeated.
+A settlement that expires without a readable status counts as paid. After two, only the refund follows. A refund or buyer claim that expires is repeated, because lost sends alone must not hold back the buyer's money. The contract allows a refund while the ticket is pending and a claim while it is unclaimed. If another sender finishes first, the worker observes the completed state.
 
 **Remaining risk.** If the RPC keeps reporting a false preflight, the transactions fail on chain and their status stays unreadable, each repeat costs a fee. The wait between them doubles from 10 seconds to 10 minutes, so this costs up to 65,000 lamports in the first hour and 710,000 in 24 hours, by calculation. The 500,000 lamports above the minimum would last about 17 hours. This is accepted on Devnet: nothing is paid twice, new purchases are refused meanwhile, and anyone can send the refund and the claim. Decide again before another cluster.
 
@@ -151,6 +151,48 @@ To change the limit, edit `RPC_DAILY_REQUESTS` and run `W deploy`. Below 2,750 t
 | Reservations without a gap, all day | about 4,200 a day together with the first two rows. Up to about 300 more if they come in groups with pauses. About 7,000 if the feed never connects |
 
 These are calculated, except for the counts of one settlement and one refund. On the deployed worker, an hour with one unused reservation every 100 seconds took 1,262 requests, and one purchase 76 to 84. Both were measured on 2026-12-23 with the version before LUS-184. The limit is therefore reached by about (limit − 430) ÷ 95 separate purchases.
+
+#### Winner proceeds
+
+When a settlement is final, the worker sends one `ClaimPayment` for the ticket. The proceeds go to the treasury that the ticket saved at its purchase, also after the configured treasury has changed. If somebody else claimed first, the finalized ticket ends the work.
+
+A purchase and a refund always come first. A winner's claim waits in its own queue with its own alarm time, and does not count as an unfinished purchase. The worker sends it only if all of these hold:
+
+- **Requests of the day.** The requests used so far + 8 for this pass + 2,750 for reservations + 200 for each unfinished purchase or waiting refund + 9,847 × the rest of the UTC day fit into the 10,000. The 9,847 are the largest day in [the table below](#unused-reservations): pauses, 48 purchases, feed refused.
+- **Requests for winners.** All their claims, repeats, checks and scans take at most 180 requests in one UTC day.
+- **Balance.** The fee payer keeps 329,600 + 285,000 + 30,000 for each unfinished purchase or waiting refund after the fee of 5,000. For one claim that is 619,600 lamports. Each other claim whose sent transaction may still charge its fee adds 5,000.
+- **One at a time.** The transaction of the previous claim has ended, or could not be read.
+
+**No claim is sent in the first hours of a UTC day.** The first condition holds back requests for the rest of the day, so claims move to its later part. With `r` requests used and `u` unfinished purchases or waiting refunds, the first one can go 24 × (2,605 + `r` + 200 × `u`) ÷ 9,847 hours after midnight UTC:
+
+| Used so far, nothing unfinished | First claim at the earliest |
+| --- | --- |
+| 0 | 6:21 UTC, 15:21 JST |
+| 1,000 | 8:48 UTC, 17:48 JST |
+| 2,000 | 11:14 UTC, 20:14 JST |
+| 48 purchases evenly spread, in the 24-hour model | 20:04 UTC, 5:04 JST |
+
+Only when there is room does a claim follow its purchase within 8 to 15 seconds, against the target of 60. The 9 seconds measured in [settlement.harness.ts](../settler/settlement.harness.ts) used `RPC_DAILY_REQUESTS=13000`, so that there is room at every hour. The running worker has 10,000.
+
+| Winner's claim | Requests |
+| --- | --- |
+| Right after its settlement | 5: genesis hash, blockhash, balance, send, and the ticket 15 seconds later. Counted in [settlement.harness.ts](../settler/settlement.harness.ts). The genesis hash is read once for each process. |
+| Saved by an earlier process or version | 6, because the ticket is read first. Calculated, like the rows below. |
+| Not final after 15 seconds | 3 more for each check, and 2 to send it again |
+| Scan for wins that no saved state knows | 1 a day |
+
+With nine unpaid wins at the start, the 24-hour model gives:
+
+| Day | Purchases accepted, without and with claims | Requests, without and with claims | Wins paid | Requests for winners |
+| --- | --- | --- | --- | --- |
+| ten, 48 purchases, evenly spread | 48, 48 | 6695, 6886 | 41 | 174 |
+| bursts, 48 purchases in the last hour of the UTC day | 48, 48 | 7003, 7166 | 41 | 174 |
+| pauses, 48 purchases, feed refused | 35, 35 | 9847, 9847 | 0 | 0 |
+| a quiet day after the previous one | - | - | 29 | 174 |
+
+On a full day nothing is paid, and the wins wait. They are paid in the order of their purchases once a day has room. Without room, or when the RPC fails, the worker looks again after five minutes. A win that cannot be read waits by itself for five minutes, then twice as long each time, up to 90 minutes. The wins whose last read did not fail go first, so each one that cannot be read holds them back by five minutes at first, and 18 of them by 90. With too little balance, or when the RPC refuses the scan, it looks again after an hour. A claim that fails is logged as `failed` and tried again after 10 seconds, then after twice the time, up to six hours. It never stops the pool. When the oldest win has waited for more than 48 hours, `winner-claims-overdue` with `count` and `oldestAt` appears once a UTC day. Anyone can send `ClaimPayment` by hand meanwhile.
+
+**A refund that the buyer's account refuses.** An empty account cannot receive a principal below the rent-exempt minimum. If a claim fails with `InsufficientFundsForRent` and the error names the buyer's account, the worker logs `refund-claim-deferred` and tries again every 90 minutes. It counts no failure and adds no `limit` stop. The `refunded` stop of the refund itself stays as before. `RESUME_STOP` ends it, and the refund keeps waiting without another stop. If the error names another account or none, it counts as a failure as before. The limit of 180 requests does not apply to refunds. While the RPC fails, the same waits of five to 90 minutes apply, so two hours without the RPC cost at most 55 requests for each refund.
 
 #### Unused reservations
 
@@ -300,7 +342,7 @@ A cron change reaches every location within 15 minutes, and the cron runs every 
 
 ## Replace the running version
 
-This version replaces the one of `caef77b` or `dfed09c` on the same storage. Secrets, the registration and the balance stay. Do this before everyone can request a quote, and [check the feed](#check-the-feed) before step 3.
+This version replaces the one of `caef77b`, `dfed09c` or `e60998a` on the same storage. Wins that they settled without a claim are queued at the first start, and their settlements and records are not repeated. Secrets, the registration and the balance stay. Do this before everyone can request a quote, and [check the feed](#check-the-feed) before step 3.
 
 1. Check [settler/wrangler.jsonc](../settler/wrangler.jsonc) in the checkout that you deploy from. A deployment replaces every setting of the running worker with this file.
    - `ECVRF_DEPLOYMENT_ID`, `ECVRF_PUBLIC_KEY` and `SETTLER_FEE_PAYER_ADDRESS` are not empty, and equal the registered values and the address of the fee payer. **With an empty value the worker refuses reservations, and purchases that were already accepted are refunded instead of settled.**
@@ -310,8 +352,9 @@ This version replaces the one of `caef77b` or `dfed09c` on the same storage. Sec
 4. Make two test purchases, the second one within 120 seconds of the first, while its reservation still counts. A quote of web lasts 90 seconds, and its reservation 30 seconds longer. Both are settled within 48 slots, as in step 13 above, and their records are published.
 5. As the last step, rehearse one refund with a new number in [`REFUND_DRILL`](#refund-drill) and `D`, because the repeats of refunds and claims have changed. The ticket is refunded and claimed once each, and the pool stops with `refunded`. Then empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and run `D`. `status` answers `open`.
 6. Check the feed once. Keep one reservation open without buying, with a new quote every 100 seconds. With `h` hours since midnight UTC, `watch-saving` appears after about (200 + 120 × `h`) ÷ 18 minutes, so shortly after midnight UTC it is about 11 minutes. `feed-open` follows within ten seconds. If `feed-lost` with `transport` follows instead, the pool still works, with the limits of [the rows without a feed](#unused-reservations). Then make one purchase. It is settled within 48 slots.
+7. Confirm one claim, not before [the time that the requests of the day allow](#winner-proceeds): 6:21 UTC (15:21 JST) at the earliest, 8:48 UTC (17:48 JST) after 1,000 requests, 11:14 UTC (20:14 JST) after 2,000. Until then an unpaid win is no fault. From then on the oldest win is paid first, and its finalized ticket shows `claimed`. If the day has no room, look again on the next one. `winner-claims-overdue` reports a win that has waited for more than 48 hours.
 
-**To go back,** run `D` from the checkout of the version before, with its own `settler/wrangler.jsonc` and the present values. The tables are the same. The new version only adds the entries `watchReads:<day>`, `logTraffic:<day>` and `savingDay` to `numbers`, which the older ones ignore. Open purchases, reservations, stops and the count of the day continue.
+**To go back,** run `D` from the checkout of the version before, with its own `settler/wrangler.jsonc` and the present values. The new version only adds the columns `claim_state`, `claim_at`, `claim_since`, `claim_fee` and `claim_failures` to `jobs`, and entries to `numbers`. The older ones ignore both. Open purchases, reservations, stops and the count of the day continue. The version before sends no winner's claim, and it tries a waiting refund again as an ordinary claim. When this version returns, it queues the wins that were settled meanwhile. A payment that is final stays final.
 
 #### Check the feed
 
@@ -366,7 +409,7 @@ The request limit is not an incident. It appears as `requestLimitSince` in the s
 2. Set `MANUAL_STOP` to `1`, empty `REFUND_DRILL` and run `D`.
 3. Compare the copy with the chain before you end the manual stop.
 
-The worker finds pending purchases and unclaimed refunds on chain. It does not look for settled draws without a record. While only a record is missing, the second RPC is read once a minute, so an unreadable one can stay unread in the 512 slots.
+The worker finds pending purchases, unclaimed refunds and unclaimed fixed-pool SOL wins on chain. It does not look for settled draws without a record. A win that it finds this way is only paid, and gets no new record. While only a record is missing, the second RPC is read once a minute, so an unreadable one can stay unread in the 512 slots.
 
 `MANUAL_STOP` set to `1` stops reservations until it is empty again. An automatic stop stays in place either way.
 

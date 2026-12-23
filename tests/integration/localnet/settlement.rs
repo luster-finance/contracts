@@ -51,6 +51,20 @@ pub fn claim(
         .ata(receipt)
         .map(|ata| net.account(ata, "confirmed").lamports);
     let claim = claim_ix(net, ticket.pool, receipt, currency, recipient);
+    if currency.program().is_none() {
+        let wrong = if refunded { net.treasury } else { net.buyer() };
+        let rejected = net.reject(
+            &net.admin,
+            &[],
+            &[claim_ix(net, ticket.pool, receipt, currency, wrong)],
+            1,
+            InventoryError::InvalidPayment.into(),
+            &[ticket.pool, receipt, net.buyer(), net.treasury],
+        );
+        assert!(rejected.meta["logMessages"]
+            .to_string()
+            .contains("Error Code: InvalidPayment."));
+    }
     let built = net.sdk(
         "claim ticket",
         json!({"receipt":receipt.to_string()}),
@@ -98,6 +112,11 @@ pub fn claim(
     let rejected = net.reject(&net.admin, &[], &[claim], 1, code, &watched);
     let failed = net.transaction(&rejected.signature, "finalized");
     assert_eq!(failed.meta["err"], rejected.meta["err"]);
+    if currency.program().is_none() {
+        assert!(failed.meta["logMessages"]
+            .to_string()
+            .contains("Error Code: InvalidState."));
+    }
     tx.report(if refunded { "principal refund" } else { "proceeds claim" }, json!({
         "receipt":receipt.to_string(), "mint":currency.mint().to_string(), "recipient":recipient.to_string(),
         "principal":ticket.amount, "balance_before":before, "balance_after":after, "returned_ata_rent":escrow_rent, "escrow":currency.ata(receipt).map(|p|p.to_string()),

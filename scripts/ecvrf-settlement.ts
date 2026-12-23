@@ -1,6 +1,7 @@
 import type { EcvrfAdmission } from '../client/gacha.mjs';
 
 export type Purpose = 'settle' | 'refund' | 'claim';
+export type ClaimState = 'pending' | 'done' | 'deferred_zero_balance';
 
 /** A signed transaction with what a restarted worker needs to repeat or give up on it. */
 export type SignedTransaction = {
@@ -9,13 +10,15 @@ export type SignedTransaction = {
   transaction: string;
   lastValidBlockHeight: number;
   minContextSlot: number;
+  /** Index of the buyer in a claim's signed message. Used to attribute a rent failure. */
+  buyerIndex?: number;
 };
 
 export type Attempt = SignedTransaction & {
   purpose: Purpose;
   preflightPassed: boolean;
   /** The RPC refused the transaction at `slot`. `maybeSent` marks an earlier send of unknown outcome. */
-  rejected: { reason: string; slot: number; maybeSent: boolean } | null;
+  rejected: { reason: string; slot: number; maybeSent: boolean; rentAccountIndex?: number } | null;
 };
 
 export type PastAttempt = {
@@ -64,6 +67,8 @@ export type SettlementJob = {
   outcome: 'settled' | 'refunded' | null;
   /** Delivered, or refunded with the principal claimed. */
   finished: boolean;
+  /** Independent of delivery. Older jobs can have finished without recording a winner's claim. */
+  claimState?: ClaimState;
 };
 
 export type SettlementLimits = {
@@ -75,14 +80,25 @@ export type SettlementLimits = {
   retryDelayMs: number;
   /** How often a stopped refund or claim is read again, and the longest wait after an expired one. */
   haltedCheckMs: number;
+  /** How often a refund claim that the buyer's empty account refuses is tried again. */
+  deferredClaimMs: number;
   /** How often an unsupported ticket is read and reported again. */
   unsupportedCheckMs: number;
 };
 
-export type TicketView = { slot: number; state: 'pending' | 'settled' | 'refunded'; claimed: boolean };
-export type SignatureView = { slot: number; error: string | null };
+export type TicketView = {
+  slot: number;
+  state: 'pending' | 'settled' | 'refunded';
+  claimed: boolean;
+  /** Present for a fixed SOL ticket read by the relayer. */
+  treasury?: string;
+};
+export type SignatureView = { slot: number; error: string | null; rentAccountIndex?: number };
 
-/** One reading of the chain. The caller reads the block height first, then statuses, then the ticket. */
+/**
+ * One reading of the chain. The caller reads the block height first, then statuses, then the ticket. A
+ * winner's claim reads the ticket first, and the rest only while it is unpaid.
+ */
 export type ChainView = {
   now: number;
   finalizedBlockHeight: number;
@@ -95,6 +111,7 @@ export type ChainView = {
 export type SettlementEvent =
   | { code: 'failed' | 'halted'; ticket: string; purpose: Purpose; reason: string; signature?: string }
   | { code: 'expired'; ticket: string; purpose: Purpose; signature: string }
+  | { code: 'refund-claim-deferred'; ticket: string; reason: 'InsufficientFundsForRent' }
   | { code: 'unsupported' | 'unavailable'; ticket: string; reason: string }
   | { code: 'refund-drill'; ticket: string; drill: number }
   | { code: 'withheld'; ticket: string; reason: string }
@@ -112,6 +129,8 @@ export type Plan = { job: SettlementJob; action: Action; events: SettlementEvent
 
 /** `getSignatureStatuses` accepts 256 signatures. A refund can expire many times in a long outage. */
 const PAST_ATTEMPTS = 100;
+/** The longest wait after failed claims of one win, so that it leaves the day's requests to the others. */
+const LONGEST_WIN_WAIT_MS = 6 * 3_600_000;
 const unusableSlotHash = new Set([
   'WrongProof',
   'InvalidProof',
@@ -138,7 +157,7 @@ export function newJob(purchase: Purchase, drill: number | null = null): Settlem
   };
 }
 
-/** Count one failure of a purpose, and stop the purpose when either limit is reached. */
+/** Count one failure and stop critical work when either limit is reached. */
 export function countFailure(
   job: SettlementJob,
   {
@@ -146,17 +165,33 @@ export function countFailure(
     reason,
     charged,
     signature,
-  }: { purpose: Purpose; reason: string; charged: boolean; signature?: string },
+    buyerRent,
+  }: { purpose: Purpose; reason: string; charged: boolean; signature?: string; buyerRent?: boolean },
   now: number,
   limits: SettlementLimits,
 ): { job: SettlementJob; events: SettlementEvent[] } {
+  const { ticket } = job;
+  if (
+    purpose === 'claim' &&
+    job.outcome === 'refunded' &&
+    buyerRent &&
+    reason === 'InsufficientFundsForRent'
+  ) {
+    return {
+      job: { ...job, claimState: 'deferred_zero_balance', retryAt: now + limits.deferredClaimMs },
+      events: [{ code: 'refund-claim-deferred', ticket, reason }],
+    };
+  }
   const before = job.failures[purpose] ?? { reasons: {}, charged: 0, halted: null };
   const reasons = { ...before.reasons, [reason]: (before.reasons[reason] ?? 0) + 1 };
   const total = Object.values(reasons).reduce((sum, n) => sum + n, 0);
   const paid = before.charged + Number(charged);
+  const winClaim = purpose === 'claim' && job.outcome === 'settled';
   const halted =
-    reasons[reason] >= limits.maxSameFailures || paid > limits.maxRebuildsAfterLanding ? reason : null;
-  const { ticket } = job;
+    !winClaim && (reasons[reason] >= limits.maxSameFailures || paid > limits.maxRebuildsAfterLanding)
+      ? reason
+      : null;
+  const delay = limits.retryDelayMs * 2 ** (total - 1);
   const events: SettlementEvent[] = [
     { code: 'failed', ticket, purpose, reason, ...(signature && { signature }) },
   ];
@@ -164,9 +199,10 @@ export function countFailure(
   return {
     job: {
       ...job,
+      ...(job.claimState === 'deferred_zero_balance' && { claimState: undefined }),
       failures: { ...job.failures, [purpose]: { reasons, charged: paid, halted } },
       // A settlement has no time to wait before its deadline.
-      retryAt: purpose === 'settle' ? 0 : now + limits.retryDelayMs * 2 ** (total - 1),
+      retryAt: purpose === 'settle' ? 0 : now + (winClaim ? Math.min(delay, LONGEST_WIN_WAIT_MS) : delay),
     },
     events,
   };
@@ -194,7 +230,7 @@ export function planSettlement(
   saved: SettlementJob,
   view: ChainView,
   limits: SettlementLimits,
-  canSettle = true,
+  { canSettle = true, claim = false } = {},
 ): Plan {
   const { ticket, statuses, now } = view;
   const deadline = saved.purchase.deadlineSlot;
@@ -204,16 +240,17 @@ export function planSettlement(
 
   // From a finalized block at the deadline on, the contract refuses every later settlement.
   const current: Purpose =
-    ticket.state === 'refunded' ? 'claim' : ticket.slot >= deadline ? 'refund' : 'settle';
+    ticket.state !== 'pending' ? 'claim' : ticket.slot >= deadline ? 'refund' : 'settle';
   const stale = ticket.slot < job.finalizedSlot;
+  if (claim && (stale || ticket.state !== job.outcome)) return plan({ do: 'wait', for: 'finality' });
   const purpose = stale && job.attempt ? job.attempt.purpose : current;
-  const finished = ticket.state === 'settled' || (ticket.state === 'refunded' && ticket.claimed);
+  const finished = ticket.state !== 'pending' && (ticket.claimed || (ticket.state === 'settled' && !claim));
   if (job.attempt && (finished || job.attempt.purpose !== purpose))
     job = closeAttempt(job, statuses.get(job.attempt.signature)?.error === null ? 'landed' : 'superseded');
   if (ticket.state !== 'pending' && job.outcome !== ticket.state)
     job = { ...job, outcome: ticket.state, finalizedSlot: ticket.slot, retryAt: 0 };
   if (finished) {
-    job = { ...job, finished: true };
+    job = { ...job, finished: true, claimState: ticket.claimed ? 'done' : 'pending', retryAt: 0 };
     return plan({ do: 'done' });
   }
 
@@ -226,18 +263,34 @@ export function planSettlement(
   if (attempt) {
     const status = statuses.get(attempt.signature);
     const failure = status
-      ? { end: 'failed' as const, reason: status.error!, slot: status.slot, charged: true }
+      ? {
+          end: 'failed' as const,
+          reason: status.error!,
+          slot: status.slot,
+          charged: true,
+          rentAccountIndex: status.rentAccountIndex,
+        }
       : attempt.rejected && {
           end: 'rejected' as const,
           reason: attempt.rejected.reason,
           slot: attempt.rejected.slot,
           charged: attempt.rejected.maybeSent,
+          rentAccountIndex: attempt.rejected.rentAccountIndex,
         };
     if (failure) {
       // The finalized ticket must already reflect the slot that the failure was observed in.
       if (ticket.slot < failure.slot) return plan({ do: 'wait', for: 'finality' });
       job = closeAttempt(job, failure.end, failure.reason);
-      const counted = countFailure(job, { purpose, signature: attempt.signature, ...failure }, now, limits);
+      const buyerRent =
+        attempt.buyerIndex !== undefined &&
+        attempt.buyerIndex > 0 &&
+        attempt.buyerIndex === failure.rentAccountIndex;
+      const counted = countFailure(
+        job,
+        { purpose, signature: attempt.signature, ...failure, buyerRent },
+        now,
+        limits,
+      );
       job = counted.job;
       events.push(...counted.events);
     } else if (view.finalizedBlockHeight > attempt.lastValidBlockHeight) {
