@@ -776,21 +776,23 @@ mod request_expiry_tests {
     use super::*;
 
     #[test]
-    fn timed_request_has_one_hour_of_quote_validity() {
+    fn timed_request_matches_the_quote_and_has_one_hour_of_validity() {
         const NOW: i64 = 2_000_000_000;
         let mut request_id = [5; 16];
         let mut quote = [0; payments::QUOTE_LEN];
-        for (expiry, time, expected) in [
-            (NOW + 3_600, NOW, None),
-            (NOW + 3_601, NOW, Some("QuoteTtlTooLong")),
+        for (prefix, expiry, time, expected) in [
+            (NOW + 3_600, NOW + 3_600, NOW, None),
+            (NOW + 3_601, NOW + 3_601, NOW, Some("QuoteTtlTooLong")),
+            (NOW + 3_599, NOW + 3_600, NOW, Some("InvalidRequestId")),
             // A pre-update ID one second outside the one-hour window stays unavailable.
             (
+                NOW + 3_153_600_000,
                 NOW + 3_153_600_000,
                 NOW + 3_153_600_000 - 3_601,
                 Some("QuoteTtlTooLong"),
             ),
         ] {
-            request_id[..8].copy_from_slice(&expiry.to_le_bytes());
+            request_id[..8].copy_from_slice(&prefix.to_le_bytes());
             quote[144..152].copy_from_slice(&expiry.to_le_bytes());
             let actual = validate_request_expiry(request_id, &quote, time);
             if let Some(name) = expected {
