@@ -12,11 +12,11 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 | `scripts/` | TypeScript operator commands, client generation, and the local validator lifecycle. |
 | `tests/unit/`, `tests/integration/`, `tests/e2e/` | Offline SDK tests, Rust LiteSVM and gacha localnet transactions, live SDK builder checks, and TypeScript marketplace localnet transactions. [Commands and coverage by instruction](CONTRACT-TESTS.md) |
 
-Fixed and weighted draws both use the [ECVRF purchase route](LUS-97-design.md) in [ecvrf.rs](../programs/gacha/src/ecvrf.rs). The [reference prover](../scripts/ecvrf-prover.ts) consumes finalized admissions. The [settlement modules](#fixed-pool-settlement-off-chain) deliver, refund and claim fixed purchases paid in SOL. The indexer projects the versioned purchase and delivery proof.
+Fixed and weighted draws both use the [ECVRF purchase route](LUS-97-design.md) in [ecvrf.rs](../programs/gacha/src/ecvrf.rs). The [reference prover](../scripts/ecvrf-prover.ts) consumes finalized admissions and waits for the bank hash of the admission slot. The [settlement modules](#fixed-pool-settlement-off-chain) deliver, refund and claim fixed purchases paid in SOL. The indexer projects the versioned purchase and delivery proof.
 
 ## Inventory settlement
 
-`settle_ecvrf` in [ecvrf.rs](../programs/gacha/src/ecvrf.rs) verifies the proof for both pool kinds. A fixed draw must be the queue head and deliver the selected asset PDA. A weighted draw must be the machine's pending ticket and deliver the registered prize through [tickets.rs](../programs/gacha/src/tickets.rs), which also owns claims, buyback and withdrawal. Any payer can deliver the prize to the buyer on the ticket.
+`settle_ecvrf` in [ecvrf.rs](../programs/gacha/src/ecvrf.rs) reads the admission slot's bank hash from the runtime and verifies the proof for both pool kinds. A fixed draw must be the queue head and deliver the selected asset PDA. A weighted draw must be the machine's pending ticket and deliver the registered prize through [tickets.rs](../programs/gacha/src/tickets.rs), which also owns claims, buyback and withdrawal. Any payer can deliver the prize to the buyer on the ticket.
 
 - [selection.rs](../programs/gacha/src/selection.rs) maps the 32-byte selection seed to a live fixed serial or a weighted tier and occupied position.
 - [custody.rs](../programs/gacha/src/custody.rs) transfers Core prizes with the fixed pool or machine PDA signature.
@@ -51,9 +51,30 @@ A new transaction is built only after preflight explicitly fails, after a landed
 - [Signed payments and quote configuration](../client/PAID-DRAW.md).
 - [Fixed inventory purchases, proofs and escrow transfers](../client/INVENTORY-DRAW.md).
 - [Weighted machine instructions, signed quotes, odds and event contract](../client/MACHINES.md).
-- [ECVRF wire format, evidence sources and purchase builders](LUS-97-design.md#proof-wire-format-version-1).
+- [ECVRF wire format, evidence sources and purchase builders](LUS-97-design.md#proof-wire-format-version-2).
 
 `client/payments.mts` and `client/gacha.mts` are the SDK sources. The checked-in `.mjs` files serve JavaScript consumers. Web uses TypeScript copies with local imports and vendors the IDLs. `scripts/test-validator.sh` owns local validator startup and cleanup.
+
+### Read fixed-pool ECVRF state without the indexer
+
+`readEcvrfDraw(connection, { ticket, purchaseSignature, settlementSignature, refundSignature, claimSignature })` rebuilds one fixed-pool draw from finalized accounts and transactions. Only `ticket` is required. `data` has the shape of an indexed ECVRF `Draw` without `sequence`, and `finalized.slot` is the slot of the account read. A settled draw always has `ecvrf.settlement.slotHash`, the recorded bank hash of `admission.acceptedSlot` as 64 lowercase hex characters. `settlement` is null for a pending or refunded draw.
+
+Pass every signature you have saved. The function checks each one against the ticket. It calls `getSignaturesForAddress` only when the accounts show a purchase, settlement, refund or claim whose signature you did not pass.
+
+A failed read throws `EcvrfReadError` with one of these `code` values. It never returns `pending` in place of an error.
+
+| `code` | Meaning |
+| --- | --- |
+| `ticketNotFound` | No finalized ticket account exists at this address. The purchase may not be finalized yet, or may never have landed. |
+| `transactionNotFound` | The RPC returned no finalized transaction that this client can match to a required step, or the finalized accounts do not reflect a signature you passed yet. The history search skips transactions that the client cannot parse. |
+| `transactionMismatch` | A transaction you passed failed on chain, belongs to another ticket or instruction, or has a format or missing metadata that this client cannot parse. |
+| `rateLimited`, `rpcError` | The RPC returned 429, or failed in another way. |
+| `unsupportedTicket` | The ticket belongs to a weighted pool or has no ECVRF record. |
+| `invalidAccount` | An account is missing, or its owner or data is wrong. |
+
+`readFixedEcvrfAdmission(connection)` returns `{ open, reason }` from one finalized read of the pool and its `ecvrf-config`. The indexer uses the same rule, `fixedEcvrfAdmission`.
+
+`classifyEcvrfPurchaseError(error)` returns `pending`, `soldOut`, `unsealed`, `staleQuote`, `expiredQuote` or `other`. Pass a `SendTransactionError`, a simulation `value`, or the transaction that `getTransaction` returned. It reads the program and error code from the logs, so an error without logs is `other`.
 
 ### Gacha client migration
 

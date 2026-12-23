@@ -4,8 +4,11 @@ import { Program } from '@anchor-lang/core';
 import { Connection, Ed25519Program, Keypair, PublicKey } from '@solana/web3.js';
 import {
   claimTicketInstruction,
+  classifyEcvrfPurchaseError,
   encodeBuybackOffer,
   encodeEcvrfQuote,
+  readEcvrfDraw,
+  readFixedEcvrfAdmission,
   requestEcvrfInstructions,
   settleEcvrfInstruction,
   refundEcvrfInstruction,
@@ -62,6 +65,38 @@ function signed(quote: Buffer) {
 }
 
 const builders = {
+  'ecvrf classify rejection': async () => {
+    assert.equal(classifyEcvrfPurchaseError(args.meta), args.reason);
+    return [];
+  },
+  'ecvrf read draw': async () => {
+    assert.ok(args.draw && typeof args.draw === 'object');
+    const { sequence, ...expected } = args.draw as Record<string, unknown>;
+    assert.equal(typeof sequence, 'number');
+    const ticket = new PublicKey(String(expected.id));
+    const purchase = {
+      ticket,
+      purchaseSignature: (expected.ecvrf as { admission: EcvrfAdmission }).admission.signature,
+    };
+    const { data } = await readEcvrfDraw(connection, purchase);
+    const saved = {
+      ...purchase,
+      settlementSignature: data.status === 'settled' ? data.signature : undefined,
+      refundSignature: data.status === 'refunded' ? data.signature : undefined,
+      claimSignature: data.claim?.signature,
+    };
+    assert.deepEqual(data, expected);
+    for (const known of [{ ticket }, saved]) {
+      const draw = await readEcvrfDraw(connection, known);
+      assert.deepEqual(draw.data, expected);
+      assert.ok(draw.finalized.slot >= Math.max(data.updatedSlot, data.claim?.slot ?? 0));
+    }
+    return [];
+  },
+  'ecvrf read admission': async () => {
+    assert.deepEqual(await readFixedEcvrfAdmission(connection), args.admission);
+    return [];
+  },
   'ecvrf purchase': async () => {
     const fields = quoteFields();
     const pool = publicKey('pool');

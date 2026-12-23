@@ -1,4 +1,10 @@
-import type { EcvrfAdmission, EcvrfCandidate, EcvrfDelivery, ecvrfReplayRule } from '../client/gacha.mjs';
+import type {
+  EcvrfAdmission,
+  EcvrfCandidate,
+  EcvrfDelivery,
+  ecvrfReplayRule,
+  FixedEcvrfAdmission,
+} from '../client/gacha.mjs';
 import type { MarketEvent } from './market-events';
 // Decimal token amounts and randomness stay lossless across JSON clients.
 export type Payment = { mint: string; amount: string };
@@ -28,9 +34,6 @@ export type Pool = {
   open: boolean;
   ticket: Payment | null;
 };
-export type FixedEcvrfAdmission =
-  | { open: true; reason: null }
-  | { open: false; reason: 'unconfigured' | 'unsealed' | 'soldOut' | 'pending' };
 export type PoolView = Pool & { ecvrfAdmission?: FixedEcvrfAdmission };
 export type Tier = { id: string; pool: string; weight: number; remaining: number };
 export type Prize = {

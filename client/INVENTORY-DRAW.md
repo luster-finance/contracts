@@ -16,9 +16,9 @@ Use [the browser client](gacha.mjs) with [the Anchor IDL](idl/gacha.json). The p
 
 1. Persist a random 16-byte request ID before asking the buyer to sign. Read the ticket PDA before retrying. An absent ticket means the purchase has not been observed.
 2. The quote service calls `encodeEcvrfQuote(connection, pool, fields)` and signs the 168 bytes. The signer and proceeds wallet come from the [paid configuration](PAID-DRAW.md). The quote fails if another purchase changes the stock first.
-3. The buyer submits both instructions from `requestEcvrfInstructions` in order. Payment, queue entry and the snapshot of the remaining coins succeed or fail together.
-4. The prover reads the finalized purchase and anyone submits the proof with `settleEcvrfInstruction`. It must land before the deadline, 96 slots after admission.
-5. From the deadline slot on, anyone can submit `refundEcvrfInstruction`. After delivery or refund, `claimTicketInstruction` pays the proceeds wallet or the buyer.
+3. The buyer submits both instructions from `requestEcvrfInstructions` in order. Payment, queue entry and the snapshot of the remaining coins succeed or fail together. For an SPL payment, the ticket's associated token account (ATA) must exist first. Create it in an earlier transaction or before the Ed25519 instruction in the same one.
+4. The prover reads the finalized purchase and the bank hash of its admission slot, and anyone submits the proof with `settleEcvrfInstruction`. It must land before the deadline, 96 slots after admission.
+5. From the deadline slot on, anyone can submit `refundEcvrfInstruction`. After delivery or refund, `claimTicketInstruction` pays the proceeds wallet or the buyer. For SPL, the recipient's ATA for the payment mint must already exist.
 
 The [design](../docs/LUS-97-design.md) describes the proof format, the selection rule and what the operator can and cannot influence.
 
