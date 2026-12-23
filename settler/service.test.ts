@@ -970,3 +970,26 @@ test('stops, limits and wrong settings are never answered from saved reads', asy
   const { number } = store.activeStops()[0];
   expect(await first({ resumeStop: String(number) })).toEqual(open);
 });
+
+test('the longer pause of a failing status does not hold back a reservation', async () => {
+  const { s, boot, request } = fixture();
+  s.failure = new RpcFailure('transport');
+  for (let i = 0; i < 10; i++) {
+    s.now += 60_000;
+    await boot().status(pool);
+  }
+  s.failure = null;
+  s.now += 3_000;
+  // The status waits for its minute, and a buyer does not.
+  expect((await boot().status(pool)).state).toBe('unavailable');
+  expect((await boot().reserve(request(1))).state).toBe('reserved');
+});
+
+test('a reservation in a new process reads the slot itself', async () => {
+  const { s, boot, save, request } = fixture();
+  await save('pending');
+  for (let i = 0; i < 2; i++) expect((await boot().status(pool)).state).toBe('open');
+  expect(s.reads.slot).toBe(1);
+  expect((await boot().reserve(request(1))).state).toBe('reserved');
+  expect(s.reads.slot).toBe(2);
+});

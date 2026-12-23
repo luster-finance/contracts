@@ -143,7 +143,7 @@ To change the limit, edit `RPC_DAILY_REQUESTS` and run `W deploy`. Below 2,750 t
 | Use | Requests to the settling RPC |
 | --- | --- |
 | No buyers | about 375 a day, from the cron run every ten minutes and the scan for refunds every 50 minutes |
-| `status` alone, called all day at any interval, such as by a page left open | at most about 870 more: a balance every five minutes, and four requests every ten minutes for the check. While the RPC fails all day, at most about 1,450. |
+| `status` alone, called all day at any interval, such as by a page left open | at most about 870 more: a balance every five minutes, and four requests every ten minutes for the check. If the first read of the check fails all day, about 1,450. If only the history is unreadable, each repeat takes four requests: about 5,250 with a call every 11 seconds, or 5,625 a day together with the row above. |
 | One quote that is not used | about 45, because the pool is read every three seconds for 150 seconds |
 | One purchase with its reservation | about 95. A refund needs about 75 instead of 50, counted in [refund.harness.ts](../settler/refund.harness.ts). |
 | Reservations without a gap | 1,230 to 1,560 an hour |
@@ -191,10 +191,13 @@ A cron change reaches every location within 15 minutes, and the cron runs every 
 
 This version replaces the one of `caef77b` on the same storage. Secrets, the registration and the balance stay. Do this before everyone can request a quote.
 
-1. Keep a copy of the state file, with the command in [Lost storage](#automatic-stop-and-resume), and note that `status` answers `open`.
-2. Run `W deploy`. After the next cron run, the log shows no `invalid-setting`, the state file has the same stops as the copy, and `status` answers `open`.
-3. Make two test purchases, the second one within 150 seconds of the first, while its reservation still counts. Both are settled within 48 slots, as in step 13 above, and their records are published.
-4. As the last step, rehearse one refund with a new number in [`REFUND_DRILL`](#refund-drill), because the repeats of refunds and claims have changed. The ticket is refunded and claimed once each, and the pool stops with `refunded`. Then empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and run `W deploy`. `status` answers `open`.
+1. Check [settler/wrangler.jsonc](../settler/wrangler.jsonc) in the checkout that you deploy from. A deployment replaces every setting of the running worker with this file.
+   - `ECVRF_DEPLOYMENT_ID`, `ECVRF_PUBLIC_KEY` and `SETTLER_FEE_PAYER_ADDRESS` are not empty, and equal the registered values and the address of the fee payer. **With an empty value the worker refuses reservations, and purchases that were already accepted are refunded instead of settled.**
+   - No temporary value of the first deployment is left: `MANUAL_STOP` and `PROVER_CHECK` are empty, and `crons` is `*/10 * * * *`.
+2. Keep a copy of the state file, with the command in [Lost storage](#automatic-stop-and-resume), and note that `status` answers `open`.
+3. Run `W deploy`. After the next cron run, the log shows no `invalid-setting`, the state file has the same stops as the copy, and `status` answers `open`.
+4. Make two test purchases, the second one within 150 seconds of the first, while its reservation still counts. Both are settled within 48 slots, as in step 13 above, and their records are published.
+5. As the last step, rehearse one refund with a new number in [`REFUND_DRILL`](#refund-drill), because the repeats of refunds and claims have changed. The ticket is refunded and claimed once each, and the pool stops with `refunded`. Then empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and run `W deploy`. `status` answers `open`.
 
 ## Automatic stop and resume
 
