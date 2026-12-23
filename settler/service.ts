@@ -8,7 +8,7 @@ import {
 } from '../scripts/ecvrf-settler';
 import { createEcvrfWatch, type Alarm } from '../scripts/ecvrf-watch';
 import type { SettlerApi, Stop } from './api';
-import type { FeedState, PoolFeed } from './feed';
+import { LAG_MS, type FeedState, type PoolFeed } from './feed';
 import {
   admissionAge,
   BALANCE_WARNING,
@@ -30,11 +30,9 @@ const INTERVAL_MS = PASS_SECONDS * 1_000;
  * The longer interval makes up for the messages of the feed, which Cloudflare counts as requests too.
  */
 const WATCHED_INTERVAL_MS = 7_500;
-/** After the feed connects or names a purchase, another node can still answer with an older pool this long. */
-const FEED_LAG_MS = 12_000;
 /** After the last quote expires, a failed read of the pool is repeated with every pass for this long. */
 const LAST_PURCHASE_MS = 90_000;
-/** Reads without the purchase that the feed names, before the feed counts as wrong. */
+/** Late reads without the purchase that the feed names, before the feed counts as wrong. */
 const FEED_DENIALS = 5;
 /** While only stopped or unsupported tickets remain, a pass every three seconds would use up the RPC quota. */
 const SLOW_INTERVAL_MS = 60_000;
@@ -255,7 +253,7 @@ export function createPoolService(ports: Ports) {
 
   /** Whether a read at this time could still miss what the feed knows. */
   const hasNews = (seen: NonNullable<FeedState>, readAt: number) =>
-    seen.purchase || (seen.since !== answered && readAt < seen.since + FEED_LAG_MS);
+    seen.purchase || (seen.since !== answered && readAt < seen.until);
 
   /**
    * Look for a purchase, as far as reservations alone justify a read. A wrong feed only delays it. The pool
@@ -284,7 +282,7 @@ export function createPoolService(ports: Ports) {
     }
     poolReadAt = now;
     const seen = feed.state();
-    denials = seen?.purchase && !head ? denials + 1 : 0;
+    denials = seen?.purchase && !head && now >= seen.until ? denials + 1 : 0;
     if (denials >= FEED_DENIALS) feed.distrust();
     const news = seen !== null && hasNews(seen, now);
     if (!head) return news ? 'unsure' : 'nothing';
@@ -295,7 +293,7 @@ export function createPoolService(ports: Ports) {
 
   /** The message about a purchase can arrive a moment after the read that found it. */
   function checkFeed() {
-    if (!missedAt || clock.now() < missedAt + FEED_LAG_MS) return;
+    if (!missedAt || clock.now() < missedAt + LAG_MS) return;
     const seen = feed.state();
     if (seen && seen.since < missedAt) feed.distrust();
     missedAt = 0;

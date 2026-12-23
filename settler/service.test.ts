@@ -57,7 +57,7 @@ function fixture() {
     duringBalance: null as null | (() => void | Promise<void>),
     duringAlarm: null as null | (() => void),
     background: [] as Promise<void>[],
-    feed: null as FeedState,
+    feed: null as null | (Omit<NonNullable<FeedState>, 'until'> & { until?: number }),
     feedLostAt: 0,
     feedOpens: 0,
   };
@@ -136,7 +136,7 @@ function fixture() {
       },
       feed: {
         open: () => void s.feedOpens++,
-        state: () => s.feed,
+        state: () => s.feed && { until: s.feed.since + 12_000, ...s.feed },
         lostAt: () => s.feedLostAt,
         distrust: () => void (s.feed = null),
       },

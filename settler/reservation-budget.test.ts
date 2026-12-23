@@ -31,6 +31,12 @@ const limits = {
   unsupportedCheckMs: 3_600_000,
 };
 
+/**
+ * Milliseconds from a quote to its purchase, 7 to 37 seconds. Each purchase moves the times of the reads
+ * after it, so an even step would meet them at the same moment every time.
+ */
+const buyingTime = (buyer: number) => 7_000 + ((buyer * buyer * 7_919) % 30_000);
+
 type Ticket = { id: string; accepted: number; settled: number; refunded: number; claimed: number };
 type Feed =
   | 'works'
@@ -396,7 +402,7 @@ async function run({
     } else if (nextBuyer <= now) {
       buyers++;
       nextBuyer += buyEvery * 1_000;
-      if ((await reserve()) === 'reserved') buysAt = now + 7_000 + ((buyers * 7_919) % 30_000);
+      if ((await reserve()) === 'reserved') buysAt = now + buyingTime(buyers);
       else refused++;
     } else if (buysAt <= now) {
       buysAt = Infinity;
@@ -549,6 +555,8 @@ const losses: Record<string, [plan: Plan, slots: number]> = {
   'the connection begins': [{ ends: 'closed', endsBefore: 45 }, 72],
   'HTTP is 10 seconds behind': [{ behind: 40 }, 72],
   'the message of the account, and HTTP is 10 seconds behind': [{ lost: ['account'], behind: 40 }, 72],
+  'HTTP is 15 seconds behind': [{ behind: 60 }, 72],
+  'the message of the account, and HTTP is 15 seconds behind': [{ lost: ['account'], behind: 60 }, 72],
 };
 const show = (name: string, { settled, refunds, slots }: Awaited<ReturnType<typeof buyOnce>>) => {
   if (process.env.SHOW_BUDGET) console.log(`| ${[name, settled, refunds, slots ?? '-'].join(' | ')} |`);
@@ -569,8 +577,9 @@ test.each(Object.keys(losses))(
 // 15 seconds would find it, but takes the requests of the ordinary purchases: see docs/SETTLER.md.
 test.each([
   ['both messages', { lost: ['account', 'logs'] }],
-  // The logs cause reads for twelve seconds only.
-  ['the message of the account, and HTTP is 15 seconds behind', { lost: ['account'], behind: 60 }],
+  // The deadline leaves only a few seconds.
+  ['HTTP is 20 seconds behind', { behind: 80 }],
+  ['the message of the account, and HTTP is 20 seconds behind', { lost: ['account'], behind: 80 }],
 ] as [string, Plan][])(
   'a purchase is settled or refunded: %s',
   async (name, plan) => {

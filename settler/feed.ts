@@ -14,6 +14,8 @@ export interface FeedSocket {
 export type FeedState = {
   /** Milliseconds. The feed began or named a purchase, so the pool must be read after this time. */
   since: number;
+  /** Until then, the node that answers over HTTP can still be behind this news. */
+  until: number;
   /** Whether a purchase waits for its settlement, according to the account. */
   purchase: boolean;
 } | null;
@@ -38,6 +40,10 @@ const RETRY_MS = 30_000;
 const LONGEST_RETRY_MS = 10 * 60_000;
 /** The feed outlives the last call of `open` by this long. Otherwise short pauses would cost a connection each. */
 const KEPT_MS = 5 * 60_000;
+/** How long another node can still answer with an older pool. */
+export const LAG_MS = 12_000;
+/** The same after a purchase. Its deadline is 96 slots after it, so a later read finds it too late. */
+const PURCHASE_LAG_MS = 30_000;
 /** QuickNode bills 15 credits for 0.1 MB of messages, and 30 for one request. */
 const BYTES_PER_REQUEST = 200_000;
 /**
@@ -100,6 +106,7 @@ type Connection = {
   heardAt: number;
   openedAt: number;
   since: number;
+  until: number;
   purchase: boolean;
 };
 
@@ -170,6 +177,7 @@ export function createPoolFeed(ports: {
 
   function announce(connection: Connection) {
     connection.since = clock.now();
+    connection.until = connection.since + PURCHASE_LAG_MS;
     onChange();
   }
 
@@ -182,6 +190,7 @@ export function createPoolFeed(ports: {
       connection.waiting.delete(id);
       if (connection.waiting.size || connection.openedAt) return;
       connection.openedAt = connection.since = clock.now();
+      connection.until = connection.since + LAG_MS;
       report({ code: 'feed-open' });
     } else if (method === 'slotNotification') {
       const slot = params!.result.slot!;
@@ -251,6 +260,7 @@ export function createPoolFeed(ports: {
         heardAt: now,
         openedAt: 0,
         since: 0,
+        until: 0,
         purchase: false,
       };
       listenFor(current);
@@ -258,7 +268,9 @@ export function createPoolFeed(ports: {
     },
     state() {
       if (current && clock.now() - current.heardAt > SILENCE_MS) lose('silent');
-      return current?.openedAt ? { since: current.since, purchase: current.purchase } : null;
+      if (!current?.openedAt) return null;
+      const { since, until, purchase } = current;
+      return { since, until, purchase };
     },
     lostAt: () => lostAt,
     distrust() {

@@ -130,7 +130,7 @@ test('it answers after all subscriptions, and names a purchase until it is settl
   say({ id: 2, result: 8 });
   expect(feed.state()).toBeNull();
   say({ id: 3, result: 9 });
-  expect(feed.state()).toEqual({ since: s.now, purchase: false });
+  expect(feed.state()).toMatchObject({ since: s.now, purchase: false });
   account(await pool(1, 0));
   account(await pool(1, 0));
   expect(feed.state()?.purchase).toBe(true);
@@ -298,15 +298,17 @@ test('the logs name a purchase without the account', async () => {
   await connected();
   s.now += 60_000;
   slot();
+  expect(feed.state()?.until).toBe(s.now - 48_000);
   logs(purchased);
-  expect(feed.state()).toEqual({ since: s.now, purchase: false });
+  // The deadline is about 24 seconds after the purchase.
+  expect(feed.state()).toEqual({ since: s.now, until: s.now + 30_000, purchase: false });
   expect(s.changes).toBe(1);
   // A settlement and a failed purchase cause no read.
   s.now += 60_000;
   slot();
   logs({ err: null, logs: within(program, 'Program log: Instruction: SettleEcvrf') });
   logs({ ...purchased, err: { InstructionError: [0, { Custom: 1 }] } });
-  expect(feed.state()).toEqual({ since: s.now - 60_000, purchase: false });
+  expect(feed.state()).toMatchObject({ since: s.now - 60_000, purchase: false });
   expect(s.changes).toBe(1);
 });
 
