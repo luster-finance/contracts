@@ -330,6 +330,13 @@ fn ecvrf_settlement_and_refund_switch_at_the_deadline_slot() {
     let buyer = key("buyer");
     svm.airdrop(&buyer, 1_000_000).unwrap();
     let asset = key("asset");
+    let serial: u8 = fixed["position"].as_u64().unwrap().try_into().unwrap();
+    // Coins are created in order, and the recorded draw can win any of them.
+    let before = Pool {
+        seeded: serial - 1,
+        ..read(&svm, pool)
+    };
+    store(&mut svm, pool, &before, 0);
     submit(
         &mut svm,
         &authority,
@@ -344,7 +351,7 @@ fn ecvrf_settlement_and_refund_switch_at_the_deadline_slot() {
                 system_program: system_program::ID,
             },
             instruction::Seed {
-                serial: fixed["position"].as_u64().unwrap().try_into().unwrap(),
+                serial,
                 name: "Theron Owl".into(),
                 metadata_hash: [1; 32],
             },
