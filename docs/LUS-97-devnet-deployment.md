@@ -46,7 +46,7 @@ Stage 1 sends 668 transactions: 646 for the deployment, 1 handover, 1 for the po
 Expect 15 to 40 minutes (estimate). Start only when every condition holds:
 
 - The ID change is merged with green CI, and the working tree is that commit.
-- `just test-deploy` passed for the scripts in that commit, and someone other than their author reviewed them.
+- `just --no-dotenv test-deploy` passed for the scripts in that commit, and someone other than their author reviewed them.
 - The slots from purchase to settlement are within the limit. If they are not, do not start stage 1 before the cause is known. A change of the 96-slot deadline needs an upgrade, whose temporary buffer of about 1.431 SOL does not fit into the total limit.
 - The owner approved stage 1.
 
@@ -57,10 +57,10 @@ The change of the ID is prepared once, in its pull request:
 ```sh
 bun scripts/set-gacha-program.ts GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6
 bun run generate:clients
-just test-e2e | tee localnet.log
+just --no-dotenv test-e2e | tee localnet.log
 ```
 
-The recorded localnet draws name the program, so take them again from the `observed` field of these lines in `localnet.log`: `ECVRF weighted finalized witness` goes to `tests/fixtures/ecvrf-localnet-proof.json`, and `ECVRF inventory finalized witness` goes to `tests/fixtures/ecvrf-localnet-fixed-proof.json`. Until both are replaced, the tests that replay them fail. Then run `just verify`. The hashes in [the evidence](LUS-97-evidence.md) belong to the build with the previous ID.
+The recorded localnet draws name the program, so take them again from the `observed` field of these lines in `localnet.log`: `ECVRF weighted finalized witness` goes to `tests/fixtures/ecvrf-localnet-proof.json`, and `ECVRF inventory finalized witness` goes to `tests/fixtures/ecvrf-localnet-fixed-proof.json`. Until both are replaced, the tests that replay them fail. Then run `just --no-dotenv verify`. The hashes in [the evidence](LUS-97-evidence.md) belong to the build with the previous ID.
 
 Deploy from the operator's clone, because only that clone has `.env`. Do not change or copy `.env`. Bring the clone to the approved commit without discarding anything:
 
@@ -74,16 +74,19 @@ git rev-parse HEAD
 
 `git status` must print nothing, the branch must be `main`, and the last line must be the approved commit. Otherwise stop and ask. Do not use `git checkout --`, `git restore`, `git reset` or `git stash` here.
 
+`justfile` loads `.env` into every command it starts. Always use `just --no-dotenv` in this clone, which overrides that setting. Bun reads `.env` itself when a script needs the payer, so run the scripts below directly.
+
 Put Agave 4.4.2 first in `PATH` for this shell only, and build in that clone:
 
 ```sh
+ulimit -c 0
 solana --version
-just build
+just --no-dotenv build
 shasum -a 256 target/deploy/gacha.so
 stat -f %z target/deploy/gacha.so
 ```
 
-The SHA-256 must equal the one from the final `just verify` of that commit. If it differs, do not deploy. Do not rebuild before stage 1 is verified.
+`ulimit -c 0` prevents a core dump of a process that holds a key. The SHA-256 must equal the one from the final `just verify` of that commit. It is the approved SHA-256 that the commands below require. If it differs, do not deploy. Do not rebuild before stage 1 is verified.
 
 ### 2. Check the keys and the metadata
 
@@ -100,22 +103,25 @@ Keep the buffer key until stage 1 is verified. Without it an interrupted deploym
 bun scripts/gacha-devnet.ts metadata
 ```
 
-This reads the live collection, 100 names and 11 images. The inventory hash must be `4d0501351111ef7bd5927fb45cef9763828c1451031b3f5482777ddc952224bf`, as read on 2026-12-23. The names and hashes cannot be changed after the coins exist.
+This reads the live collection, 100 names and 11 images. The inventory hash must be `102751c72402de97d7a52c481f964ce196964ffa1b8f96864860d80337530251`, as read on 2026-12-23. It depends on the program ID, because it covers the addresses of the coins. The names and hashes cannot be changed after the coins exist.
 
 ### 3. Deploy and hand the authority over
 
-Pass the two paths for this run only, and replace them with placeholders in every record:
+Type the two paths at the prompts, so that they do not enter the shell history, and replace them with placeholders in every record:
 
 ```sh
-GACHA_PROGRAM_KEY=<program key> GACHA_BUFFER=<buffer key> bun scripts/deploy-gacha.ts deploy
+read -r GACHA_PROGRAM_KEY
+read -r GACHA_BUFFER
+export GACHA_PROGRAM_KEY GACHA_BUFFER
+bun scripts/deploy-gacha.ts deploy <approved SHA-256>
 ```
 
 [The script](../scripts/deploy-gacha.ts) works in this order and stops at the first mismatch:
 
-1. It checks the CLI version, the payer address, the genesis hash, the balance and the limits above.
+1. It checks the approved SHA-256, the IDL of the build, the fixed program ID, the CLI version, the payer address, the genesis hash, the balance and the limits above.
 2. It runs the official `solana program deploy` command with the program key as upgrade authority. The payer key goes to that command once, through standard input. It never appears in a file, an argument or the environment of the command.
-3. It gives the upgrade authority to the admin with `SetAuthorityChecked`, which both keys sign. Before sending, it reads the signed transaction back and compares the program, the current authority and the new authority.
-4. It reads the finalized upgrade authority and compares the SHA-256 of the deployed bytes with the local build.
+3. It gives the upgrade authority to the admin with `SetAuthorityChecked`, which both keys sign. Before sending, it reads the signed transaction back and compares the program, the current authority and the new authority. Here the script itself signs with the key from `scripts/devnet-payer.ts`, not the CLI.
+4. It reads the finalized upgrade authority, compares the SHA-256 of the deployed bytes with the approved one, and confirms that no buffer is left.
 
 The program key can upgrade the program between steps 2 and 3, normally for a few minutes. After step 3 it cannot. Success is the line `Verified at finalized`. Do not continue without it.
 
@@ -128,17 +134,17 @@ The upload alone took from 6 seconds to 10 minutes in earlier deployments:
 
 The priority fee and the way the writes were sent probably explain the difference. The RPC and CLI version of those deployments were not recorded. This script pays a priority fee. In the worst case it signs again up to 30 times and stops after 45 minutes.
 
-Run the script directly and not through `just`, which puts the values of `.env` into the environment of the shell that it starts.
+Use the same buffer key for every attempt. The fee limit counts the earlier writes of that buffer only.
 
 ### 4. Create the pool and the coins
 
 ```sh
-bun scripts/deploy-gacha.ts verify && bun scripts/gacha-devnet.ts initialize
-bun scripts/gacha-devnet.ts seed
+bun scripts/gacha-devnet.ts initialize <approved SHA-256>
+bun scripts/gacha-devnet.ts seed <approved SHA-256>
 bun scripts/gacha-devnet.ts verify
 ```
 
-The first line repeats the check of the upgrade authority and the program bytes, creates the pool and its collection, and prints the finalized collection name. It must be `Luster Coin Pack`. Only then mint the coins. Earlier, 20 transactions took 22 seconds. The last line must report 100 coins in the pool.
+The first two commands repeat the check of the upgrade authority and the program bytes before they send anything. They also stop if the pool and all coins would cost more than 0.370 SOL or if the payer cannot cover what is missing, and they print what was spent. The first one creates the pool and its collection and prints the finalized collection name. It must be `Luster Coin Pack`. Only then mint the coins. Earlier, 20 transactions took 22 seconds. The last line must report 100 coins in the pool.
 
 ### 5. Confirm that purchases are closed
 
@@ -171,15 +177,15 @@ Anyone can then compare:
 
 ## If stage 1 fails
 
-"Rerun" means the deploy command of step 3 with the same two paths. It reads the chain and continues. When it stops, it prints the current upgrade authority, the buffer address and the lamports in the buffer.
+"Rerun" means the deploy command of step 3 with the same two paths. It reads the chain and continues. After an interruption it waits for a safe point. When it stops, it prints the current upgrade authority, the buffer address and the lamports in the buffer.
 
 | State | Action |
 | --- | --- |
-| Stopped during the upload | Rerun. Only missing writes are sent. |
+| Stopped during the upload | Rerun. It first waits about a minute until no earlier transaction can land. Then it sends only the missing writes. |
 | Deployed, handover failed | Rerun. Only the handover is repeated. Do not run `solana program deploy` by hand, because it would write the whole program again as an upgrade. |
-| The computer or the script was killed | Check that no `solana` process is left, then rerun. |
+| The computer or the script was killed | Wait two minutes, check that no `solana` process is left, then rerun. |
 | Another authority or other bytes | Stop. Do not create the pool. Ask before the next step. |
-| The deployment is given up before the program exists | The same command with `close-buffer` in place of `deploy` returns the lamports in the buffer, about 1.431 SOL, to the payer. The fees that were paid are lost. |
+| The deployment is given up before the program exists, or a buffer is left after it | The same command with `close-buffer` in place of `deploy` returns the lamports in the buffer, about 1.431 SOL, to the payer. The fees that were paid are lost. |
 
 If the pool or coin commands stop, rerun the same command. It continues after the last coin on chain.
 

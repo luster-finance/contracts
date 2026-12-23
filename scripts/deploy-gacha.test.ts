@@ -1,6 +1,15 @@
 import { expect, test } from 'bun:test';
 import { Keypair, SystemProgram, Transaction, type TransactionInstruction } from '@solana/web3.js';
-import { checkHandover, deployFees, handoverInstruction } from './deploy-gacha.ts';
+import {
+  checkDeployBudget,
+  checkHandover,
+  deployFees,
+  devnetApproval,
+  handoverInstruction,
+  MAX_DEPLOY_FEES,
+  MAX_PROGRAM_COST,
+} from './deploy-gacha.ts';
+import { poolCost } from './gacha-pool.ts';
 
 const [admin, program, other] = [Keypair.generate(), Keypair.generate(), Keypair.generate()];
 const blockhash = Keypair.generate().publicKey.toBase58();
@@ -53,4 +62,36 @@ test('the fee estimate counts missing writes and the writes that already landed'
   const write = deployFees(binary, null, 1) - none;
   expect(none - deployFees(binary, binary, 0)).toBe(4 * write);
   expect(deployFees(binary, half, 2)).toBe(none);
+});
+
+test('a deployment above a limit is refused', () => {
+  const allowed = { fees: MAX_DEPLOY_FEES, cost: MAX_PROGRAM_COST, available: MAX_PROGRAM_COST + 1 };
+  checkDeployBudget(allowed);
+  expect(() => checkDeployBudget({ ...allowed, fees: allowed.fees + 1 })).toThrow('fees would exceed');
+  expect(() => checkDeployBudget({ ...allowed, cost: allowed.cost + 1 })).toThrow('cost would exceed');
+  expect(() => checkDeployBudget({ ...allowed, available: allowed.cost })).toThrow('cannot cover');
+});
+
+test('Devnet needs an approved hash and has one fixed program and admin', () => {
+  expect(() => devnetApproval()).toThrow('approved SHA-256');
+  expect(() => devnetApproval('AB'.repeat(32))).toThrow('approved SHA-256');
+  const { program: id, admin: payer } = devnetApproval('ab'.repeat(32));
+  expect(id.toBase58()).toBe('GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6');
+  expect(payer.toBase58()).toBe('2KTk6hE1Gvp8WEF8bqY74D74Xxdk4N9yAMz2xwLYxjWo');
+});
+
+test('the pool cost covers what is missing', () => {
+  const coins = Array.from({ length: 7 }, (_, i) => ({
+    serial: i + 1,
+    name: 'n'.repeat(10),
+    uri: 'u'.repeat(15),
+    metadataSha256: '',
+  }));
+  const plan = { collection: { name: 'c', uri: 'd' }, coins };
+  const rent = (bytes: number) => bytes;
+  const coin = 100 + 1_500_000;
+  const total = 3_294 + 51 + 5_000 + 7 * coin + 2 * 5_000;
+  expect(poolCost(plan, null, rent)).toEqual({ total, remaining: total });
+  expect(poolCost(plan, 5, rent)).toEqual({ total, remaining: 2 * coin + 5_000 });
+  expect(poolCost(plan, 7, rent)).toEqual({ total, remaining: 0 });
 });

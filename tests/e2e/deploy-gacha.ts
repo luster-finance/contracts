@@ -11,6 +11,7 @@ import {
   TransactionInstruction,
 } from '@solana/web3.js';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -30,8 +31,11 @@ const { DEPLOY_TEST_RPC: rpc, DEPLOY_TEST_DIR: directory } = process.env;
 assert.ok(rpc && directory, 'Run scripts/test-deploy.sh');
 assert.equal(new URL(rpc).hostname, '127.0.0.1');
 const payer = devnetPayer();
+const started = performance.now();
 const connection = new Connection(rpc, 'confirmed');
 const binary = 'target/deploy/gacha.so';
+const build = readFileSync(binary);
+const sha256 = createHash('sha256').update(build).digest('hex');
 
 const targetFor = async (name: string, url = rpc): Promise<Target> => ({
   rpc: url,
@@ -40,6 +44,7 @@ const targetFor = async (name: string, url = rpc): Promise<Target> => ({
   programKey: join(directory, `${name}-program.json`),
   bufferKey: join(directory, `${name}-buffer.json`),
   binary,
+  sha256,
 });
 
 // The parent runs each operation in a child, as an operator would, so that it can interrupt it and read all output.
@@ -47,6 +52,7 @@ const [operation, name, url] = Bun.argv.slice(2);
 if (operation) {
   const operations = { deploy, upload, 'close-buffer': closeBuffer };
   assert.ok(operation in operations);
+  assert.equal(new URL(url).hostname, '127.0.0.1');
   await operations[operation as keyof typeof operations](await targetFor(name, url), payer);
   process.exit(0);
 }
@@ -99,12 +105,11 @@ function passed(step: string, details: object) {
 
 /** Stop the operation while the buffer is partly written, and read the CLI process on the way. */
 async function interrupt(child: Bun.Subprocess, buffer: PublicKey) {
-  const size = readFileSync(binary).length;
   for (;;) {
     assert.equal(child.exitCode, null, 'The deployment ended before it could be interrupted');
     const account = await connection.getAccountInfo(buffer, 'processed');
     const written = account ? account.data.subarray(37).filter((byte) => byte !== 0).length : 0;
-    if (written > size / 20) break;
+    if (written > build.length / 20) break;
     await Bun.sleep(20);
   }
   const processes = Bun.spawnSync(['ps', 'axeww', '-o', 'command']).stdout.toString().split('\n');
@@ -120,9 +125,46 @@ const signatures = async (address: PublicKey) =>
 const cliRunning = () =>
   Bun.spawnSync(['ps', 'axww', '-o', 'command']).stdout.toString().includes(directory!.concat('/'));
 
+/** Create a small buffer, which no deployment can use. */
+async function createBuffer(key: Keypair, authority: PublicKey) {
+  const space = 37 + 64;
+  const create = SystemProgram.createAccount({
+    fromPubkey: payer.publicKey,
+    newAccountPubkey: key.publicKey,
+    lamports: await connection.getMinimumBalanceForRentExemption(space),
+    space,
+    programId: LOADER,
+  });
+  const initialize = new TransactionInstruction({
+    programId: LOADER,
+    data: Buffer.from([0, 0, 0, 0]),
+    keys: [
+      { pubkey: key.publicKey, isSigner: false, isWritable: true },
+      { pubkey: authority, isSigner: false, isWritable: false },
+    ],
+  });
+  await sendAndConfirmTransaction(connection, new Transaction().add(create, initialize), [payer, key], {
+    commitment: 'finalized',
+  });
+}
+
+// 0. A wrong cluster, payer, build or buffer stops before the CLI sends anything.
+const early = createKeys('early');
+const planned = await targetFor('early');
+const stranger = Keypair.generate();
+await assert.rejects(deploy({ ...planned, genesisHash: LOADER.toBase58() }, payer), /another cluster/);
+await assert.rejects(deploy(planned, stranger), /not the approved admin/);
+await assert.rejects(deploy({ ...planned, sha256: '00'.repeat(32) }, payer), /not the approved build/);
+await assert.rejects(closeBuffer(planned, payer), /does not exist/);
+await createBuffer(early.buffer, stranger.publicKey);
+await assert.rejects(deploy(planned, payer), /belongs to another authority/);
+await assert.rejects(closeBuffer(planned, payer), /belongs to another authority/);
+assert.equal((await signatures(early.program.publicKey)).length, 0);
+assert.equal((await signatures(early.buffer.publicKey)).length, 1);
+passed('refused before sending', { buffer: early.buffer.publicKey.toBase58() });
+
 // 1. An interrupted deployment stops the CLI, keeps the buffer and can be resumed.
 const main = createKeys('main');
-const started = performance.now();
 const stopped = await run('deploy', 'main', rpc, (child) => interrupt(child, main.buffer.publicKey));
 assert.ok(!stopped.ok);
 assert.match(stopped.output, /is not deployed/);
@@ -140,7 +182,7 @@ assert.ok(uploaded, 'The resumed upload did not deploy');
 assert.ok(uploaded.authority?.equals(main.program.publicKey));
 assert.equal(await readBuffer(connection, main.buffer.publicKey), null);
 const all = await signatures(main.buffer.publicKey);
-const writes = Math.ceil(readFileSync(binary).length / 864);
+const writes = Math.ceil(build.length / 864);
 passed('resumed', { transactions: all.length, expected: writes + 2 });
 assert.ok(
   all.length >= writes + 2 && all.length <= writes + 2 + 30,
@@ -193,23 +235,7 @@ const refused = async (instruction: TransactionInstruction) => {
 };
 await refused(handoverInstruction(main.program.publicKey, payer.publicKey));
 const spare = Keypair.generate();
-const space = 37 + 64;
-const initialize = new TransactionInstruction({
-  programId: LOADER,
-  data: Buffer.from([0, 0, 0, 0]),
-  keys: [
-    { pubkey: spare.publicKey, isSigner: false, isWritable: true },
-    { pubkey: main.program.publicKey, isSigner: false, isWritable: false },
-  ],
-});
-const create = SystemProgram.createAccount({
-  fromPubkey: payer.publicKey,
-  newAccountPubkey: spare.publicKey,
-  lamports: await connection.getMinimumBalanceForRentExemption(space),
-  space,
-  programId: LOADER,
-});
-await sendAndConfirmTransaction(connection, new Transaction().add(create, initialize), [payer, spare]);
+await createBuffer(spare, main.program.publicKey);
 await refused(
   new TransactionInstruction({
     programId: LOADER,
@@ -244,6 +270,66 @@ assert.ok(
 );
 passed('closed', { held: held.lamports, returned });
 
-// The operations write no file, so only the four throwaway keypairs of this check are left.
-assert.equal(readdirSync(directory).length, 4);
+// 6. One command deploys from nothing to the verified handover.
+const whole = createKeys('whole');
+const complete = await run('deploy', 'whole');
+assert.ok(complete.ok, complete.output);
+assert.match(complete.output, /Verified at finalized/);
+const deployed = await readProgram(connection, whole.program.publicKey);
+assert.ok(deployed?.authority?.equals(payer.publicKey));
+assert.equal(await readBuffer(connection, whole.buffer.publicKey), null);
+passed('from nothing', { transactions: (await signatures(whole.buffer.publicKey)).length });
+
+// 7. A final transaction of an earlier attempt that lands late is not followed by a second upload.
+const late = createKeys('late');
+const lateTarget = await targetFor('late');
+const writing = ['program', 'write-buffer', binary, '--fee-payer', '-', '--buffer', lateTarget.bufferKey];
+const authority = ['--keypair', lateTarget.programKey, '--buffer-authority', lateTarget.programKey];
+const writer = Bun.spawn(['solana', '--config', '/dev/null', '--url', rpc, ...writing, ...authority], {
+  stdin: 'pipe',
+  stdout: 'ignore',
+  stderr: 'inherit',
+});
+writer.stdin.write(JSON.stringify([...payer.secretKey]));
+await writer.stdin.end();
+assert.equal(await writer.exited, 0);
+const [programData] = PublicKey.findProgramAddressSync([late.program.publicKey.toBuffer()], LOADER);
+const length = Buffer.alloc(8);
+length.writeBigUInt64LE(BigInt(build.length));
+const lateDeployment = new Transaction().add(
+  SystemProgram.createAccount({
+    fromPubkey: payer.publicKey,
+    newAccountPubkey: late.program.publicKey,
+    lamports: await connection.getMinimumBalanceForRentExemption(36),
+    space: 36,
+    programId: LOADER,
+  }),
+  new TransactionInstruction({
+    programId: LOADER,
+    data: Buffer.concat([Buffer.from([2, 0, 0, 0]), length]),
+    keys: [
+      { pubkey: payer.publicKey, isSigner: true, isWritable: true },
+      { pubkey: programData, isSigner: false, isWritable: true },
+      { pubkey: late.program.publicKey, isSigner: false, isWritable: true },
+      { pubkey: late.buffer.publicKey, isSigner: false, isWritable: true },
+      { pubkey: SYSVAR_RENT_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_CLOCK_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: late.program.publicKey, isSigner: true, isWritable: false },
+    ],
+  }),
+);
+const recovered = await run('deploy', 'late', rpc, async () => {
+  // Later than the first reads of the script and well inside its wait.
+  await Bun.sleep(10_000);
+  await sendAndConfirmTransaction(connection, lateDeployment, [payer, late.program]);
+});
+assert.ok(recovered.ok, recovered.output);
+assert.match(recovered.output, /The earlier attempt deployed the program/);
+assert.ok(!recovered.output.includes('$ solana'), 'The script started a second upload');
+assert.match(recovered.output, /Verified at finalized/);
+passed('late landing', { transactions: (await signatures(late.buffer.publicKey)).length });
+
+// The operations write no file, so only the throwaway keypairs of the five cases are left.
+assert.equal(readdirSync(directory).length, 10);
 console.log(`E2E PASS deploy-gacha: ${((performance.now() - started) / 1000).toFixed(0)} seconds`);

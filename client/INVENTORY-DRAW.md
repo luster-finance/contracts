@@ -41,7 +41,7 @@ The operator check requires these metadata values.
 ## Commands
 
 - `bun scripts/gacha-devnet.ts metadata` checks all live JSON documents and image bytes without a wallet. Add a directory to check unpublished files without network access, for example `bun scripts/gacha-devnet.ts metadata ../web/public/inventory`.
-- For a separately provisioned deployment, `just seed-devnet-inventory` checks the committed prefix before minting and checks each confirmed creation against finalized Core accounts.
+- For a separately provisioned deployment, follow the [deployment runbook](../docs/LUS-97-devnet-deployment.md#4-create-the-pool-and-the-coins). `initialize` and `seed` verify the upgrade authority and the approved program bytes before each run, and `seed` checks the committed prefix.
 - `just verify-devnet-inventory` reads the finalized collection, inventory, current asset accounts and published media. Use the before-draw snapshot to distinguish initial escrow ownership from later transfers.
 - `just check` runs the 100-asset flow on a local validator.
 

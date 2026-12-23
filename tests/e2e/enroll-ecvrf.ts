@@ -6,7 +6,6 @@ import { randomBytes } from 'node:crypto';
 import {
   configureEcvrfInstruction,
   ecvrfConfigAddress,
-  initializeInventory,
   poolAddress,
   readFixedEcvrfAdmission,
   readPool,
@@ -48,10 +47,7 @@ const registrations = async () => {
 const passed = (step: string) => console.log(JSON.stringify({ case: `enroll: ${step}` }));
 
 const good = enrollment();
-await assert.rejects(register(good), /pool does not exist/);
-const initialize = await initializeInventory(connection, payer.publicKey);
-await sendAndConfirmTransaction(connection, new Transaction().add(initialize), [payer]);
-for (let i = 0; i < 60 && !(await readPool(finalized)); i++) await Bun.sleep(1000);
+assert.ok(await readPool(finalized), 'Run tests/e2e/gacha-pool.ts first');
 
 // 1. A wrong key, a broken proof and another worker setting stop before a transaction.
 const other = enrollment(good.deployment);

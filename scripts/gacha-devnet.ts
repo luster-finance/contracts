@@ -1,14 +1,7 @@
-import type { TransactionInstruction } from '@solana/web3.js';
 import assert from 'node:assert/strict';
 import { resolve, sep } from 'node:path';
 import { mkdirSync, readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
-import {
-  Connection,
-  PublicKey,
-  Transaction,
-  ComputeBudgetProgram,
-  sendAndConfirmTransaction,
-} from '@solana/web3.js';
+import { Connection, PublicKey } from '@solana/web3.js';
 import {
   deserializeAssetV1,
   deserializeCollectionV1,
@@ -16,7 +9,9 @@ import {
 } from '@metaplex-foundation/mpl-core';
 import { publicKey, lamports } from '@metaplex-foundation/umi';
 import clusters from '../client/clusters.json' with { type: 'json' };
+import { devnetApproval } from './deploy-gacha.ts';
 import { devnetPayer } from './devnet-payer.ts';
+import { createPool, seedCoins } from './gacha-pool.ts';
 import {
   gachaProgram,
   poolAddress,
@@ -25,22 +20,21 @@ import {
   inventorySize,
   digest,
   appendInventoryHash,
-  initializeInventory,
-  seedInstruction,
   readPool,
 } from '../client/gacha.mjs';
 
 const base = 'https://testnet.luster.finance/inventory';
 const edition = 'Luster Coin Pack';
-const [command, directory] = Bun.argv.slice(2);
+const [command, argument] = Bun.argv.slice(2);
+const directory = command === 'metadata' ? argument : undefined;
 assert.ok(
   ['metadata', 'initialize', 'seed', 'verify'].includes(command),
-  'Use metadata [directory], initialize, seed or verify',
+  'Use metadata [directory], initialize <approved SHA-256>, seed <approved SHA-256> or verify',
 );
-assert.ok(
-  !directory || command === 'metadata',
-  'A local directory is only supported for metadata validation',
-);
+const spends = command === 'initialize' || command === 'seed';
+assert.ok(spends || command === 'metadata' || !argument, 'This command takes no other argument');
+// Refuse a missing hash before anything is read.
+const approval = spends ? devnetApproval(argument) : null;
 type AssetRecord = {
   serial: number;
   asset: string;
@@ -189,22 +183,18 @@ async function checkCollection(minted: number) {
   assert.equal(collection.uri, collectionMeta.uri);
   return collection;
 }
-if (command === 'initialize' || command === 'seed') {
+if (approval) {
   const admin = devnetPayer();
-  const send = (...ix: TransactionInstruction[]) =>
-    sendAndConfirmTransaction(
-      c,
-      new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 900000 }), ...ix),
-      [admin],
-      { commitment: 'confirmed', preflightCommitment: 'confirmed' },
-    );
-  let pool = await readPool(c);
-  if (!pool) {
-    journal.initialize = await send(await initializeInventory(c, admin.publicKey));
-    save();
-    pool = await readPool(c);
+  const plan = { collection: { name: collectionMeta.data.name, uri: collectionMeta.uri }, coins: rows };
+  if (command === 'initialize') {
+    const signature = await createPool(approval, admin, plan);
+    if (signature) {
+      journal.initialize = signature;
+      save();
+    }
   }
-  assert.ok(pool, 'Initialized pool is unavailable');
+  const pool = await readPool(c);
+  assert.ok(pool, 'The pool does not exist. Run initialize first');
   assert.equal(
     Buffer.from(pool.root).toString('hex'),
     rootAt[pool.seeded].toString('hex'),
@@ -216,19 +206,11 @@ if (command === 'initialize' || command === 'seed') {
     console.log('Finalized pool', poolAddress.toString(), 'collection', collectionAddress.toString(), name);
     process.exit(0);
   }
-  for (let start = pool.seeded; start < rows.length; start += 5) {
-    const batch = rows.slice(start, start + 5);
-    const sig = await send(
-      ...(await Promise.all(
-        batch.map((row) =>
-          seedInstruction(c, admin.publicKey, row.serial, row.name, Buffer.from(row.metadataSha256, 'hex')),
-        ),
-      )),
-    );
-    for (const row of batch) journal[row.serial] = sig;
+  await seedCoins(approval, admin, plan, (serials, signature) => {
+    for (const serial of serials) journal[serial] = signature;
     save();
-    console.log('Seeded through', batch[batch.length - 1].serial, sig);
-  }
+    console.log('Seeded through', serials[serials.length - 1], signature);
+  });
 }
 let pool;
 for (let i = 0; i < 60; i++) {

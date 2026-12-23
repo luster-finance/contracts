@@ -9,6 +9,7 @@ import { devnetPayer } from './devnet-payer.ts';
 export const LOADER = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
 export const CLI_VERSION = '4.4.2';
 const DEVNET_ADMIN = new PublicKey('2KTk6hE1Gvp8WEF8bqY74D74Xxdk4N9yAMz2xwLYxjWo');
+const DEVNET_PROGRAM = new PublicKey('GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6');
 
 const SET_AUTHORITY_CHECKED = Buffer.from([7, 0, 0, 0]);
 const BUFFER_HEADER = 37;
@@ -21,31 +22,71 @@ const WRITE_FEE = 10_054;
 const OTHER_FEES = 30_117;
 /** Stop before sending when the writes that landed and those still missing would cost more than this. */
 export const MAX_DEPLOY_FEES = 10_000_000;
-/** The approved total, less the highest estimate for the pool and 100 coins, and the later trial purchases. */
-export const MAX_PROGRAM_COST = 2_400_000_000 - 370_000_000 - 19_838_500;
+/** The highest estimate for the pool, its collection and 100 coins. */
+export const MAX_POOL_COST = 370_000_000;
+/** The approved total, less the pool and the later trial purchases. */
+export const MAX_PROGRAM_COST = 2_400_000_000 - MAX_POOL_COST - 19_838_500;
 const PRIORITY_FEE = '20000';
 const SIGN_ATTEMPTS = '30';
 const CLI_TIMEOUT_MS = 45 * 60_000;
+/** A transaction cannot land after its blockhash is this many blocks old. */
+const BLOCKHASH_BLOCKS = 150;
 
-export interface Target {
+export interface Approval {
   rpc: string;
   genesisHash: string;
   /** Pays for the deployment and receives the upgrade authority. */
   admin: PublicKey;
+  binary: string;
+  /** SHA-256 of the approved build, in lowercase hex. */
+  sha256: string;
+}
+export interface Target extends Approval {
   /** Keypair file of the program ID. It is also the upgrade authority until the handover. */
   programKey: string;
   /** Keypair file of the buffer. Keep it until the deployment is verified, because a resume needs it. */
   bufferKey: string;
-  binary: string;
+}
+
+/** The only Devnet target of the deployment and of the pool. */
+export function devnetApproval(approvedSha256 = ''): Approval & { program: PublicKey } {
+  assert.match(approvedSha256, /^[0-9a-f]{64}$/, 'Pass the approved SHA-256 of gacha.so');
+  assert.equal(idl.address, DEVNET_PROGRAM.toBase58(), 'The client IDL names another program');
+  return {
+    rpc: clusters.devnet.rpc,
+    genesisHash: clusters.devnet.genesisHash,
+    admin: DEVNET_ADMIN,
+    program: DEVNET_PROGRAM,
+    binary: 'target/deploy/gacha.so',
+    sha256: approvedSha256,
+  };
 }
 
 function readKey(path: string): Keypair {
-  assert.equal(statSync(path).mode & 0o077, 0, 'A keypair file is readable by other users');
+  let mode: number;
+  let key: Keypair;
   try {
-    return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(path, 'utf8'))));
+    mode = statSync(path).mode;
+    key = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(path, 'utf8'))));
   } catch {
-    throw new Error('A keypair file is not a Solana keypair');
+    throw new Error('A keypair file is missing or is not a Solana keypair');
   }
+  assert.equal(mode & 0o077, 0, 'A keypair file is readable by other users');
+  return key;
+}
+
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+export const sol = (lamports: number) => `${(lamports / 1e9).toFixed(9)} SOL`;
+
+/** Read the local build. Its hash must be the approved one and its IDL the one that the clients use. */
+function readBuild({ binary, sha256: approved }: Approval) {
+  const bytes = readFileSync(binary);
+  assert.equal(sha256(bytes), approved, 'The local gacha.so is not the approved build');
+  const [built, client] = ['target/idl/gacha.json', 'client/idl/gacha.json'].map((path) =>
+    readFileSync(path),
+  );
+  assert.ok(built.equals(client), 'The client IDL is not from the local build');
+  return bytes;
 }
 
 const programDataAddress = (program: PublicKey) =>
@@ -54,9 +95,12 @@ const programDataAddress = (program: PublicKey) =>
 const optionalKey = (data: Buffer, at: number) =>
   data[at] === 1 ? new PublicKey(data.subarray(at + 1, at + 33)) : null;
 
-export async function readProgram(connection: Connection, program: PublicKey) {
+export async function readProgram(connection: Connection, program: PublicKey, minContextSlot?: number) {
   const address = programDataAddress(program);
-  const [account, data] = await connection.getMultipleAccountsInfo([program, address], 'finalized');
+  const [account, data] = await connection.getMultipleAccountsInfo([program, address], {
+    commitment: 'finalized',
+    minContextSlot,
+  });
   if (!account && !data) return null;
   assert.ok(
     account?.executable && account.owner.equals(LOADER),
@@ -84,6 +128,13 @@ export async function readBuffer(connection: Connection, buffer: PublicKey) {
   };
 }
 
+/** Refuse a deployment above a limit, before anything is sent. */
+export function checkDeployBudget({ fees, cost, available }: Record<'fees' | 'cost' | 'available', number>) {
+  assert.ok(fees <= MAX_DEPLOY_FEES, `The fees would exceed ${sol(MAX_DEPLOY_FEES)}. Nothing was sent`);
+  assert.ok(cost <= MAX_PROGRAM_COST, `The cost would exceed ${sol(MAX_PROGRAM_COST)}. Nothing was sent`);
+  assert.ok(available > cost, 'The payer cannot cover the cost. Nothing was sent');
+}
+
 export function deployFees(binary: Buffer, written: Buffer | null, landedWrites: number) {
   let missing = 0;
   for (let at = 0; at < binary.length; at += WRITE_BYTES) {
@@ -92,9 +143,6 @@ export function deployFees(binary: Buffer, written: Buffer | null, landedWrites:
   }
   return (missing + landedWrites) * WRITE_FEE + OTHER_FEES;
 }
-
-const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-const sol = (lamports: number) => `${(lamports / 1e9).toFixed(9)} SOL`;
 
 async function eventually<T>(read: () => Promise<T | null | undefined | false>, seconds = 90) {
   for (let i = 0; i < seconds; i++) {
@@ -120,7 +168,7 @@ export async function report(connection: Connection, program: PublicKey, buffer:
  * Run one official CLI command that reads the payer once from stdin. The child gets no other secret: its
  * environment is reduced and the user's Solana configuration is not read.
  */
-async function solana(target: Target, payer: Keypair | null, args: string[]) {
+async function solana(target: Target, payer: Keypair | null, args: string[], stop?: AbortSignal) {
   const labels: [path: string, label: string][] = [
     [target.programKey, '<program key>'],
     [target.bufferKey, '<buffer key>'],
@@ -134,23 +182,52 @@ async function solana(target: Target, payer: Keypair | null, args: string[]) {
     stdout: 'pipe',
     stderr: 'pipe',
     timeout: CLI_TIMEOUT_MS,
+    signal: stop,
+    killSignal: 'SIGINT',
   });
-  const stop = () => child.kill('SIGINT');
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  if (payer) child.stdin.write(JSON.stringify([...payer.secretKey]));
+  await child.stdin.end();
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { ok: code === 0, output: redact(`${stdout}${stderr}`).trim() };
+}
+
+const checkpoint = (stop?: AbortSignal) => assert.ok(!stop?.aborted, 'Interrupted');
+
+/** Turn a signal into a stop at the next safe point, so that the state on chain is still reported. */
+async function interruptible<T>(work: (stop: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  const stop = () => {
+    console.log('Stopping. The state on chain follows within two minutes');
+    controller.abort();
+  };
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  for (const signal of signals) process.on(signal, stop);
   try {
-    if (payer) child.stdin.write(JSON.stringify([...payer.secretKey]));
-    await child.stdin.end();
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    return { ok: code === 0, output: redact(`${stdout}${stderr}`).trim() };
+    return await work(controller.signal);
   } finally {
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
+    for (const signal of signals) process.off(signal, stop);
   }
+}
+
+/**
+ * An earlier attempt may have sent the final transaction just before it was killed. If that landed after the
+ * CLI starts, the CLI would write the whole program again as an upgrade. Wait until it can no longer land.
+ */
+async function waitForEarlierAttempt(connection: Connection, program: PublicKey, stop?: AbortSignal) {
+  const last = (await connection.getBlockHeight('confirmed')) + BLOCKHASH_BLOCKS;
+  console.log('Waiting until no transaction of an earlier attempt can land. This takes about a minute');
+  const expired = await eventually(async () => {
+    checkpoint(stop);
+    return (await connection.getBlockHeight('finalized')) > last;
+  }, 300);
+  assert.ok(expired, 'The cluster is too slow. Nothing was sent');
+  const deployed = await readProgram(connection, program, await connection.getSlot('finalized'));
+  if (deployed) console.log('The earlier attempt deployed the program');
+  return deployed !== null;
 }
 
 async function checkTarget(target: Target, payer: Keypair) {
@@ -163,11 +240,11 @@ async function checkTarget(target: Target, payer: Keypair) {
 }
 
 /** Create or resume the buffer, write the program and deploy it, with the program key as upgrade authority. */
-export async function upload(target: Target, payer: Keypair) {
+export async function upload(target: Target, payer: Keypair, stop?: AbortSignal) {
   const connection = await checkTarget(target, payer);
   const program = readKey(target.programKey).publicKey;
   const buffer = readKey(target.bufferKey).publicKey;
-  const binary = readFileSync(target.binary);
+  const binary = readBuild(target);
   assert.equal(await readProgram(connection, program), null, 'The program already exists');
 
   const pending = await readBuffer(connection, buffer);
@@ -186,15 +263,15 @@ export async function upload(target: Target, payer: Keypair) {
   console.log('Binary', binary.length, 'bytes', sha256(binary));
   console.log('Payer', target.admin.toBase58(), 'holds', sol(balance));
   console.log('Expected cost', sol(cost), 'including fees of', sol(fees));
-  assert.ok(fees <= MAX_DEPLOY_FEES, `The fees would exceed ${sol(MAX_DEPLOY_FEES)}. Nothing was sent`);
-  assert.ok(cost <= MAX_PROGRAM_COST, `The cost would exceed ${sol(MAX_PROGRAM_COST)}. Nothing was sent`);
-  assert.ok(balance + (pending?.lamports ?? 0) > cost, 'The payer cannot cover the cost. Nothing was sent');
+  checkDeployBudget({ fees, cost, available: balance + (pending?.lamports ?? 0) });
+  if ((pending || landed.length) && (await waitForEarlierAttempt(connection, program, stop))) return;
+  checkpoint(stop);
 
   const signers = ['--fee-payer', '-', '--upgrade-authority', target.programKey];
   const accounts = ['--program-id', target.programKey, '--buffer', target.bufferKey];
   const sending = ['--with-compute-unit-price', PRIORITY_FEE, '--max-sign-attempts', SIGN_ATTEMPTS];
   const deployment = ['program', 'deploy', target.binary, ...signers, ...accounts, ...sending];
-  const result = await solana(target, payer, ['--keypair', target.programKey, ...deployment]);
+  const result = await solana(target, payer, ['--keypair', target.programKey, ...deployment], stop);
   console.log(result.output);
   // The chain decides whether the deployment landed. The CLI can also fail after sending it.
   const deployed = await eventually(() => readProgram(connection, program), result.ok ? 90 : 45);
@@ -248,7 +325,8 @@ async function handOver(connection: Connection, target: Target, payer: Keypair) 
 }
 
 /** Compare the finalized authority and program bytes with the approved values. */
-export async function verify(target: Omit<Target, 'programKey' | 'bufferKey'>, program: PublicKey) {
+export async function verify(target: Approval, program: PublicKey) {
+  readBuild(target);
   const connection = new Connection(target.rpc, 'finalized');
   assert.equal(await connection.getGenesisHash(), target.genesisHash, 'The RPC serves another cluster');
   const deployed = await readProgram(connection, program);
@@ -258,7 +336,7 @@ export async function verify(target: Omit<Target, 'programKey' | 'bufferKey'>, p
     target.admin.toBase58(),
     'The admin is not the upgrade authority',
   );
-  assert.equal(sha256(deployed.binary), sha256(readFileSync(target.binary)), 'The deployed program differs');
+  assert.equal(sha256(deployed.binary), target.sha256, 'The deployed program is not the approved build');
   console.log('Verified at finalized. Program', program.toBase58(), 'slot', deployed.slot.toString());
   console.log('Upgrade authority', target.admin.toBase58());
   console.log('SHA-256', sha256(deployed.binary));
@@ -266,21 +344,26 @@ export async function verify(target: Omit<Target, 'programKey' | 'bufferKey'>, p
 
 /** Deploy, hand the authority over and verify. A rerun continues from the state on chain. */
 export async function deploy(target: Target, payer: Keypair) {
+  readBuild(target);
   const connection = await checkTarget(target, payer);
   const program = readKey(target.programKey).publicKey;
   const buffer = readKey(target.bufferKey).publicKey;
   try {
-    // The CLI would treat a deployment that is not finalized yet as a program to upgrade.
-    const landed = await connection.getAccountInfo(program, 'confirmed');
-    let deployed = landed && (await eventually(() => readProgram(connection, program)));
-    assert.ok(deployed || !landed, 'The program is not finalized yet. Run the same command again');
-    if (!deployed) {
-      await upload(target, payer);
-      deployed = await readProgram(connection, program);
-    }
-    // Repeating the CLI command on an existing program would write the whole program again as an upgrade.
-    if (deployed?.authority?.equals(program)) await handOver(connection, target, payer);
-    await verify(target, program);
+    await interruptible(async (stop) => {
+      // The CLI would treat a deployment that is not finalized yet as a program to upgrade.
+      const landed = await connection.getAccountInfo(program, 'confirmed');
+      let deployed = landed && (await eventually(() => readProgram(connection, program)));
+      assert.ok(deployed || !landed, 'The program is not finalized yet. Run the same command again');
+      if (!deployed) {
+        await upload(target, payer, stop);
+        deployed = await readProgram(connection, program);
+      }
+      checkpoint(stop);
+      // Repeating the CLI command on an existing program would write the whole program again as an upgrade.
+      if (deployed?.authority?.equals(program)) await handOver(connection, target, payer);
+      await verify(target, program);
+      assert.equal(await readBuffer(connection, buffer), null, 'The buffer is left over. Use close-buffer');
+    });
   } catch (error) {
     await report(connection, program, buffer).catch(() => console.log('The current state is unreadable'));
     throw error;
@@ -295,6 +378,9 @@ export async function closeBuffer(target: Target, payer: Keypair) {
   const pending = await readBuffer(connection, buffer);
   assert.ok(pending, 'The buffer does not exist');
   assert.ok(pending.authority?.equals(program), 'The buffer belongs to another authority');
+  const balance = await connection.getBalance(target.admin, 'confirmed');
+  console.log('Payer', target.admin.toBase58(), 'holds', sol(balance));
+  assert.ok(balance >= 10_000, 'The payer cannot cover the fee. Nothing was sent');
   // Without a recipient the CLI would read the payer from stdin a second time and fail.
   const accounts = ['--authority', target.programKey, '--recipient', target.admin.toBase58()];
   const closing = ['--keypair', '-', 'program', 'close', buffer.toBase58(), ...accounts];
@@ -307,22 +393,16 @@ export async function closeBuffer(target: Target, payer: Keypair) {
 }
 
 if (import.meta.main) {
-  const [command, ...rest] = Bun.argv.slice(2);
-  assert.ok(rest.length === 0, 'This command takes no other argument');
-  const devnet = {
-    rpc: clusters.devnet.rpc,
-    genesisHash: clusters.devnet.genesisHash,
-    admin: DEVNET_ADMIN,
-    binary: 'target/deploy/gacha.so',
-  };
-  const program = new PublicKey(idl.address);
-  if (command === 'verify') await verify(devnet, program);
+  const [command, approvedSha256, ...rest] = Bun.argv.slice(2);
+  assert.ok(rest.length === 0, 'Use <command> <approved SHA-256>');
+  const { program, ...approval } = devnetApproval(approvedSha256);
+  if (command === 'verify') await verify(approval, program);
   else {
     assert.ok(command === 'deploy' || command === 'close-buffer', 'Use deploy, close-buffer or verify');
     const { GACHA_PROGRAM_KEY: programKey, GACHA_BUFFER: bufferKey } = process.env;
-    assert.ok(programKey && bufferKey, 'Set GACHA_PROGRAM_KEY and GACHA_BUFFER in .env');
-    assert.ok(readKey(programKey).publicKey.equals(program), 'The program key does not match the IDL');
-    const target = { ...devnet, programKey, bufferKey };
+    assert.ok(programKey && bufferKey, 'Set GACHA_PROGRAM_KEY and GACHA_BUFFER for this run');
+    assert.ok(readKey(programKey).publicKey.equals(program), 'The program key is not for the approved ID');
+    const target = { ...approval, programKey, bufferKey };
     await (command === 'deploy' ? deploy : closeBuffer)(target, devnetPayer());
   }
 }
