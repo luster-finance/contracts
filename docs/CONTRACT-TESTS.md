@@ -23,13 +23,14 @@ The slot hash tests write chosen SlotHashes rows into LiteSVM and settle a weigh
 
 LiteSVM has no Ed25519 precompile in this setup, so these tests write the admitted ticket as account state. The localnet suite covers the signed admission. It simulates one signed purchase and then lands it in a later slot, and checks that the two admissions have different seeds. It also sends a purchase and its settlement in one transaction, which returns `EntropyUnavailable`.
 
-To check that the tests catch a regression, make one of these changes in a disposable checkout, run `just test-integration`, and expect the named test to fail.
+To check that the tests catch a regression, make one of these changes to the program in a disposable checkout, run `just test-integration`, and expect the named test to fail.
 
 | Change | Failing test |
 | --- | --- |
 | Leave `slot_hash` out of the digest in `ecvrf::vrf_input` | `another_hash_for_the_same_slot_is_another_draw` |
 | Change `MAX_TIMEOUT_SLOTS` to 257 | `a_deadline_over_256_slots_is_refused_at_setup_and_admission` |
-| Add an account to `settle_ecvrf` in the IDL | The ABI check in `bun test tests/unit/gacha-abi.test.ts` |
+
+For a change to the IDL alone, add an account to `settle_ecvrf` in `client/idl/gacha.json` and run `bun test tests/unit/gacha-abi.test.ts`. Its ABI check then fails. `just test-integration` does not run this test.
 
 The validator harness verifies fixture hashes and provides ephemeral wallets, RPC and indexer ports. Set `DEMO_NFT_LOCAL_PORT` for concurrent runs. `anchor run test` invokes `just test-e2e`, which builds and provisions its own local validator, authorities, and HTTP service. No pre-existing RPC, indexer, or signing wallet is required.
 

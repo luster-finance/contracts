@@ -8,11 +8,11 @@ skip-lint = false
 
 [programs.localnet]
 marketplace = "3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4"
-gacha = "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf"
+gacha = "GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6"
 payments = "8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2"
 
 [programs.devnet]
-gacha = "23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf"
+gacha = "GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6"
 payments = "8CtYxApngpo6GBYEQKibzMZg98wnUBNkS4sMqU5TGvh2"
 
 [provider]

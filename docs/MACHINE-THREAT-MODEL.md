@@ -2,7 +2,7 @@
 
 **Trust and custody.** The upgrade authority can replace the code that controls every escrow. Use a multisig vault and verify the loader's actual authority before funding. Each pool has an independent admin that controls appraisals, weights, inventory, treasury destination, signing-key rotation and liquidity. Publish those keys, the canonical stablecoin mint and the operational policy for the selected cluster. A signature proves an authorized conversion quote. The program cannot authenticate a CoinGecko feed or an operator's appraisal. Pool-currency payments are checked directly against the published price.
 
-**ECVRF operator.** One first-party key per pool produces every result. The program verifies the proof against the key frozen on the ticket, so the operator cannot substitute an output. The draw input includes the bank hash of the admission slot, which is fixed only when that block closes, so the operator cannot compute the result when it signs a quote or sends a purchase, as long as the published program is running and nobody who decides the contents of that block helps it. The operator can still withhold a proof. A withheld proof makes the ticket refundable at its deadline in the original currency. If the fixed pool's VRF key is lost, purchases can be refunded after their deadline, but the remaining coins cannot leave the pool without a program upgrade. Keep the VRF key separate from the quote signer and the relayer. [Purchase and delivery](LUS-97-design.md#purchase-and-delivery)
+**ECVRF operator.** One first-party key per pool produces every result. The program verifies the proof against the key frozen on the ticket, so the operator cannot substitute an output. The draw input includes the bank hash of the admission slot, which is fixed only when that block closes, so the operator cannot compute the result when it signs a quote or sends a purchase, as long as the published program is running, the hash cannot be predicted, and nobody who decides the contents of that block helps it. The operator can still withhold a proof. A withheld proof makes the ticket refundable at its deadline in the original currency. If the fixed pool's VRF key is lost, purchases can be refunded after their deadline, but the remaining coins cannot leave the pool without a program upgrade. Keep the VRF key separate from the quote signer and the relayer. [Purchase and delivery](LUS-97-design.md#purchase-and-delivery)
 
 **Before randomness.** The ticket commits all available slots and weights at admission. No proof for a different snapshot can settle it. Only one buyer can reserve a given pool at a time. Registration, removal, repricing, financial policy changes and buyback are locked until resolution. Pause toggles are allowed and do not inhibit settlement, refund or claiming escrow. A quote commits to the inventory version, mint, price, buyer and receipt. A competing transaction can occupy the pool or invalidate a stale quote but cannot take another buyer's prize. Receipts persist, preventing reuse after success or refund.
 
@@ -10,7 +10,7 @@
 
 ## Who can influence a draw
 
-"Removed" assumes that the published program is running and that nobody who decides the contents of the admission block helps the operator.
+"Removed" and "without knowing the result" assume that the published program is running, that the bank hash of the admission slot cannot be predicted, and that nobody who decides the contents of that block helps the operator.
 
 | Party | What it can do | Effect of the slot hash |
 | --- | --- | --- |
@@ -25,7 +25,7 @@
 | Holder of a leaked VRF key | Compute results once the admission block closes, and take the operator's place in the rows above. It cannot sign quotes. | A lost key turns later purchases into refunds. A key cannot be rotated on an enrolled pool. |
 | Buyer alone | Simulation returns no result, because the hash does not exist. A proof seen in an unlanded or failed settlement reveals the result early, and the buyer can then only try to delay settlement. | No choice of result. |
 
-A bank hash can be easier to predict when the block holds few other transactions. The program does not check for this.
+A bank hash can be easier to predict when the block holds few other transactions. The program does not check for this. It only ensures that settlement cannot read the hash in the admission slot.
 
 A refunded draw stores no slot hash and no proof, so its result cannot be checked later. [What can be verified and when](LUS-97-design.md#check-the-recorded-slot-hash)
 

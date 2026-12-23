@@ -33,11 +33,12 @@ deploy-devnet-payments:
     test "$(solana-keygen pubkey "${PAYMENTS_PROGRAM_KEY:?Set PAYMENTS_PROGRAM_KEY in .env}")" = "$(bun -p "(await Bun.file('client/idl/payments.json').json()).address")"
     solana -u devnet -k "${DEMO_PAYER:?Set DEMO_PAYER in .env}" program deploy target/deploy/payments.so --program-id "$PAYMENTS_PROGRAM_KEY" --upgrade-authority "$DEMO_PAYER" --buffer "${PAYMENTS_BUFFER:?Set PAYMENTS_BUFFER in .env}" --with-compute-unit-price 20000 --max-sign-attempts 30
 
+# Exercise the deployment, the pool and the registration with throwaway keys. Use --no-dotenv in a clone with .env.
+test-deploy: build
+    bash scripts/test-deploy.sh
+
 setup-paid-devnet quote_signer treasury:
     bun scripts/paid-devnet.ts setup "$1" "$2"
-
-seed-devnet-inventory:
-    bun scripts/gacha-devnet.ts seed
 
 verify-devnet-inventory:
     bun scripts/gacha-devnet.ts verify
