@@ -15,7 +15,7 @@ mod tickets;
 use machine::Policy;
 use machine_accounts::*;
 
-declare_id!("23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf");
+declare_id!("GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6");
 
 pub const SIZE: u8 = 100;
 const METADATA: &str = "https://testnet.luster.finance/inventory";

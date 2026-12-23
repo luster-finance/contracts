@@ -55,6 +55,7 @@ A new transaction is built only after preflight explicitly fails, after a landed
 - [Fixed inventory purchases, proofs and escrow transfers](../client/INVENTORY-DRAW.md).
 - [Weighted machine instructions, signed quotes, odds and event contract](../client/MACHINES.md).
 - [ECVRF wire format, evidence sources and purchase builders](LUS-97-design.md#proof-wire-format-version-2).
+- [Devnet deployment, costs, limits and recovery for the ECVRF program](LUS-97-devnet-deployment.md). [deploy-gacha.ts](../scripts/deploy-gacha.ts) deploys the program and hands over its upgrade authority. [gacha-pool.ts](../scripts/gacha-pool.ts) creates the pool and coins only after that is verified, and [enroll-ecvrf.ts](../scripts/enroll-ecvrf.ts) registers the public key. `just test-deploy` exercises all three on a local validator.
 
 `client/payments.mts` and `client/gacha.mts` are the SDK sources. The checked-in `.mjs` files serve JavaScript consumers. Web uses TypeScript copies with local imports and vendors the IDLs. `scripts/test-validator.sh` owns local validator startup and cleanup.
 
@@ -81,9 +82,9 @@ A failed read throws `EcvrfReadError` with one of these `code` values. It never 
 
 ### Gacha client migration
 
-Use `client/gacha.mts` or `client/gacha.mjs`, `client/idl/gacha.json`, `client/types/gacha.ts` and the `gachaProgram` SDK export. The previous SDK entry points `client/inventory-draw.mts` and `client/inventory-draw.mjs` re-export Gacha and retain `inventoryProgram`. The IDL at `client/idl/inventory_draw.json` and the `InventoryDraw` type at `client/types/inventory_draw.ts` retain the previous metadata names. `just build` also links the previous local Web artifact `target/deploy/inventory_draw.so` to `gacha.so`.
+Use `client/gacha.mts` or `client/gacha.mjs`, `client/idl/gacha.json`, `client/types/gacha.ts` and the `gachaProgram` SDK export. The client files under the previous name were removed. The recorded ORAO demo keeps its [client and IDL at `b8907b9`](https://github.com/luster-finance/contracts/tree/b8907b97675587d2180729f8c69209019826a218/client). `just build` still links the previous local Web artifact `target/deploy/inventory_draw.so` to `gacha.so`.
 
-Use `scripts/gacha-devnet.ts` for the Devnet utility formerly at `scripts/inventory-devnet.ts`. The inventory seeding and verification recipes in `justfile` still operate on prize stock.
+Use `scripts/gacha-devnet.ts` for the Devnet utility formerly at `scripts/inventory-devnet.ts`. `just verify-devnet-inventory` still operates on prize stock.
 
 Web can update its [vendored SDK and IDL](https://github.com/luster-finance/web/tree/1a5ba5c1e972bcb2fe0da969c218e5c72ed7b089/src/contracts) and [localnet loader](https://github.com/luster-finance/web/blob/1a5ba5c1e972bcb2fe0da969c218e5c72ed7b089/scripts/localnet.ts) together. The [Docs generator](https://github.com/luster-finance/docs/blob/ad7c746d7a71932c4191848bef9e4d08c26512ba/scripts/contracts-reference.py) can switch to the canonical IDL when it updates its contracts revision. Keep the pinned historical proof links and the public routes at their recorded paths.
 

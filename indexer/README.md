@@ -38,9 +38,9 @@ Each entity also supports `/{plural}` and `/{plural}/{id}` for pools, tiers, pri
 
 ```sh
 base=http://127.0.0.1:8080
-pool=EUr22n9XtnfKPqJoZCQNj4W1fLQ3TEY5QHpWQ3t9svsr
+pool=$(curl -fsS "$base/pools" | jq -r '.data.items[0].id')
 curl -fsS "$base/pools/$pool/odds"
-curl -fsS "$base/draws/BkX7XsGjo89w4eD96Vc3d3RCJDKB3NLxkWdYA5soHea4"
+curl -fsS "$base/pools/$pool/draws?limit=1"
 cursor=$(curl -fsS "$base/pools/$pool" | jq -r .cursor)
 curl -N "$base/stream?cursor=$cursor"
 ```

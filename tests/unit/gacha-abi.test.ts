@@ -1,9 +1,8 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
 import idl from '../../client/idl/gacha.json';
-import previousPathIdl from '../../client/idl/inventory_draw.json';
-import { inventoryProgram } from '../../client/inventory-draw.mjs';
 import {
   appendInventoryHash,
   assetAddress,
@@ -16,11 +15,13 @@ import {
   poolAddress,
 } from '../../client/gacha.mjs';
 
+const recordedProgram = '23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf';
+
 test('the Gacha ABI adds only the admission slot hash and its error to the LUS-97 baseline', () => {
   const before: typeof idl = JSON.parse(
     execFileSync('git', ['show', '43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25:client/idl/gacha.json'], {
       encoding: 'utf8',
-    }),
+    }).replaceAll(recordedProgram, idl.address),
   );
   const removed = new Set([
     'close_fixed_oracle_requests',
@@ -70,8 +71,6 @@ test('the Gacha ABI adds only the admission slot hash and its error to the LUS-9
     ...surviving(oldErrors),
     { code: 7020, name: 'EntropyUnavailable', msg: 'The admission slot hash is unavailable' },
   ]);
-  expect(previousPathIdl).toEqual({ ...idl, metadata: { ...idl.metadata, name: 'inventory_draw' } });
-  expect(inventoryProgram.toBase58()).toBe(before.address);
 });
 
 test('settlement takes no sysvar account, so a caller cannot supply the slot hash', () => {
@@ -97,18 +96,18 @@ test('settlement takes no sysvar account, so a caller cannot supply the slot has
   expect(accounts.filter(({ address }) => address?.startsWith('Sysvar'))).toEqual([]);
 });
 
-test('retained Gacha addresses and signed quote bytes remain valid', () => {
-  // These vectors were produced by the SDK at 6ca5b81, before the program rename.
+test('Gacha addresses and signed quote bytes follow the published seeds', () => {
+  // The seeds are spelled out here, so a change in the SDK fails whichever program ID is built.
   const buyer = new PublicKey(Buffer.alloc(32, 2));
   const requestId = Buffer.alloc(16, 5);
   const root = Buffer.alloc(32, 6);
   const machine = machineAddress(42n);
   const ticket = machineTicket(machine, buyer, requestId);
-  const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
-  const [programData] = PublicKey.findProgramAddressSync([gachaProgram.toBytes()], loader);
+  const program = new PublicKey(idl.address);
+  const pda = (...seeds: Uint8Array[]) => PublicKey.findProgramAddressSync(seeds, program)[0].toBase58();
+  const text = (seed: string) => Buffer.from(seed);
   expect({
     program: gachaProgram.toBase58(),
-    programData: programData.toBase58(),
     pool: poolAddress.toBase58(),
     collection: collectionAddress.toBase58(),
     asset: assetAddress(10).toBase58(),
@@ -116,17 +115,23 @@ test('retained Gacha addresses and signed quote bytes remain valid', () => {
     ticket: ticket.toBase58(),
     prize: machinePrize(machine, 3, 127).toBase58(),
   }).toEqual({
-    program: '23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf',
-    programData: 'kPhuD7dnhfyWMHMxzdhdo325XcwxcFtvrrXmwxV2MhY',
-    pool: 'EUr22n9XtnfKPqJoZCQNj4W1fLQ3TEY5QHpWQ3t9svsr',
-    collection: 'hMA9o44FaF1ZGfzDxFtkRXxnF2CqbLnNemVvKxx42Tr',
-    asset: '29mfpyH4zepMQZPUDLTpHgguFDuYAVqPHvuHzYpM4hxP',
-    machine: '5CrpwKWNMnKTheqzphnFkCLE4gp9SmYte4Gq5BdzZouz',
-    ticket: 'EJLdEqFoJ1Zy4CasizSZcUCGfgysmAZd64iMaDZfDYRs',
-    prize: '3NjqVvGGVK3MGRe1Pj4Z32EKQLELYwLW7yv55sFdabuF',
+    program: idl.address,
+    pool: pda(text('pool')),
+    collection: pda(text('collection')),
+    asset: pda(text('coin'), Uint8Array.of(10)),
+    machine: pda(text('machine'), Uint8Array.of(42, 0, 0, 0, 0, 0, 0, 0)),
+    ticket: pda(text('ticket'), machine.toBytes(), buyer.toBytes(), requestId),
+    prize: pda(text('prize'), machine.toBytes(), Uint8Array.of(3), Uint8Array.of(127)),
   });
-  expect(appendInventoryHash(root, 10, Buffer.alloc(32, 7)).toString('hex')).toBe(
-    '83021a0035bd994b9d4b0803190485345b03bb271464e82f794dc984377f946a',
+  const metadataHash = Buffer.alloc(32, 7);
+  expect(appendInventoryHash(root, 10, metadataHash).toString('hex')).toBe(
+    createHash('sha256')
+      .update('luster-inventory/inventory')
+      .update(root)
+      .update(Uint8Array.of(10))
+      .update(assetAddress(10).toBytes())
+      .update(metadataHash)
+      .digest('hex'),
   );
 
   const mint = new PublicKey(Buffer.alloc(32, 3));
@@ -134,7 +139,7 @@ test('retained Gacha addresses and signed quote bytes remain valid', () => {
   expect(encodeInventoryQuote({ buyer, mint, treasury, amount: 999n, expiresAt: 123n, requestId })).toEqual(
     Buffer.concat([
       Buffer.from('LUSQUOTE'),
-      Buffer.from('0fa01333f1ad7d0cc53e7f7038cd642fa74cf9228775ba9f598b4fbe66a9944c', 'hex'),
+      program.toBytes(),
       Buffer.alloc(32, 2),
       Buffer.alloc(32, 3),
       Buffer.from('e703000000000000', 'hex'),

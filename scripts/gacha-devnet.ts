@@ -1,14 +1,7 @@
-import type { TransactionInstruction } from '@solana/web3.js';
 import assert from 'node:assert/strict';
 import { resolve, sep } from 'node:path';
 import { mkdirSync, readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
-import {
-  Connection,
-  PublicKey,
-  Transaction,
-  ComputeBudgetProgram,
-  sendAndConfirmTransaction,
-} from '@solana/web3.js';
+import { Connection, PublicKey } from '@solana/web3.js';
 import {
   deserializeAssetV1,
   deserializeCollectionV1,
@@ -16,7 +9,9 @@ import {
 } from '@metaplex-foundation/mpl-core';
 import { publicKey, lamports } from '@metaplex-foundation/umi';
 import clusters from '../client/clusters.json' with { type: 'json' };
+import { devnetApproval } from './deploy-gacha.ts';
 import { devnetPayer } from './devnet-payer.ts';
+import { createPool, seedCoins } from './gacha-pool.ts';
 import {
   gachaProgram,
   poolAddress,
@@ -25,19 +20,21 @@ import {
   inventorySize,
   digest,
   appendInventoryHash,
-  initializeInventory,
-  seedInstruction,
   readPool,
 } from '../client/gacha.mjs';
 
 const base = 'https://testnet.luster.finance/inventory';
 const edition = 'Luster Coin Pack';
-const [command, directory] = Bun.argv.slice(2);
-assert.ok(['metadata', 'seed', 'verify'].includes(command), 'Use metadata [directory], seed or verify');
+const [command, argument] = Bun.argv.slice(2);
+const directory = command === 'metadata' ? argument : undefined;
 assert.ok(
-  !directory || command === 'metadata',
-  'A local directory is only supported for metadata validation',
+  ['metadata', 'initialize', 'seed', 'verify'].includes(command),
+  'Use metadata [directory], initialize <approved SHA-256>, seed <approved SHA-256> or verify',
 );
+const spends = command === 'initialize' || command === 'seed';
+assert.ok(spends || command === 'metadata' || !argument, 'This command takes no other argument');
+// Refuse a missing hash before anything is read.
+const approval = spends ? devnetApproval(argument) : null;
 type AssetRecord = {
   serial: number;
   asset: string;
@@ -157,51 +154,7 @@ const save = () => {
   writeFileSync(journalPath + '.tmp', JSON.stringify(journal, null, 2));
   renameSync(journalPath + '.tmp', journalPath);
 };
-if (command === 'seed') {
-  const admin = devnetPayer();
-  const send = (...ix: TransactionInstruction[]) =>
-    sendAndConfirmTransaction(
-      c,
-      new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 900000 }), ...ix),
-      [admin],
-      { commitment: 'confirmed', preflightCommitment: 'confirmed' },
-    );
-  let pool = await readPool(c);
-  if (!pool) {
-    journal.initialize = await send(await initializeInventory(c, admin.publicKey));
-    save();
-    pool = await readPool(c);
-  }
-  assert.ok(pool, 'Initialized pool is unavailable');
-  assert.equal(
-    Buffer.from(pool.root).toString('hex'),
-    rootAt[pool.seeded].toString('hex'),
-    'Remote metadata differs from committed prefix',
-  );
-  for (let start = pool.seeded; start < rows.length; start += 5) {
-    const batch = rows.slice(start, start + 5);
-    const sig = await send(
-      ...(await Promise.all(
-        batch.map((row) =>
-          seedInstruction(c, admin.publicKey, row.serial, row.name, Buffer.from(row.metadataSha256, 'hex')),
-        ),
-      )),
-    );
-    for (const row of batch) journal[row.serial] = sig;
-    save();
-    console.log('Seeded through', batch[batch.length - 1].serial, sig);
-  }
-}
 const finalized = new Connection(clusters.devnet.rpc, 'finalized');
-let pool;
-for (let i = 0; i < 60; i++) {
-  pool = await readPool(finalized);
-  if (pool?.seeded === inventorySize) break;
-  if (command === 'verify') break;
-  await Bun.sleep(1000);
-}
-assert.equal(pool?.seeded, inventorySize);
-assert.equal(Buffer.from(pool.root).toString('hex'), root);
 const unpack = <T>(
   key: PublicKey | string,
   info: Awaited<ReturnType<Connection['getAccountInfo']>>,
@@ -217,16 +170,58 @@ const unpack = <T>(
     executable: false,
   });
 };
-const collection = unpack(
-  collectionAddress,
-  await finalized.getAccountInfo(collectionAddress),
-  deserializeCollectionV1,
-);
-assert.equal(collection.updateAuthority, poolAddress.toString());
-assert.equal(collection.numMinted, inventorySize);
-assert.equal(collection.currentSize, inventorySize);
-assert.equal(collection.name, collectionMeta.data.name);
-assert.equal(collection.uri, collectionMeta.uri);
+async function checkCollection(minted: number) {
+  const collection = unpack(
+    collectionAddress,
+    await finalized.getAccountInfo(collectionAddress),
+    deserializeCollectionV1,
+  );
+  assert.equal(collection.updateAuthority, poolAddress.toString());
+  assert.equal(collection.numMinted, minted);
+  assert.equal(collection.currentSize, minted);
+  assert.equal(collection.name, collectionMeta.data.name);
+  assert.equal(collection.uri, collectionMeta.uri);
+  return collection;
+}
+if (approval) {
+  const admin = devnetPayer();
+  const plan = { collection: { name: collectionMeta.data.name, uri: collectionMeta.uri }, coins: rows };
+  if (command === 'initialize') {
+    const signature = await createPool(approval, admin, plan);
+    if (signature) {
+      journal.initialize = signature;
+      save();
+    }
+  }
+  const pool = await readPool(c);
+  assert.ok(pool, 'The pool does not exist. Run initialize first');
+  assert.equal(
+    Buffer.from(pool.root).toString('hex'),
+    rootAt[pool.seeded].toString('hex'),
+    'Remote metadata differs from committed prefix',
+  );
+  if (command === 'initialize') {
+    for (let i = 0; i < 60 && !(await readPool(finalized)); i++) await Bun.sleep(1000);
+    const { name } = await checkCollection(pool.seeded);
+    console.log('Finalized pool', poolAddress.toString(), 'collection', collectionAddress.toString(), name);
+    process.exit(0);
+  }
+  await seedCoins(approval, admin, plan, (serials, signature) => {
+    for (const serial of serials) journal[serial] = signature;
+    save();
+    console.log('Seeded through', serials[serials.length - 1], signature);
+  });
+}
+let pool;
+for (let i = 0; i < 60; i++) {
+  pool = await readPool(finalized);
+  if (pool?.seeded === inventorySize) break;
+  if (command === 'verify') break;
+  await Bun.sleep(1000);
+}
+assert.equal(pool?.seeded, inventorySize);
+assert.equal(Buffer.from(pool.root).toString('hex'), root);
+const collection = await checkCollection(inventorySize);
 const snapshot = await finalized.getMultipleAccountsInfoAndContext(rows.map((r) => new PublicKey(r.asset)));
 let held = 0;
 for (const [i, row] of rows.entries()) {
