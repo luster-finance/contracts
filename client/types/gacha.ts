@@ -161,6 +161,71 @@ export type Gacha = {
       "args": []
     },
     {
+      "name": "closeEcvrfTicket",
+      "discriminator": [
+        34,
+        84,
+        235,
+        88,
+        14,
+        133,
+        50,
+        90
+      ],
+      "accounts": [
+        {
+          "name": "receipt",
+          "writable": true,
+          "relations": [
+            "record"
+          ]
+        },
+        {
+          "name": "record",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  99,
+                  118,
+                  114,
+                  102,
+                  45,
+                  114,
+                  101,
+                  99,
+                  111,
+                  114,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "receipt"
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyer",
+          "writable": true,
+          "relations": [
+            "receipt"
+          ]
+        },
+        {
+          "name": "eventAuthority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "configureEcvrf",
       "discriminator": [
         36,
@@ -1410,6 +1475,19 @@ export type Gacha = {
       ]
     },
     {
+      "name": "ecvrfTicketClosed",
+      "discriminator": [
+        215,
+        47,
+        7,
+        23,
+        191,
+        34,
+        106,
+        11
+      ]
+    },
+    {
       "name": "paymentClaimed",
       "discriminator": [
         238,
@@ -1596,6 +1674,21 @@ export type Gacha = {
       "code": 7020,
       "name": "entropyUnavailable",
       "msg": "The admission slot hash is unavailable"
+    },
+    {
+      "code": 7021,
+      "name": "invalidRequestId",
+      "msg": "The request ID does not encode the quote expiry"
+    },
+    {
+      "code": 7022,
+      "name": "quoteTtlTooLong",
+      "msg": "The quote expires more than one hour from the current chain time"
+    },
+    {
+      "code": 7023,
+      "name": "closeNotReady",
+      "msg": "The ticket is still within its closing grace period"
     }
   ],
   "types": [
@@ -2191,6 +2284,30 @@ export type Gacha = {
                 32
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ecvrfTicketClosed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "ticketData",
+            "type": "bytes"
+          },
+          {
+            "name": "recordData",
+            "type": "bytes"
+          },
+          {
+            "name": "returnedLamports",
+            "type": "u64"
           }
         ]
       }

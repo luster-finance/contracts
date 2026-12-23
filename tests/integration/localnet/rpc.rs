@@ -133,7 +133,7 @@ impl Localnet {
         self.buyer.pubkey()
     }
 
-    pub fn sdk(&self, action: &str, args: Value, expected: &[Instruction]) -> Vec<Instruction> {
+    pub fn sdk_output(&self, action: &str, args: Value) -> Vec<u8> {
         let output = Command::new("bun")
             .args(["tests/e2e/draw-sdk.ts", action, &args.to_string()])
             .current_dir(Self::root())
@@ -144,7 +144,11 @@ impl Localnet {
             "{action}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        output.stdout
+    }
+
+    pub fn sdk(&self, action: &str, args: Value, expected: &[Instruction]) -> Vec<Instruction> {
+        let rows: Vec<Value> = serde_json::from_slice(&self.sdk_output(action, args)).unwrap();
         let instructions: Vec<_> = rows
             .iter()
             .map(|row| Instruction {

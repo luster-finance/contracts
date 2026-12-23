@@ -34,6 +34,7 @@ function trace(address: string, bytes: Buffer, accounts: string[] = []) {
 const missingEvents: Record<string, string> = {
   buyback: 'Missing machine event BuybackExecuted',
   claim_payment: 'Missing machine event PaymentClaimed',
+  close_ecvrf_ticket: 'Missing ECVRF close event',
   configure_ecvrf: 'Missing machine event EcvrfConfigured',
   create_machine: 'Missing machine event PoolCreated',
   refund_ecvrf: 'Missing machine event DrawRefunded',
@@ -92,7 +93,8 @@ function sample(type: IdlType): unknown {
   }
 }
 
-test.each(gacha.events)('decodes the complete Gacha event $name', ({ name, discriminator }) => {
+const loggedEvents = gacha.events.filter(({ name }: { name: string }) => name !== 'EcvrfTicketClosed');
+test.each(loggedEvents)('decodes the complete Gacha event $name', ({ name, discriminator }) => {
   const def = gacha.types.find((type) => type.name === name);
   if (!def || !('fields' in def.type) || !Array.isArray(def.type.fields))
     throw Error('Missing Gacha event type ' + name);

@@ -17,7 +17,7 @@ import {
 
 const recordedProgram = '23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf';
 
-test('the Gacha ABI adds only the admission slot hash and its error to the LUS-97 baseline', () => {
+test('the Gacha ABI preserves the surviving LUS-97 interfaces', () => {
   const before: typeof idl = JSON.parse(
     execFileSync('git', ['show', '43de8d91f3f8f70b4b4a6d1606e2fbcfa7ffdb25:client/idl/gacha.json'], {
       encoding: 'utf8',
@@ -58,18 +58,50 @@ test('the Gacha ABI adds only the admission slot hash and its error to the LUS-9
   );
 
   const { errors, ...abi } = idl;
+  const close = abi.instructions.find((entry) => entry.name === 'close_ecvrf_ticket');
+  expect(close?.accounts.map(({ name }) => name)).toEqual([
+    'receipt',
+    'record',
+    'buyer',
+    'event_authority',
+    'program',
+  ]);
+  expect(close?.discriminator).toEqual([
+    ...createHash('sha256').update('global:close_ecvrf_ticket').digest().subarray(0, 8),
+  ]);
+  const closedEvent = abi.events.find((entry) => entry.name === 'EcvrfTicketClosed');
+  expect(closedEvent?.discriminator).toEqual([
+    ...createHash('sha256').update('event:EcvrfTicketClosed').digest().subarray(0, 8),
+  ]);
+  const closedType = abi.types.find((entry) => entry.name === 'EcvrfTicketClosed');
+  expect(closedType?.type).toEqual({
+    kind: 'struct',
+    fields: [
+      { name: 'version', type: 'u8' },
+      { name: 'ticket_data', type: 'bytes' },
+      { name: 'record_data', type: 'bytes' },
+      { name: 'returned_lamports', type: 'u64' },
+    ],
+  });
   const { errors: oldErrors, ...baseline } = before;
   const expected: object = {
     ...baseline,
-    instructions: surviving(before.instructions),
+    instructions: [...surviving(before.instructions), close].sort((a, b) => a!.name.localeCompare(b!.name)),
     accounts: surviving(before.accounts),
-    events: surviving(before.events),
-    types: withSlotHash,
+    events: [...surviving(before.events), closedEvent].sort((a, b) => a!.name.localeCompare(b!.name)),
+    types: [...withSlotHash, closedType].sort((a, b) => a!.name.localeCompare(b!.name)),
   };
   expect<object>(abi).toEqual(expected);
   expect(errors).toEqual([
     ...surviving(oldErrors),
     { code: 7020, name: 'EntropyUnavailable', msg: 'The admission slot hash is unavailable' },
+    { code: 7021, name: 'InvalidRequestId', msg: 'The request ID does not encode the quote expiry' },
+    {
+      code: 7022,
+      name: 'QuoteTtlTooLong',
+      msg: 'The quote expires more than one hour from the current chain time',
+    },
+    { code: 7023, name: 'CloseNotReady', msg: 'The ticket is still within its closing grace period' },
   ]);
 });
 

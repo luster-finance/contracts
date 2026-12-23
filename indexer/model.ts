@@ -65,6 +65,7 @@ export type Draw = {
   deadlineSlot?: string;
   buybackAmount?: string;
   claim?: { recipient: string; payment: Payment; refunded: boolean; signature?: string; slot?: number };
+  close?: { signature: string; slot: number; returnedLamports: string };
   payment: Payment;
   requestSlot: number;
   updatedSlot: number;

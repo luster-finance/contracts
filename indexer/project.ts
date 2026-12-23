@@ -28,6 +28,15 @@ export function project(db: Store, slot: number, signature: string, f: Fact, pos
   switch (f.kind) {
     case 'market':
       return projectMarket(db, slot, signature, position, f.event);
+    case 'ecvrfClose': {
+      const draw = db.require('draw', f.id);
+      if (draw.buyer !== f.buyer || !draw.claim || draw.status === 'pending' || draw.close)
+        throw Error('ECVRF close differs from indexed draw');
+      return db.put(slot, 'draw', {
+        ...draw,
+        close: { signature, slot, returnedLamports: f.returnedLamports },
+      });
+    }
     case 'ecvrfAdmission': {
       const e = f.event;
       const draw = db.require('draw', e.receipt);

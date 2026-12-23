@@ -2,7 +2,11 @@ use anchor_lang::prelude::*;
 use mpl_core::instructions::{CreateCollectionV2CpiBuilder, CreateV2CpiBuilder};
 use solana_sha256_hasher::hashv;
 
+#[cfg(feature = "event-cpi")]
+mod close_ticket;
 mod custody;
+#[cfg(feature = "event-cpi")]
+use close_ticket::*;
 pub mod ecvrf;
 use ecvrf::*;
 pub mod events;
@@ -48,6 +52,11 @@ pub mod gacha {
 
     pub fn refund_ecvrf(ctx: Context<RefundEcvrf>) -> Result<()> {
         ecvrf::refund(ctx)
+    }
+
+    #[cfg(feature = "event-cpi")]
+    pub fn close_ecvrf_ticket(ctx: Context<CloseEcvrfTicket>) -> Result<()> {
+        close_ticket::close(ctx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -246,4 +255,10 @@ pub enum InventoryError {
     NoBuyback,
     #[msg("The admission slot hash is unavailable")]
     EntropyUnavailable,
+    #[msg("The request ID does not encode the quote expiry")]
+    InvalidRequestId,
+    #[msg("The quote expires more than one hour from the current chain time")]
+    QuoteTtlTooLong,
+    #[msg("The ticket is still within its closing grace period")]
+    CloseNotReady,
 }

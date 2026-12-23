@@ -1,5 +1,5 @@
 // Generated from gacha.mts by bun run generate:clients.
-import { Program } from '@anchor-lang/core';
+import { BorshCoder, convertIdlToCamelCase, Program, } from '@anchor-lang/core';
 import { verifyVRF, vrfProofToHash } from '@collectorcrypt/ecvrf';
 import { deserializeAssetV1, Key } from '@metaplex-foundation/mpl-core';
 import { lamports, publicKey as umiPublicKey } from '@metaplex-foundation/umi';
@@ -67,6 +67,17 @@ export function machineTicket(pool, buyer, id) {
     if (id.length !== 16)
         throw new RangeError('Expected 16 request bytes');
     return pda(gachaProgram, bytes('ticket'), pool.toBytes(), buyer.toBytes(), id);
+}
+/** Encode the PDA nonce before requesting a quote with the same expiry. */
+export function encodeTimedRequestId(expiresAt, random) {
+    if (random.length !== 8)
+        throw new RangeError('Expected eight random request bytes');
+    if (typeof expiresAt === 'number' && !Number.isSafeInteger(expiresAt))
+        throw new RangeError('Expected an exact Unix timestamp');
+    const id = Buffer.alloc(16);
+    id.writeBigInt64LE(BigInt(expiresAt));
+    id.set(random, 8);
+    return id;
 }
 export function encodeBuybackOffer(receipt, ticket, currencyMint, expiresSlot) {
     return digest('luster-machine/buyback', gachaProgram.toBytes(), ticket.pool.toBytes(), receipt.toBytes(), ticket.buyer.toBytes(), ticket.asset.toBytes(), currencyMint.toBytes(), le64(BigInt(ticket.buybackAmount.toString())), le64(expiresSlot));
@@ -251,6 +262,9 @@ export function ecvrfWinner(snapshot, output) {
 }
 function verifyEcvrfAward(draw, delivered) {
     verifyEcvrfAdmission(draw);
+    return replayEcvrfAward(draw, delivered);
+}
+function replayEcvrfAward(draw, delivered) {
     const input = ecvrfInput(draw.seed, delivered.slotHash);
     const ticket = new PublicKey(draw.ticket);
     const pool = new PublicKey(draw.pool);
@@ -420,6 +434,63 @@ export function ecvrfQuoteSignature(verifier, quote, signer) {
         throw new Error('ECVRF quote instruction does not match admission');
     return signature;
 }
+const closeTag = digest('global:close_ecvrf_ticket').subarray(0, 8);
+const closedTag = Buffer.concat([
+    Buffer.from('e445a52e51cb9a1d', 'hex'),
+    digest('event:EcvrfTicketClosed').subarray(0, 8),
+]);
+const eventAuthority = pda(gachaProgram, bytes('__event_authority'));
+const historyCoder = new BorshCoder(convertIdlToCamelCase(idl));
+export function closeEcvrfTicketInstruction(connection, receipt, buyer) {
+    return program(connection)
+        .methods.closeEcvrfTicket()
+        .accountsStrict({
+        receipt,
+        record: ecvrfRecordAddress(receipt),
+        buyer,
+        eventAuthority,
+        program: gachaProgram,
+    })
+        .instruction();
+}
+/** Decode the self-CPI of a close instruction from a successful execution trace. */
+export function decodeEcvrfCloseEvent(packet, parent) {
+    const gacha = gachaProgram.toBase58();
+    if (packet.program !== gacha ||
+        packet.accounts.length !== 1 ||
+        packet.accounts[0] !== eventAuthority.toBase58() ||
+        !packet.data.subarray(0, 16).equals(closedTag) ||
+        parent?.program !== gacha ||
+        !parent.data.equals(closeTag))
+        return null;
+    const data = packet.data;
+    if (data.length !== 919 ||
+        data[16] !== 1 ||
+        data.readUInt32LE(17) !== 381 ||
+        data.readUInt32LE(402) !== 505)
+        return null;
+    try {
+        const ticket = historyCoder.accounts.decode('ticket', data.subarray(21, 402));
+        const record = historyCoder.accounts.decode('ecvrfRecord', data.subarray(406, 911));
+        const receipt = machineTicket(ticket.pool, ticket.buyer, bytes(ticket.requestId));
+        const recordAddress = ecvrfRecordAddress(receipt);
+        if (!receipt.equals(record.receipt) ||
+            !recordAddress.equals(ticket.randomness) ||
+            parent.accounts[0] !== receipt.toBase58() ||
+            parent.accounts[1] !== recordAddress.toBase58() ||
+            parent.accounts[2] !== ticket.buyer.toBase58() ||
+            parent.accounts[3] !== eventAuthority.toBase58() ||
+            parent.accounts[4] !== gacha ||
+            !ticket.claimed ||
+            (!('won' in ticket.state || 'boughtBack' in ticket.state) && !('refunded' in ticket.state)) ||
+            !!record.settlement === 'refunded' in ticket.state)
+            return null;
+        return { receipt, ticket, record, returnedLamports: data.readBigUInt64LE(911) };
+    }
+    catch {
+        return null;
+    }
+}
 function executedInstructions(tx) {
     const message = tx.transaction.message;
     const keys = message.getAccountKeys({ accountKeysFromLookups: tx.meta?.loadedAddresses });
@@ -429,14 +500,61 @@ function executedInstructions(tx) {
         data: bytes(ix.data),
     }));
     const inner = new Map((tx.meta?.innerInstructions ?? []).map((ix) => [ix.index, ix.instructions]));
-    return top.flatMap((ix, index) => [
-        ix,
-        ...(inner.get(index) ?? []).map((cpi) => ({
-            program: keys.get(cpi.programIdIndex),
-            accounts: cpi.accounts.map((account) => keys.get(account)?.toBase58()),
-            data: bytes(bs58.decode(cpi.data)),
-        })),
-    ].map((instruction) => ({ ...instruction, predecessor: top[index - 1] })));
+    return top.flatMap((ix, index) => {
+        const stack = [ix];
+        return [
+            ix,
+            ...(inner.get(index) ?? []).map((cpi) => ({
+                program: keys.get(cpi.programIdIndex),
+                accounts: cpi.accounts.map((account) => keys.get(account)?.toBase58()),
+                data: bytes(bs58.decode(cpi.data)),
+                height: cpi.stackHeight,
+            })),
+        ].map((instruction) => {
+            const height = 'height' in instruction ? instruction.height : 1;
+            const validHeight = typeof height === 'number' && Number.isInteger(height) && height >= 1 && height <= stack.length + 1;
+            const parent = validHeight && height > 1 ? stack[height - 2] : undefined;
+            if (validHeight) {
+                stack.length = height - 1;
+                stack.push(instruction);
+            }
+            else {
+                stack.length = 1;
+            }
+            return { ...instruction, parent, predecessor: top[index - 1] };
+        });
+    });
+}
+const trace = (ix) => ({
+    ...ix,
+    program: ix.program?.toBase58(),
+});
+/** Read authenticated closures in one finalized transaction. */
+export function decodeEcvrfClosures(tx) {
+    if (!tx.meta)
+        return { status: 'unknown' };
+    if (tx.meta.err !== null)
+        return { status: 'known', events: [] };
+    if (!tx.meta.innerInstructions)
+        return { status: 'unknown' };
+    const events = [];
+    let closed = 0;
+    for (const ix of executedInstructions(tx)) {
+        if (!ix.program?.equals(gachaProgram))
+            continue;
+        if (ix.data.equals(closeTag))
+            closed++;
+        if (!ix.data.subarray(0, 16).equals(closedTag))
+            continue;
+        if (!ix.parent)
+            return { status: 'unknown' };
+        const event = decodeEcvrfCloseEvent(trace(ix), trace(ix.parent));
+        if (event)
+            events.push(event);
+    }
+    if (events.length !== closed)
+        return { status: 'unknown' };
+    return { status: 'known', events };
 }
 async function readAdmission(connection, draw, sysvars) {
     const seed = verifyEcvrfAdmission(draw);
@@ -448,6 +566,8 @@ async function readAdmission(connection, draw, sysvars) {
         connection.getTransaction(draw.signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 }),
     ]);
     const [ticketAccount, recordAccount, configAccount, ...extra] = accounts;
+    if (!ticketAccount && !recordAccount)
+        throw new EcvrfReadError('ticketNotFound', `Missing finalized ticket ${address}`);
     if (!ticketAccount?.owner.equals(gachaProgram) ||
         !recordAccount?.owner.equals(gachaProgram) ||
         !configAccount?.owner.equals(gachaProgram))
@@ -523,7 +643,23 @@ export async function verifyEcvrfFinalizedAward(connection, draw, delivered) {
     return { award, candidateInventory: 'unavailable' };
 }
 async function verifyEcvrfDeliveryState(connection, draw, delivered) {
-    const { ticket, record } = await readEcvrfAdmissionState(connection, draw);
+    let state;
+    try {
+        state = await readEcvrfAdmissionState(connection, draw);
+    }
+    catch (error) {
+        if (!(error instanceof EcvrfReadError) || error.code !== 'ticketNotFound')
+            throw error;
+        const history = await restoreEcvrfProof(connection, {
+            ticket: new PublicKey(draw.ticket),
+            purchaseSignature: draw.signature,
+            settlementSignature: delivered.signature,
+        });
+        if (!sameProof(draw, history.admission) || !sameProof(delivered, history.outcome.settlement))
+            throw new EcvrfReadError('transactionMismatch', 'The ECVRF delivery differs from finalized history');
+        return;
+    }
+    const { ticket, record } = state;
     const settled = record.settlement;
     const tx = await connection.getTransaction(delivered.signature, {
         commitment: 'finalized',
@@ -767,11 +903,13 @@ function decodeEcvrfAccount(coder, name, account) {
 function recordFields(record) {
     return Object.fromEntries(Object.entries(record).map(([name, value]) => [
         name,
-        Array.isArray(value)
-            ? bytes(value).toString('hex')
-            : 'toBase58' in value
-                ? value.toBase58()
-                : value.toNumber(),
+        typeof value === 'number'
+            ? value
+            : Array.isArray(value)
+                ? bytes(value).toString('hex')
+                : 'toBase58' in value
+                    ? value.toBase58()
+                    : value.toNumber(),
     ]));
 }
 /** Read the fixed pool's admission status from one finalized RPC snapshot. */
@@ -789,7 +927,7 @@ export async function readFixedEcvrfAdmission(connection) {
         settled: pool.settled,
     });
 }
-function ecvrfTransactions(connection, ticket, finalizedSlot) {
+function ecvrfTransactions(connection, ticket, finalizedSlot, checkSignature = true) {
     const transactions = new Map();
     const history = [];
     let moreHistory = true;
@@ -807,11 +945,18 @@ function ecvrfTransactions(connection, ticket, finalizedSlot) {
         }
         if (!tx)
             return null;
+        if (checkSignature && tx.transaction.signatures?.[0] !== signature)
+            return { slot: tx.slot, instructions: [] };
         try {
-            return { slot: tx.slot, instructions: tx.meta?.err === null ? executedInstructions(tx) : [] };
+            return {
+                slot: tx.slot,
+                instructions: tx.meta?.err === null ? executedInstructions(tx) : [],
+                logs: tx.meta?.logMessages,
+                missingTrace: !tx.meta || (tx.meta.err === null && !tx.meta.innerInstructions),
+            };
         }
         catch {
-            return { slot: tx.slot, instructions: [] };
+            return { slot: tx.slot, instructions: [], missingTrace: true };
         }
     }
     async function load(signature) {
@@ -831,7 +976,7 @@ function ecvrfTransactions(connection, ticket, finalizedSlot) {
                     continue;
                 const data = match(ix);
                 if (data !== null)
-                    return { slot: tx.slot, signature, data };
+                    return { slot: tx.slot, signature, data, logs: tx.logs };
             }
             return null;
         }
@@ -842,6 +987,12 @@ function ecvrfTransactions(connection, ticket, finalizedSlot) {
             const found = find(tx, signature);
             if (found)
                 return found;
+            if (kind === 'close' &&
+                (tx.missingTrace ||
+                    tx.instructions.some((ix) => ix.program?.equals(gachaProgram) &&
+                        ix.accounts[0] === ticket.toBase58() &&
+                        ix.data.equals(closeTag))))
+                throw new EcvrfReadError('historyUnavailable', `Missing finalized execution trace for ${signature}`);
             throw new EcvrfReadError('transactionMismatch', `Transaction ${signature} does not match ${kind}`);
         }
         for (let i = 0;; i++) {
@@ -864,22 +1015,319 @@ function ecvrfTransactions(connection, ticket, finalizedSlot) {
         throw new EcvrfReadError('transactionNotFound', `No matching finalized ${kind} transaction for ${ticket}`);
     };
 }
+/** Recompute the admission and the selected prize from the account data in an authenticated close. */
+export function replayClosedEcvrf({ receipt, ticket, record }) {
+    const context = {
+        kind: ticket.pool.equals(poolAddress) ? 'inventory' : 'weighted',
+        pool: ticket.pool.toBase58(),
+        ticket: receipt.toBase58(),
+        buyer: ticket.buyer.toBase58(),
+        nonce: bytes(ticket.requestId).toString('hex'),
+        proceeds: ticket.treasury.toBase58(),
+        oddsVersion: ticket.oddsVersion.toString(),
+        masks: ticket.availableBefore.map(String),
+        weights: ticket.weights,
+        deployment: bytes(record.deployment).toString('hex'),
+        publicKey: bytes(record.publicKey).toString('hex'),
+        root: bytes(record.root).toString('hex'),
+        timeout: record.timeout.toString(),
+        poolMint: record.poolMint.toBase58(),
+        poolPrice: record.poolPrice.toString(),
+    };
+    const snapshot = snapshotDigest(context);
+    const binding = ecvrfQuoteBinding(context, snapshot);
+    const quoteDigest = bytes(record.quoteDigest);
+    const seed = digest('luster/gacha/ecvrf/admission/2', binding, quoteDigest, le64(BigInt(record.acceptedSlot.toString())));
+    if (!snapshot.equals(bytes(record.snapshot)) ||
+        !seed.equals(bytes(ticket.seed)) ||
+        BigInt(record.acceptedSlot.toString()) + BigInt(context.timeout) !==
+            BigInt(ticket.deadlineSlot.toString()))
+        throw new EcvrfReadError('invalidAccount', 'The closed ECVRF snapshot is inconsistent');
+    const admission = {
+        ...context,
+        acceptedSlot: record.acceptedSlot.toString(),
+        deadlineSlot: ticket.deadlineSlot.toString(),
+        snapshot: snapshot.toString('hex'),
+        seed: seed.toString('hex'),
+        quoteBinding: binding.toString('hex'),
+        quoteDigest: quoteDigest.toString('hex'),
+        currency: ticket.paymentMint.toBase58(),
+        amount: ticket.amount.toString(),
+        program: gachaProgram.toBase58(),
+    };
+    const settlement = record.settlement
+        ? {
+            ...recordFields(record.settlement),
+            asset: ticket.asset.toBase58(),
+            tier: ticket.tier,
+            position: ticket.position,
+            record: ticket.randomness.toBase58(),
+        }
+        : null;
+    if (settlement)
+        replayEcvrfAward(admission, settlement);
+    return { admission, settlement };
+}
+function historicalEvent(logs, name, receipt) {
+    if (!logs || logs.includes('Log truncated'))
+        throw new EcvrfReadError('historyUnavailable', `Finalized history lacks the ${name} event`);
+    const frames = [];
+    const matches = [];
+    for (const log of logs) {
+        const open = /^Program (\w+) invoke \[(\d+)\]$/.exec(log);
+        if (open) {
+            if (Number(open[2]) !== frames.length + 1)
+                throw new EcvrfReadError('historyUnavailable', 'Finalized history lacks execution frames');
+            frames.push(open[1]);
+            continue;
+        }
+        if (log === `Program ${frames.at(-1)} success`) {
+            frames.pop();
+            continue;
+        }
+        if (frames.at(-1) !== gachaProgram.toBase58() || !log.startsWith('Program data: '))
+            continue;
+        const event = historyCoder.events.decode(log.slice(14));
+        if (event?.name === name && event.data.receipt instanceof PublicKey && event.data.receipt.equals(receipt))
+            matches.push(event.data);
+    }
+    if (frames.length || matches.length !== 1)
+        throw new EcvrfReadError('historyUnavailable', `Finalized history lacks a complete ${name} event`);
+    return matches[0];
+}
+const settleTag = digest('global:settle_ecvrf').subarray(0, 8);
+const refundTag = digest('global:refund_ecvrf').subarray(0, 8);
+async function historicalProof(locate, options) {
+    const { ticket, purchaseSignature, settlementSignature, refundSignature } = options;
+    const receipt = ticket.toBase58();
+    const randomness = ecvrfRecordAddress(ticket).toBase58();
+    if (settlementSignature !== undefined && refundSignature !== undefined)
+        throw new EcvrfReadError('transactionMismatch', 'Expected one purchase outcome');
+    const purchase = await locate({
+        kind: 'purchase',
+        signature: purchaseSignature,
+        minSlot: 0,
+        match: (ix) => ix.data.subarray(0, 8).equals(requestTag) && ix.accounts[1] === receipt && ix.accounts[2] === randomness
+            ? ix
+            : null,
+    });
+    const requested = historicalEvent(purchase.logs, 'drawRequested', ticket);
+    const bound = historicalEvent(purchase.logs, 'ecvrfBound', ticket);
+    const ix = purchase.data;
+    const quote = ix.data.subarray(60);
+    if (!ix.predecessor?.program?.equals(Ed25519Program.programId) ||
+        quote.length !== QUOTE_LENGTH ||
+        !ix.data.equals(historyCoder.instruction.encode('requestEcvrf', {
+            poolKey: requested.pool,
+            requestId: requested.requestId,
+            quote,
+        })) ||
+        ix.accounts[0] !== requested.buyer.toBase58() ||
+        !requested.randomness.equals(ecvrfRecordAddress(ticket)) ||
+        bound.acceptedSlot.toString() !== String(purchase.slot) ||
+        !requested.ticketPrice.eq(bound.poolPrice))
+        throw new EcvrfReadError('transactionMismatch', 'The admission event and purchase instruction differ');
+    const admission = {
+        kind: requested.pool.equals(poolAddress) ? 'inventory' : 'weighted',
+        program: gachaProgram.toBase58(),
+        ticket: receipt,
+        pool: requested.pool.toBase58(),
+        buyer: requested.buyer.toBase58(),
+        nonce: bytes(requested.requestId).toString('hex'),
+        oddsVersion: requested.version.toString(),
+        seed: bytes(requested.seed).toString('hex'),
+        currency: requested.paymentMint.toBase58(),
+        amount: requested.amount.toString(),
+        deadlineSlot: requested.deadlineSlot.toString(),
+        deployment: bytes(bound.deployment).toString('hex'),
+        publicKey: bytes(bound.publicKey).toString('hex'),
+        root: bytes(bound.root).toString('hex'),
+        snapshot: bytes(bound.snapshot).toString('hex'),
+        masks: bound.available.map(String),
+        weights: bound.weights,
+        quoteBinding: bytes(bound.quoteBinding).toString('hex'),
+        quoteDigest: bytes(bound.quoteDigest).toString('hex'),
+        acceptedSlot: bound.acceptedSlot.toString(),
+        timeout: bound.timeout.toString(),
+        proceeds: bound.proceeds.toBase58(),
+        poolMint: bound.poolMint.toBase58(),
+        poolPrice: bound.poolPrice.toString(),
+        quoteSigner: bound.quoteSigner.toBase58(),
+        quote: quote.toString('hex'),
+        quoteSignature: ecvrfQuoteSignature(ix.predecessor.data, quote, bound.quoteSigner.toBytes()).toString('hex'),
+        signature: purchase.signature,
+    };
+    verifyEcvrfAdmission(admission);
+    const candidates = admission.kind === 'inventory' ? fixedCandidates(admission.masks[0]) : null;
+    const terminal = await locate({
+        kind: 'outcome',
+        signature: settlementSignature ?? refundSignature,
+        minSlot: purchase.slot + 1,
+        match: (ix) => {
+            if (!refundSignature &&
+                ix.data.subarray(0, 8).equals(settleTag) &&
+                ix.accounts[1] === receipt &&
+                ix.accounts[2] === randomness &&
+                ix.accounts[3] === admission.buyer)
+                return { ix, status: 'settled' };
+            if (!settlementSignature &&
+                ix.data.equals(refundTag) &&
+                ix.accounts[0] === receipt &&
+                ix.accounts[1] === randomness)
+                return { ix, status: 'refunded' };
+            return null;
+        },
+    });
+    const { slot, signature, data: { status, ix: outcomeIx }, } = terminal;
+    let settlement = null;
+    if (status === 'settled') {
+        const event = historicalEvent(terminal.logs, 'ecvrfDelivered', ticket);
+        const { receipt: _, ...delivered } = event;
+        settlement = { ...recordFields(delivered), record: randomness, signature, slot };
+        if (!outcomeIx.data.subarray(8).equals(bytes(event.proof)) ||
+            outcomeIx.accounts[8] !== settlement.asset ||
+            (admission.kind === 'weighted' && outcomeIx.accounts[6] !== settlement.prize))
+            throw new EcvrfReadError('transactionMismatch', 'The delivery event and settlement instruction differ');
+        replayEcvrfAward(admission, settlement);
+    }
+    else {
+        const refund = historicalEvent(terminal.logs, 'drawRefunded', ticket);
+        if (BigInt(slot) < integer(admission.deadlineSlot) ||
+            refund.buyer.toBase58() !== admission.buyer ||
+            refund.pool.toBase58() !== admission.pool ||
+            refund.randomness.toBase58() !== randomness ||
+            bytes(refund.seed).toString('hex') !== admission.seed ||
+            refund.deadlineSlot.toString() !== admission.deadlineSlot ||
+            refund.paymentMint.toBase58() !== admission.currency ||
+            refund.amount.toString() !== admission.amount)
+            throw new EcvrfReadError('transactionMismatch', 'The refund event and admission differ');
+    }
+    const outcome = settlement
+        ? { status: 'settled', signature, slot, settlement }
+        : { status: 'refunded', signature, slot, settlement: null };
+    return { format: 'ecvrf-proof-1', admission, candidates, outcome };
+}
+function sameProof(actual, expected) {
+    if (!expected || typeof expected !== 'object')
+        return actual === expected;
+    if (!actual || typeof actual !== 'object' || Array.isArray(actual) !== Array.isArray(expected))
+        return false;
+    const fields = Object.entries(expected);
+    return (Object.keys(actual).length === fields.length &&
+        fields.every(([key, value]) => Object.hasOwn(actual, key) && sameProof(actual[key], value)));
+}
+/** Read the canonical public proof before closing, using finalized transactions only. */
+export async function readEcvrfProof(connection, options) {
+    const slot = await ecvrfRpc(connection.getSlot('finalized'));
+    return historicalProof(ecvrfTransactions(connection, options.ticket, slot), options);
+}
+/** Recreate the same proof after a third party closes both accounts. */
+export async function restoreEcvrfProof(connection, options) {
+    const slot = await ecvrfRpc(connection.getSlot('finalized'));
+    const locate = ecvrfTransactions(connection, options.ticket, slot);
+    const { data } = await readClosedEcvrf(locate, options);
+    const replay = replayClosedEcvrf(data);
+    const proof = await historicalProof(locate, options);
+    const { quote: _quote, quoteSigner: _quoteSigner, quoteSignature: _quoteSignature, signature: _purchaseSignature, ...admission } = proof.admission;
+    const settlement = proof.outcome.settlement;
+    const { signature: _, ...delivery } = settlement ?? {};
+    if (!sameProof(admission, replay.admission) || !sameProof(settlement ? delivery : null, replay.settlement))
+        throw new EcvrfReadError('transactionMismatch', 'The purchase history and close event differ');
+    return proof;
+}
+/** Verify every field of a public proof without account reads. */
+export async function verifyEcvrfProof(connection, proof) {
+    try {
+        if (!proof.admission.signature || !proof.outcome.signature)
+            return { status: 'mismatch' };
+        const expected = await readEcvrfProof(connection, {
+            ticket: new PublicKey(proof.admission.ticket),
+            purchaseSignature: proof.admission.signature,
+            settlementSignature: proof.outcome.status === 'settled' ? proof.outcome.signature : undefined,
+            refundSignature: proof.outcome.status === 'refunded' ? proof.outcome.signature : undefined,
+        });
+        return { status: sameProof(proof, expected) ? 'verified' : 'mismatch' };
+    }
+    catch (error) {
+        const unavailable = error instanceof EcvrfReadError &&
+            ['historyUnavailable', 'rpcError', 'rateLimited', 'transactionNotFound'].includes(error.code);
+        return { status: unavailable ? 'unavailable' : 'mismatch' };
+    }
+}
 // Browsers poll a pending draw, and deriving 100 addresses on every read would block the page.
 const prizeAddresses = [];
+function fixedCandidates(available) {
+    const mask = BigInt(available);
+    const candidates = [];
+    for (let serial = 1; serial <= inventorySize; serial++) {
+        if (!(mask & (1n << BigInt(serial - 1))))
+            continue;
+        const asset = (prizeAddresses[serial] ??= assetAddress(serial).toBase58());
+        candidates.push({ tier: 0, position: serial, prize: asset, asset });
+    }
+    return candidates;
+}
+const requestTag = digest('global:request_ecvrf').subarray(0, 8);
+async function readClosedEcvrf(locate, { ticket, purchaseSignature, closeSignature }) {
+    try {
+        return await locate({
+            kind: 'close',
+            signature: closeSignature,
+            minSlot: 0,
+            match: (ix) => {
+                const event = decodeEcvrfCloseEvent(trace(ix), ix.parent && trace(ix.parent));
+                return event?.receipt.equals(ticket) ? event : null;
+            },
+        });
+    }
+    catch (error) {
+        if (!(error instanceof EcvrfReadError) || error.code !== 'transactionNotFound')
+            throw error;
+        let knownPurchase = purchaseSignature !== undefined;
+        if (!knownPurchase) {
+            try {
+                await locate({
+                    kind: 'purchase',
+                    minSlot: 0,
+                    match: (ix) => ix.accounts[1] === ticket.toBase58() && ix.data.subarray(0, 8).equals(requestTag) ? true : null,
+                });
+                knownPurchase = true;
+            }
+            catch (cause) {
+                if (!(cause instanceof EcvrfReadError) || cause.code !== 'transactionNotFound')
+                    throw cause;
+            }
+        }
+        if (knownPurchase || closeSignature !== undefined)
+            throw new EcvrfReadError('historyUnavailable', `Missing finalized closure history for ${ticket}`);
+        throw new EcvrfReadError('ticketNotFound', `Missing finalized ticket ${ticket}`);
+    }
+}
 /** Read one fixed-pool ECVRF purchase and its finalized outcome. */
 export async function readEcvrfDraw(connection, options) {
     const { ticket: address, purchaseSignature, settlementSignature, refundSignature, claimSignature, } = options;
     const recordKey = ecvrfRecordAddress(address);
     const { context: finalized, value: [ticketAccount, recordAccount], } = await ecvrfRpc(connection.getMultipleAccountsInfoAndContext([address, recordKey], 'finalized'));
-    if (!ticketAccount)
-        throw new EcvrfReadError('ticketNotFound', `Missing finalized ticket ${address}`);
+    const accountsClosed = !ticketAccount && !recordAccount;
+    const locateTransaction = ecvrfTransactions(connection, address, finalized.slot, accountsClosed);
+    const closed = accountsClosed ? await readClosedEcvrf(locateTransaction, options) : null;
+    const locate = async (query) => {
+        try {
+            return await locateTransaction(query);
+        }
+        catch (error) {
+            if (closed && error instanceof EcvrfReadError && error.code === 'transactionNotFound')
+                throw new EcvrfReadError('historyUnavailable', `Missing finalized ${query.kind} history for ${address}`);
+            throw error;
+        }
+    };
     const { accounts, instruction } = program(connection).coder;
-    const ticket = decodeEcvrfAccount(accounts, 'ticket', ticketAccount);
+    const ticket = closed?.data.ticket ?? decodeEcvrfAccount(accounts, 'ticket', ticketAccount);
     if (!ticket.pool.equals(poolAddress))
         throw new EcvrfReadError('unsupportedTicket', `Ticket ${address} belongs to a weighted pool`);
-    if (!recordAccount)
+    if (!closed && !recordAccount)
         throw new EcvrfReadError('unsupportedTicket', `Ticket ${address} was not purchased through ECVRF`);
-    const record = decodeEcvrfAccount(accounts, 'ecvrfRecord', recordAccount);
+    const record = closed?.data.record ?? decodeEcvrfAccount(accounts, 'ecvrfRecord', recordAccount);
     if (!record.receipt.equals(address) ||
         !ticket.randomness.equals(recordKey) ||
         !machineTicket(ticket.pool, ticket.buyer, bytes(ticket.requestId)).equals(address))
@@ -906,7 +1354,6 @@ export async function readEcvrfDraw(connection, options) {
     const deadlineSlot = ticket.deadlineSlot.toString();
     const seed = bytes(ticket.seed).toString('hex');
     const quoteDigest = bytes(record.quoteDigest);
-    const locate = ecvrfTransactions(connection, address, finalized.slot);
     const purchase = await locate({
         kind: 'purchase',
         signature: purchaseSignature,
@@ -974,14 +1421,7 @@ export async function readEcvrfDraw(connection, options) {
         amount: payment.amount,
         signature: purchase.signature,
     };
-    const mask = BigInt(admission.masks[0]);
-    const candidates = [];
-    for (let serial = 1; serial <= inventorySize; serial++) {
-        if (!(mask & (1n << BigInt(serial - 1))))
-            continue;
-        const asset = (prizeAddresses[serial] ??= assetAddress(serial).toBase58());
-        candidates.push({ tier: 0, position: serial, prize: asset, asset });
-    }
+    const candidates = fixedCandidates(admission.masks[0]);
     const base = {
         provider: 'ecvrf',
         replayRule: ecvrfReplayRule,

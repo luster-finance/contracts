@@ -62,20 +62,23 @@ A new transaction is built only after preflight explicitly fails, after a landed
 
 ### Read fixed-pool ECVRF state without the indexer
 
-`readEcvrfDraw(connection, { ticket, purchaseSignature, settlementSignature, refundSignature, claimSignature })` rebuilds one fixed-pool draw from finalized accounts and transactions. Only `ticket` is required. `data` has the shape of an indexed ECVRF `Draw` without `sequence`, and `finalized.slot` is the slot of the account read. A settled draw always has `ecvrf.settlement.slotHash`, the recorded bank hash of `admission.acceptedSlot` as 64 lowercase hex characters. `settlement` is null for a pending or refunded draw.
+`readEcvrfDraw(connection, { ticket, purchaseSignature, settlementSignature, refundSignature, claimSignature, closeSignature })` rebuilds one fixed-pool draw from finalized accounts and transactions. Only `ticket` is required. When both accounts have closed, it reads the authenticated `EcvrfTicketClosed` CPI from history. `data` has the shape of an indexed ECVRF `Draw` without `sequence`, and `finalized.slot` is the slot of the account read. A settled draw always has `ecvrf.settlement.slotHash`, the recorded bank hash of `admission.acceptedSlot` as 64 lowercase hex characters. `settlement` is null for a pending or refunded draw.
 
-Pass every signature you have saved. The function checks each one against the ticket. It calls `getSignaturesForAddress` only when the accounts show a purchase, settlement, refund or claim whose signature you did not pass.
+Pass every signature you have saved. The function checks each one against the ticket and searches the ticket's history for steps without a supplied signature.
 
 A failed read throws `EcvrfReadError` with one of these `code` values. It never returns `pending` in place of an error.
 
 | `code` | Meaning |
 | --- | --- |
-| `ticketNotFound` | No finalized ticket account exists at this address. The purchase may not be finalized yet, or may never have landed. |
+| `ticketNotFound` | No finalized ticket account or evidence of a purchase exists at this address. |
+| `historyUnavailable` | A purchase is known but the RPC lacks the history needed to recover the result. |
 | `transactionNotFound` | The RPC returned no finalized transaction that this client can match to a required step, or the finalized accounts do not reflect a signature you passed yet. The history search skips transactions that the client cannot parse. |
 | `transactionMismatch` | A transaction you passed failed on chain, belongs to another ticket or instruction, or has a format or missing metadata that this client cannot parse. |
 | `rateLimited`, `rpcError` | The RPC returned 429, or failed in another way. |
 | `unsupportedTicket` | The ticket belongs to a weighted pool or has no ECVRF record. |
 | `invalidAccount` | An account is missing, or its owner or data is wrong. |
+
+`readEcvrfProof` creates the public `ecvrf-proof-1` for a finalized settlement or refund. If both accounts have closed, `restoreEcvrfProof` checks the close event against the purchase and outcome and returns the same proof. `verifyEcvrfProof` returns `verified`, `mismatch`, or `unavailable` when finalized history cannot support a decision. All three use finalized transaction history without reading accounts. Both pool types and pre-update purchase IDs are supported. The weighted proof includes the selected prize, tier and position. Its full historical asset-to-position mapping is unavailable from these transactions.
 
 `readFixedEcvrfAdmission(connection)` returns `{ open, reason }` from one finalized read of the pool and its `ecvrf-config`. The indexer uses the same rule, `fixedEcvrfAdmission`.
 

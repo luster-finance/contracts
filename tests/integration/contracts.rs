@@ -10,7 +10,7 @@ use litesvm::{
     LiteSVM,
 };
 use solana_ecvrf::SecretKey;
-use solana_instruction::{error::InstructionError, Instruction};
+use solana_instruction::{error::InstructionError, AccountMeta, Instruction};
 use solana_keypair::Keypair;
 use solana_message::Message;
 use solana_sdk_ids::{system_program, sysvar};
@@ -655,6 +655,10 @@ struct Purchase {
 
 impl Purchase {
     fn new(timeout: u64, accepted_slot: u64) -> Self {
+        Self::with_request_id(timeout, accepted_slot, REQUEST_ID)
+    }
+
+    fn with_request_id(timeout: u64, accepted_slot: u64, request_id: [u8; 16]) -> Self {
         use gacha::{
             ecvrf::EcvrfRecord,
             machine::{Machine, Ticket, TicketState},
@@ -715,7 +719,6 @@ impl Purchase {
 
         // LiteSVM runs without the Ed25519 program, so the admission is stored as state.
         let mut machine: Machine = read(&svm, pool);
-        let request_id = REQUEST_ID;
         let (receipt, bump) = Pubkey::find_program_address(
             &[b"ticket", pool.as_ref(), buyer.as_ref(), &request_id],
             &gacha::ID,
@@ -931,6 +934,126 @@ impl Purchase {
             settled.slot - self.accepted_slot
         );
         settled.commitment
+    }
+}
+
+fn close_ticket(receipt: Pubkey, record: Pubkey, buyer: Pubkey) -> Instruction {
+    let event_authority = pda(gacha::ID, &[b"__event_authority"]);
+    Instruction {
+        program_id: gacha::ID,
+        accounts: vec![
+            AccountMeta::new(receipt, false),
+            AccountMeta::new(record, false),
+            AccountMeta::new(buyer, false),
+            AccountMeta::new_readonly(event_authority, false),
+            AccountMeta::new_readonly(gacha::ID, false),
+        ],
+        data: digest(&[b"global:close_ecvrf_ticket"])[..8].to_vec(),
+    }
+}
+
+#[test]
+fn close_requires_claim_and_returns_both_rents() {
+    use gacha::{machine::Ticket, InventoryError};
+
+    let mut nonce = REQUEST_ID;
+    nonce[..8].copy_from_slice(&(-1_i64).to_le_bytes());
+    let mut order = Purchase::with_request_id(96, 1_000, nonce);
+    let close = close_ticket(order.receipt, order.record, order.buyer);
+    order.at(1_096, &[]);
+    order.unchanged(InventoryError::InvalidState.into(), |order| {
+        submit(&mut order.svm, &order.authority, close.clone())
+    });
+    order.refund().unwrap();
+    order.unchanged(InventoryError::InvalidState.into(), |order| {
+        submit(&mut order.svm, &order.authority, close.clone())
+    });
+
+    // Start with a claimed pre-update ticket and verify that only the buyer receives rent.
+    let mut ticket: Ticket = read(&order.svm, order.receipt);
+    ticket.claimed = true;
+    store(&mut order.svm, order.receipt, &ticket, 0);
+    let before = order.svm.get_balance(&order.buyer).unwrap();
+    let rent = order.svm.minimum_balance_for_rent_exemption(381)
+        + order.svm.minimum_balance_for_rent_exemption(505);
+
+    order.at(ticket.deadline_slot + 256, &[]);
+    order.unchanged(InventoryError::CloseNotReady.into(), |order| {
+        submit(&mut order.svm, &order.authority, close.clone())
+    });
+    order.at(ticket.deadline_slot + 257, &[]);
+    submit(&mut order.svm, &order.authority, close.clone()).unwrap();
+    assert_eq!(order.svm.get_balance(&order.buyer), Some(before + rent));
+    assert_eq!(order.svm.get_account(&order.receipt), None);
+    assert_eq!(order.svm.get_account(&order.record), None);
+
+    order.svm.expire_blockhash();
+    use anchor_lang::error::ErrorCode::AccountNotInitialized;
+    rejected(
+        submit(&mut order.svm, &order.authority, close),
+        AccountNotInitialized.into(),
+    );
+}
+
+#[test]
+fn close_respects_quote_and_buyback_deadlines() {
+    use anchor_lang::prelude::Clock;
+    use gacha::{
+        machine::{Ticket, TicketState},
+        InventoryError,
+    };
+
+    const NOW: i64 = 2_000_000_000;
+    const FUTURE_ID_HORIZON: i64 = 3_153_600_000;
+    for expires_at in [NOW, NOW + FUTURE_ID_HORIZON, NOW + FUTURE_ID_HORIZON + 1] {
+        let mut nonce = REQUEST_ID;
+        nonce[..8].copy_from_slice(&expires_at.to_le_bytes());
+        let mut order = Purchase::with_request_id(96, 1_000, nonce);
+        order.at(1_001, &ledger([1_000]));
+        order.win(bank_hash(1_000));
+        let mut ticket: Ticket = read(&order.svm, order.receipt);
+        ticket.claimed = true;
+        store(&mut order.svm, order.receipt, &ticket, 0);
+        let close = close_ticket(order.receipt, order.record, order.buyer);
+
+        order.at(ticket.buyback_until, &[]);
+        let mut clock: Clock = order.svm.get_sysvar();
+        clock.unix_timestamp = NOW;
+        order.svm.set_sysvar(&clock);
+        order.unchanged(InventoryError::CloseNotReady.into(), |order| {
+            submit(&mut order.svm, &order.authority, close.clone())
+        });
+        let mut bought_back = order.fork();
+        ticket.state = TicketState::BoughtBack;
+        store(&mut bought_back.svm, order.receipt, &ticket, 0);
+        let close_bought_back = submit(&mut bought_back.svm, &bought_back.authority, close.clone());
+        if expires_at == NOW + FUTURE_ID_HORIZON + 1 {
+            close_bought_back.unwrap();
+        } else {
+            rejected(close_bought_back, InventoryError::CloseNotReady.into());
+        }
+
+        clock.slot += 1;
+        order.svm.set_sysvar(&clock);
+        if expires_at <= NOW + FUTURE_ID_HORIZON {
+            order.unchanged(InventoryError::CloseNotReady.into(), |order| {
+                submit(&mut order.svm, &order.authority, close.clone())
+            });
+            clock.unix_timestamp = expires_at + 1;
+            order.svm.set_sysvar(&clock);
+        }
+        let wrong_buyer = close_ticket(order.receipt, order.record, order.authority.pubkey());
+        order.unchanged(InventoryError::InvalidPayment.into(), |order| {
+            submit(&mut order.svm, &order.authority, wrong_buyer)
+        });
+        let other = Purchase::new(96, 1_000);
+        let wrong_record = other.svm.get_account(&other.record).unwrap();
+        order.svm.set_account(other.record, wrong_record).unwrap();
+        let wrong_record = close_ticket(order.receipt, other.record, order.buyer);
+        order.unchanged(InventoryError::WrongProof.into(), |order| {
+            submit(&mut order.svm, &order.authority, wrong_record)
+        });
+        submit(&mut order.svm, &order.authority, close).unwrap();
     }
 }
 

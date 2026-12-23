@@ -4,6 +4,7 @@ bash scripts/require-agave.sh
 suite=ecvrf_purchases_proof_delivery_and_refunds
 shasum -a 256 -c tests/fixtures/web/SHA256SUMS
 bash scripts/test-fixtures.sh
+cargo build-sbf --manifest-path tests/fixtures/gacha-cpi/Cargo.toml --arch v3 --tools-version v1.57 --sbf-out-dir target/fixtures -- --locked
 core=.demo/nft/core-release.so
 scratch=$(mktemp -d)
 pid=
@@ -30,6 +31,7 @@ solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "
   --mint "$payer" --upgradeable-program "$program" target/deploy/payments.so "$payer" \
   --upgradeable-program "$gacha_id" target/deploy/gacha.so "$payer" \
   --upgradeable-program 3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4 target/deploy/marketplace.so "$payer" \
+  --bpf-program 29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2 target/fixtures/gacha_cpi_fixture.so \
   --bpf-program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d "$core" >"$scratch/validator.log" 2>&1 &
 pid=$!
 ready=false
