@@ -209,7 +209,7 @@ A stop refuses new reservations and survives restarts. Purchases that were alrea
 
 **To stop reservations now:**
 
-1. Stop the quotes in web first: while its setting [`QUOTE_BUYERS`](https://github.com/luster-finance/web/blob/cef4c9f7f77b5cce8a1266352267d96f7dc3cf31/docs/TECHNOLOGY.md) is empty, nobody gets one. Deploy it as in [web's guide](https://github.com/luster-finance/web/blob/cef4c9f7f77b5cce8a1266352267d96f7dc3cf31/docs/DEPLOYMENT.md), or ask the person who deploys web. This took 8.9 seconds in one measurement on 2026-12-23. The open quotes stay valid until they expire. Do not wait for it, and continue with step 2.
+1. Ask the person who deploys web to send all traffic to the version that gives no quotes. It is uploaded in advance without the setting [`QUOTE_BUYERS`](https://github.com/luster-finance/web/blob/cef4c9f7f77b5cce8a1266352267d96f7dc3cf31/docs/TECHNOLOGY.md), and each public version of web needs its own. The switch took 8.9 seconds in one measurement on 2026-12-23. If no such version is uploaded, a build and an upload come on top. The open quotes stay valid until they expire. Do not wait for it, and continue with step 2.
 2. Set `MANUAL_STOP` to `1` and run `D`, which is `bunx wrangler --config settler/wrangler.jsonc deploy --durable-objects-code-update-mode immediate`. The old version accepts reservations until [the new one answers](#first-deployment), which took up to 27.9 seconds. Without the option, this can take up to 300 seconds.
 3. Do not consider the pool stopped until `status` answers `stopped`.
 
