@@ -73,6 +73,12 @@ pub struct Order {
     pub request: Vec<Instruction>,
 }
 
+/// The program ignores bytes after the arguments, so the indexer and the SDK must read such a call too.
+fn with_extra_byte(mut instruction: Instruction) -> Instruction {
+    instruction.data.push(0);
+    instruction
+}
+
 impl Order {
     pub fn new(
         net: &Localnet,
@@ -472,7 +478,7 @@ impl Order {
         let sent = if cpi {
             vec![via_cpi(refund[0].clone())]
         } else {
-            refund.clone()
+            vec![with_extra_byte(refund[0].clone())]
         };
         let tx = net.send(&net.admin, &[], &sent);
         let tx = net.success(&tx.signature, "finalized");
@@ -630,9 +636,11 @@ impl Order {
             assert!(ticket.claimed);
             0
         };
-        if cpi {
-            instructions = instructions.into_iter().map(via_cpi).collect();
-        }
+        instructions = if cpi {
+            instructions.into_iter().map(via_cpi).collect()
+        } else {
+            instructions.into_iter().map(with_extra_byte).collect()
+        };
         let before = Currency::Sol.balance(net, net.buyer(), "finalized");
         let tx = net.send(janitor, &[], &instructions);
         let tx = net.success(&tx.signature, "finalized");

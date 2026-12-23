@@ -683,6 +683,11 @@ export function ecvrfQuoteSignature(verifier: Buffer, quote: Buffer, signer: Uin
 }
 
 type TraceInstruction = { program: string | undefined; accounts: (string | undefined)[]; data: Buffer };
+/**
+ * Anchor selects an instruction by its first bytes and ignores what follows its arguments. Anyone can append
+ * bytes to a close or refund, so compare only the part that the program reads.
+ */
+const hasPrefix = (data: Buffer, prefix: Uint8Array) => data.subarray(0, prefix.length).equals(prefix);
 const closeTag = digest('global:close_ecvrf_ticket').subarray(0, 8);
 const closedTag = Buffer.concat([
   Buffer.from('e445a52e51cb9a1d', 'hex'),
@@ -711,9 +716,9 @@ export function decodeEcvrfCloseEvent(packet: TraceInstruction, parent?: TraceIn
     packet.program !== gacha ||
     packet.accounts.length !== 1 ||
     packet.accounts[0] !== eventAuthority.toBase58() ||
-    !packet.data.subarray(0, 16).equals(closedTag) ||
+    !hasPrefix(packet.data, closedTag) ||
     parent?.program !== gacha ||
-    !parent.data.equals(closeTag)
+    !hasPrefix(parent.data, closeTag)
   )
     return null;
   const data = packet.data;
@@ -803,8 +808,8 @@ export function decodeEcvrfClosures(tx: VersionedTransactionResponse) {
   let closed = 0;
   for (const ix of executedInstructions(tx)) {
     if (!ix.program?.equals(gachaProgram)) continue;
-    if (ix.data.equals(closeTag)) closed++;
-    if (!ix.data.subarray(0, 16).equals(closedTag)) continue;
+    if (hasPrefix(ix.data, closeTag)) closed++;
+    if (!hasPrefix(ix.data, closedTag)) continue;
     if (!ix.parent) return { status: 'unknown' as const };
     const event = decodeEcvrfCloseEvent(trace(ix), trace(ix.parent));
     if (event) events.push(event);
@@ -862,7 +867,7 @@ async function readAdmission(connection: Connection, draw: EcvrfAdmission, sysva
         ix.accounts[0] === draw.buyer &&
         ix.accounts[1] === draw.ticket &&
         ix.accounts[2] === recordAddress.toBase58() &&
-        ix.data.equals(request) &&
+        hasPrefix(ix.data, request) &&
         ix.predecessor?.program?.equals(Ed25519Program.programId),
     );
   if (
@@ -975,7 +980,7 @@ async function verifyEcvrfDeliveryState(
     !executedInstructions(tx).some(
       (ix) =>
         ix.program?.equals(gachaProgram) &&
-        ix.data.equals(Buffer.concat([settleTag, fixedHex(delivered.proof, 80)])) &&
+        hasPrefix(ix.data, Buffer.concat([settleTag, fixedHex(delivered.proof, 80)])) &&
         ix.accounts[1] === draw.ticket &&
         ix.accounts[2] === delivered.record &&
         ix.accounts[8] === delivered.asset &&
@@ -1451,7 +1456,7 @@ function ecvrfTransactions(
             (ix) =>
               ix.program?.equals(gachaProgram) &&
               ix.accounts[0] === ticket.toBase58() &&
-              ix.data.equals(closeTag),
+              hasPrefix(ix.data, closeTag),
           ))
       )
         throw new EcvrfReadError('historyUnavailable', `Missing finalized execution trace for ${signature}`);
@@ -1636,33 +1641,25 @@ function loggedAdmission(logs: string[] | null | undefined, ticket: PublicKey): 
 const settleTag = digest('global:settle_ecvrf').subarray(0, 8);
 const refundTag = digest('global:refund_ecvrf').subarray(0, 8);
 
-/**
- * Build the public proof from the finalized purchase and outcome instructions. The remaining terms come
- * from `known`, or from the program logs without it. Neither source needs trust. The signed quote holds
- * 16 bytes of the digest of the pool terms, and the settled proof verifies only for its own seed and slot
- * hash, which cover the whole digest.
- */
-async function historicalProof(
+/** Rebuild what the finalized purchase instruction decides. See `historicalProof` for `known`. */
+async function historicalPurchase(
   locate: ReturnType<typeof ecvrfTransactions>,
-  options: ReadEcvrfDrawOptions,
+  { ticket, purchaseSignature }: ReadEcvrfDrawOptions,
   known?: DrawTerms,
 ) {
-  const { ticket, purchaseSignature, settlementSignature, refundSignature } = options;
   const receipt = ticket.toBase58();
   const randomness = ecvrfRecordAddress(ticket).toBase58();
-  if (settlementSignature !== undefined && refundSignature !== undefined)
-    throw new EcvrfReadError('transactionMismatch', 'Expected one purchase outcome');
   const purchase = await locate({
     kind: 'purchase',
     signature: purchaseSignature,
     minSlot: 0,
     match: (ix) =>
-      ix.data.subarray(0, 8).equals(requestTag) && ix.accounts[1] === receipt && ix.accounts[2] === randomness
+      hasPrefix(ix.data, requestTag) && ix.accounts[1] === receipt && ix.accounts[2] === randomness
         ? ix
         : null,
   });
   const { data, accounts, predecessor } = purchase.data;
-  const quote = data.subarray(60);
+  const quote = data.subarray(60, 60 + QUOTE_LENGTH);
   const signed = signedQuote(predecessor, quote);
   if (!signed || data.readUInt32LE(56) !== QUOTE_LENGTH)
     throw new EcvrfReadError('transactionMismatch', 'The purchase instruction has no signed quote');
@@ -1698,14 +1695,37 @@ async function historicalProof(
   };
   verifyEcvrfAdmission(admission);
   const candidates = admission.kind === 'inventory' ? fixedCandidates(admission.masks[0]) : null;
+  return { admission, candidates };
+}
+
+/**
+ * Build the public proof from the finalized purchase and outcome instructions. The remaining terms come
+ * from `known`, or from the program logs without it. Neither source needs trust. The signed quote holds
+ * 16 bytes of the digest of the pool terms, and the settled proof verifies only for its own seed and slot
+ * hash, which cover the whole digest. `check` can reject the purchase before the outcome is read.
+ */
+async function historicalProof(
+  locate: ReturnType<typeof ecvrfTransactions>,
+  options: ReadEcvrfDrawOptions,
+  known?: DrawTerms,
+  check?: (purchase: Awaited<ReturnType<typeof historicalPurchase>>) => void,
+) {
+  const { ticket, settlementSignature, refundSignature } = options;
+  const receipt = ticket.toBase58();
+  const randomness = ecvrfRecordAddress(ticket).toBase58();
+  if (settlementSignature !== undefined && refundSignature !== undefined)
+    throw new EcvrfReadError('transactionMismatch', 'Expected one purchase outcome');
+  const purchase = await historicalPurchase(locate, options, known);
+  check?.(purchase);
+  const { admission, candidates } = purchase;
   const terminal = await locate({
     kind: 'outcome',
     signature: settlementSignature ?? refundSignature,
-    minSlot: purchase.slot + 1,
+    minSlot: Number(admission.acceptedSlot) + 1,
     match: (ix) => {
       if (
         !refundSignature &&
-        ix.data.subarray(0, 8).equals(settleTag) &&
+        hasPrefix(ix.data, settleTag) &&
         ix.accounts[1] === receipt &&
         ix.accounts[2] === randomness &&
         ix.accounts[3] === admission.buyer
@@ -1713,7 +1733,7 @@ async function historicalProof(
         return { ix, status: 'settled' as const };
       if (
         !settlementSignature &&
-        ix.data.equals(refundTag) &&
+        hasPrefix(ix.data, refundTag) &&
         ix.accounts[0] === receipt &&
         ix.accounts[1] === randomness
       )
@@ -1734,7 +1754,7 @@ async function historicalProof(
     const [, , , , , , prize, , asset] = outcomeIx.accounts;
     if (!slotHash || !asset)
       throw new EcvrfReadError('transactionMismatch', 'The settlement has no slot hash or prize');
-    const proof = outcomeIx.data.toString('hex', 8);
+    const proof = outcomeIx.data.toString('hex', 8, 88);
     settlement = { ...ecvrfAward(admission, { proof, slotHash, asset, slot }), signature };
     if (admission.kind === 'weighted' && prize !== settlement.prize)
       throw new EcvrfReadError('transactionMismatch', 'The settlement delivered another prize');
@@ -1822,6 +1842,11 @@ export async function verifyEcvrfProof(
         refundSignature: outcome.status === 'refunded' ? outcome.signature : undefined,
       },
       { admission, slotHash: outcome.settlement?.slotHash },
+      // A changed purchase is a mismatch even when the history of the outcome is incomplete.
+      (purchase) => {
+        if (!sameProof({ admission, candidates: proof.candidates }, purchase))
+          throw new EcvrfReadError('transactionMismatch', 'The proof differs from the finalized purchase');
+      },
     );
     return { status: sameProof(proof, expected) ? ('verified' as const) : ('mismatch' as const) };
   } catch (error) {
@@ -1870,8 +1895,7 @@ async function readClosedEcvrf(
         kind: 'purchase',
         signature: purchaseSignature,
         minSlot: 0,
-        match: (ix) =>
-          ix.accounts[1] === receipt && ix.data.subarray(0, 8).equals(requestTag) ? true : null,
+        match: (ix) => (ix.accounts[1] === receipt && hasPrefix(ix.data, requestTag) ? true : null),
       });
     } catch (cause) {
       if (
@@ -1896,6 +1920,7 @@ export async function readEcvrfDraw(
     settlementSignature,
     refundSignature,
     claimSignature,
+    closeSignature,
   } = options;
   const recordKey = ecvrfRecordAddress(address);
   const { context: finalized, value } = await ecvrfRpc(
@@ -1941,7 +1966,8 @@ export async function readEcvrfDraw(
     throw new EcvrfReadError('transactionMismatch', `Ticket ${address} has the other finalized outcome`);
   if (
     (pending && (settlementSignature ?? refundSignature) !== undefined) ||
-    (!ticket.claimed && claimSignature !== undefined)
+    (!ticket.claimed && claimSignature !== undefined) ||
+    (!closed && closeSignature !== undefined)
   )
     throw new EcvrfReadError(
       'transactionNotFound',
@@ -1973,9 +1999,10 @@ export async function readEcvrfDraw(
         accounts[5] !== pool
       )
         return null;
-      const quote = data.subarray(-QUOTE_LENGTH);
+      const quote = data.subarray(60, 60 + QUOTE_LENGTH);
       if (
-        !data.equals(
+        !hasPrefix(
+          data,
           instruction.encode('requestEcvrf', { poolKey: ticket.pool, requestId: ticket.requestId, quote }),
         ) ||
         !digest(quote).equals(quoteDigest)
@@ -2054,7 +2081,7 @@ export async function readEcvrfDraw(
           accounts[4] === pool &&
           accounts[8] === asset
         : accounts[0] === id && accounts[1] === randomness && accounts[2] === pool;
-      return sameTicket && data.equals(outcomeData) ? true : null;
+      return sameTicket && hasPrefix(data, outcomeData) ? true : null;
     },
   });
   const claimData = instruction.encode('claimPayment', {});
@@ -2064,7 +2091,7 @@ export async function readEcvrfDraw(
         signature: claimSignature,
         minSlot: outcome.slot,
         match: ({ data, accounts }) =>
-          data.equals(claimData) &&
+          hasPrefix(data, claimData) &&
           accounts[0] === pool &&
           accounts[1] === id &&
           accounts[2] === buyer &&

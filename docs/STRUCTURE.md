@@ -65,7 +65,7 @@ A new transaction is built only after preflight explicitly fails, after a landed
 
 `readEcvrfDraw(connection, { ticket, purchaseSignature, settlementSignature, refundSignature, claimSignature, closeSignature })` rebuilds one fixed-pool draw from finalized accounts and transactions. Only `ticket` is required. When both accounts have closed, including when somebody later sent lamports to their addresses, it reads the authenticated `EcvrfTicketClosed` CPI from history. `data` has the shape of an indexed ECVRF `Draw` without `sequence`, and `finalized.slot` is the slot of the account read. A settled draw always has `ecvrf.settlement.slotHash`, the recorded bank hash of `admission.acceptedSlot` as 64 lowercase hex characters. `settlement` is null for a pending or refunded draw.
 
-Pass every signature you have saved. The function checks each one against the ticket and searches the ticket's history for steps without a supplied signature. If the RPC returns no transaction for a purchase signature and both accounts are absent, use your saved confirmation to distinguish a purchase that never finalized from pruned history.
+Pass every signature you have saved. The function checks each one against the ticket and searches the ticket's history for steps without a supplied signature. Like the program, it ignores bytes that a caller appended after the arguments of an instruction. If the RPC returns no transaction for a purchase signature and both accounts are absent, use your saved confirmation to distinguish a purchase that never finalized from pruned history.
 
 A failed read throws `EcvrfReadError` with one of these `code` values. It never returns `pending` in place of an error.
 

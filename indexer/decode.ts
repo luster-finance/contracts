@@ -55,6 +55,8 @@ const machineInstructions = new Map(
 );
 const watched = new Set([marketProgram, gacha.address, core]);
 const closeTag = createHash('sha256').update('global:close_ecvrf_ticket').digest().subarray(0, 8);
+/** Anchor ignores bytes after the arguments, so anyone can append some to a close. */
+const isClose = (data: Buffer) => data.subarray(0, 8).equals(closeTag);
 const eventCpiTag = Buffer.from('e445a52e51cb9a1d', 'hex');
 export type Fact =
   | { kind: 'market'; event: MarketEvent }
@@ -77,7 +79,7 @@ function instruction(program: string, accounts: string[], bytes: Buffer): Fact[]
     return [];
   }
   if (program !== gacha.address) return [];
-  if (bytes.equals(closeTag) || bytes.subarray(0, 8).equals(eventCpiTag)) return [];
+  if (isClose(bytes) || bytes.subarray(0, 8).equals(eventCpiTag)) return [];
   const def = poolInstructions.find((i) => bytes.subarray(0, 8).equals(Buffer.from(i.discriminator)));
   if (!def && machineInstructions.has(bytes.subarray(0, 8).toString('hex'))) return [];
   if (!def) throw Error('Unknown instruction for ' + program + ' ' + bytes.subarray(0, 8).toString('hex'));
@@ -144,7 +146,7 @@ function closuresWithoutLogs(top: Instruction[], inner: Map<number, Instruction[
       stack.push(packet);
       if (!watched.has(packet.program)) continue;
       if (packet.program !== gacha.address) return null;
-      if (packet.data.equals(closeTag)) closes++;
+      if (isClose(packet.data)) closes++;
       else {
         const decoded = closeFact(packet, parent);
         if (!decoded.length) return null;
@@ -219,7 +221,7 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
       const predecessor = top[i.parent - 1];
       const trace = { program, accounts: i.accounts.map((a) => addresses[a]), data: bytes };
       const closed = program === gacha.address ? closeFact(trace, frames.at(-1)?.instruction) : [];
-      if (program === gacha.address && bytes.equals(closeTag)) closes++;
+      if (program === gacha.address && isClose(bytes)) closes++;
       closeEvents += closed.length;
       frames.push({
         program,

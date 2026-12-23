@@ -1037,6 +1037,14 @@ fn close_requires_claim_and_returns_both_rents() {
     let empty = revived.svm.get_account(&order.receipt).unwrap();
     assert_eq!((empty.owner, empty.data.len()), (system_program::ID, 0));
 
+    // The program ignores bytes after the arguments. Readers of the history must accept them as well.
+    let mut extended = close.clone();
+    extended.data.push(0);
+    let mut fork = order.fork();
+    submit(&mut fork.svm, &fork.authority, extended).unwrap();
+    assert_eq!(fork.svm.get_balance(&order.buyer), Some(before + rent));
+    assert_eq!(fork.svm.get_account(&order.receipt), None);
+
     submit(&mut order.svm, &order.authority, close.clone()).unwrap();
     assert_eq!(order.svm.get_balance(&order.buyer), Some(before + rent));
     assert_eq!(order.svm.get_account(&order.receipt), None);
