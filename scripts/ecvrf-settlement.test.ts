@@ -62,6 +62,8 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
     down: false,
     /** The RPC answers, but it finds no status of any transaction. */
     forgetful: false,
+    /** Every call of the settler, in order. */
+    calls: [] as (keyof SettlementChain)[],
     /** Calls that the RPC answers with 429. */
     limited: new Set<keyof SettlementChain>(),
     queue: [...tickets],
@@ -121,7 +123,7 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
       up();
       const slot = w.slot - w.lag;
       const { state, claimed } = w.read(ticket, slot);
-      return { slot, state, claimed };
+      return { slot, state, claimed, treasury: 'treasury' };
     },
     async readStatuses(signatures) {
       up();
@@ -195,6 +197,7 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
     const call = chain[name] as (...values: unknown[]) => Promise<unknown>;
     Object.assign(chain, {
       async [name](...values: unknown[]) {
+        w.calls.push(name);
         if (!w.limited.has(name)) return call(...values);
         if (name !== 'send') throw new RpcFailure('rateLimit');
         w.sends.push({ signature: (values[0] as Tx).signature, skipPreflight: false, slot: w.slot });
@@ -243,6 +246,7 @@ function bind(
         maxRebuildsAfterLanding: 4,
         retryDelayMs: 10_000,
         haltedCheckMs: 600_000,
+        deferredClaimMs: 5_400_000,
         unsupportedCheckMs: 3_600_000,
         ...limits,
       },
@@ -284,6 +288,40 @@ test('a win enters a separate claim pass only after finality and resumes the sam
   expect(w.fees).toBe(10_000);
 });
 
+test('a win needs no read after its settlement, and one once it is paid', async () => {
+  const { w, start, run, store } = world();
+  const settler = start();
+  await run(settler, 3);
+  w.calls.length = 0;
+  await settler.advanceClaim('ticket');
+  // The settlement has just read the finalized ticket.
+  expect(w.calls).toEqual(['build', 'send']);
+  w.pass(2);
+  w.calls.length = 0;
+  await settler.advanceClaim('ticket');
+  expect(w.calls).toEqual(['readTicket']);
+  expect(await store.load('ticket')).toMatchObject({ claimState: 'done' });
+  w.calls.length = 0;
+  await settler.advanceClaim('ticket');
+  expect(w.calls).toEqual([]);
+});
+
+test('an unpaid win is sent again from its height, status and one read of the ticket', async () => {
+  const { w, start, run } = world({ validity: 20 });
+  const settler = start();
+  await run(settler, 3);
+  w.faults.claim = ['ignore'];
+  await settler.advanceClaim('ticket');
+  w.pass(10);
+  w.calls.length = 0;
+  await settler.advanceClaim('ticket');
+  expect(w.calls).toEqual(['readTicket', 'finalizedBlockHeight', 'readStatuses', 'send']);
+  w.pass(1);
+  await settler.advanceClaim('ticket');
+  expect(w.read('ticket').claimed).toBe(true);
+  expect(new Set(signatures(w)).size).toBe(2);
+});
+
 test('repeated win claim failures back off and report without halting', async () => {
   const { w, start, run, store } = world();
   const settler = start();
@@ -296,6 +334,24 @@ test('repeated win claim failures back off and report without halting', async ()
   expect(w.read('ticket').claimed).toBe(true);
   expect(await store.unfinished()).toEqual([]);
   expect(w.events.map(({ code }) => code)).toEqual(Array(4).fill('failed'));
+});
+
+test('a win that always fails is tried less and less, up to every six hours', async () => {
+  const { w, start, run } = world();
+  const settler = start();
+  await run(settler, 3);
+  w.faults.claim = Array(200).fill({ reject: 'InvalidPayment' });
+  const tries = async (hours: number) => {
+    const before = w.builds.length;
+    for (let i = 0; i < hours * 60; i++) {
+      await settler.advanceClaim('ticket');
+      w.pass(240);
+    }
+    return w.builds.length - before;
+  };
+  expect(await tries(24)).toBeLessThan(16);
+  await tries(24);
+  expect(await tries(24)).toBeLessThanOrEqual(4);
 });
 
 test.each(['preflight', 'landed'])(
@@ -319,7 +375,20 @@ test.each(['preflight', 'landed'])(
     const restarted = start();
     await restarted.advanceClaim('ticket');
     expect(purposes(w)).toEqual(['refund', 'claim']);
-    w.pass(2_400);
+    // It is tried again after 90 minutes.
+    w.pass(21_000);
+    await restarted.advanceClaim('ticket');
+    expect(purposes(w)).toEqual(['refund', 'claim']);
+    w.pass(600);
+    w.faults.claim = [{ reject: 'InsufficientFundsForRent', rentAccountIndex: 1 }];
+    w.calls.length = 0;
+    await restarted.advanceClaim('ticket');
+    w.pass(2);
+    await restarted.advanceClaim('ticket');
+    expect(await store.load('ticket')).toMatchObject({ claimState: 'deferred_zero_balance', failures: {} });
+    // Each is one request. `build` adds a read of the ticket, and of the cluster after a restart.
+    expect(w.calls.length + 2).toBeLessThanOrEqual(11);
+    w.pass(21_600);
     await restarted.advanceClaim('ticket');
     w.pass(2);
     await restarted.advanceClaim('ticket');
@@ -1106,6 +1175,7 @@ test('a refund drill withholds the settlement and keeps the refund and claim', a
       maxRebuildsAfterLanding: 1,
       retryDelayMs: 10_000,
       haltedCheckMs: 600_000,
+      deferredClaimMs: 5_400_000,
       unsupportedCheckMs: 3_600_000,
     },
     report: (event) => w.events.push(event),
@@ -1180,6 +1250,7 @@ test('a worker that may not settle also stops repeating a saved settlement', asy
       maxRebuildsAfterLanding: 1,
       retryDelayMs: 10_000,
       haltedCheckMs: 600_000,
+      deferredClaimMs: 5_400_000,
       unsupportedCheckMs: 3_600_000,
     },
     report: () => {},

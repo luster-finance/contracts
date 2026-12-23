@@ -14,7 +14,7 @@ import {
 } from '../scripts/ecvrf-settler';
 import { createPoolFeed, type FeedSocket } from './feed';
 import { LATE_SLOTS, REQUESTS_PER_SETTLEMENT, WINNER_REQUESTS_PER_DAY } from './guard';
-import { createPoolService, utcDay } from './service';
+import { createPoolService, utcDay, type WinnerRun } from './service';
 import { openSqliteHost } from './sqlite-host';
 import { createPoolStore } from './store';
 
@@ -29,6 +29,7 @@ const limits = {
   maxRebuildsAfterLanding: 1,
   retryDelayMs: 10_000,
   haltedCheckMs: 600_000,
+  deferredClaimMs: 5_400_000,
   unsupportedCheckMs: 3_600_000,
 };
 
@@ -76,9 +77,12 @@ type Plan = {
   /** Slots by which one of the two messages about each purchase arrives after the other. */
   accountLate?: number;
   logsLate?: number;
+  /** Send the proceeds of wins, and begin with this many unpaid ones. */
   wins?: boolean;
   backlog?: number;
   buyFrom?: number;
+  /** Hours after which nobody reserves or buys. */
+  quietAfter?: number;
 };
 
 /** The size of real messages, because the provider bills it. */
@@ -152,6 +156,7 @@ async function run({
   wins = false,
   backlog = 0,
   buyFrom = from,
+  quietAfter = Infinity,
   buyAt,
   lost = [],
   ends,
@@ -219,7 +224,8 @@ async function run({
     readAdmission: async (ticket) => ({ admission: { ticket } as EcvrfAdmission, withheld: null }),
     async readTicket({ ticket }) {
       const { claimed } = find(ticket);
-      return { slot: finalized(), state: view(find(ticket)).state, claimed: claimed <= finalized() };
+      const { state } = view(find(ticket));
+      return { slot: finalized(), state, claimed: claimed <= finalized(), treasury: 'treasury' };
     },
     readStatuses: async (ids) =>
       new Map(ids.flatMap((id) => (statuses.has(id) ? [[id, statuses.get(id)!]] : []))),
@@ -251,6 +257,38 @@ async function run({
       return { status: 'accepted' };
     },
   };
+
+  /** The same calls for winners' claims, each with the requests that pool.ts and the relayer send for it. */
+  function winnerCalls() {
+    let run: WinnerRun;
+    let cluster = false;
+    const counted =
+      <A extends unknown[], T>(call: (...values: A) => Promise<T>) =>
+      (...values: A) => (run.request(), call(...values));
+    const calls: SettlementChain = {
+      ...chain,
+      readTicket: counted(chain.readTicket),
+      finalizedBlockHeight: counted(chain.finalizedBlockHeight),
+      readStatuses: counted(chain.readStatuses),
+      confirmedSlot: counted(chain.confirmedSlot),
+      async build(...values) {
+        // The genesis hash once for each process, and a blockhash. `winner` replaces the read of the ticket.
+        if (!cluster) run.request();
+        cluster = true;
+        run.request();
+        expect(values[2].winner).toBeDefined();
+        return chain.build(...values);
+      },
+      async send(attempt, options) {
+        run.request();
+        if (!run.maySend(100_000_000, attempt.signature)) return { status: 'unknown', reason: 'budget' };
+        run.request();
+        run.invalidateBalance();
+        return chain.send(attempt, options);
+      },
+    };
+    return { calls, use: (next: WinnerRun) => void (run = next) };
+  }
 
   // The provider's side of the feed. Everything since the last event is delivered whenever the clock moves.
   let socket: {
@@ -319,7 +357,15 @@ async function run({
 
   const clock = { now: () => now };
   const boot = () => {
-    const settler = createEcvrfSettler({ store: store.settlement, chain, clock, limits, report() {} });
+    const winner = winnerCalls();
+    const settler = createEcvrfSettler({
+      store: store.settlement,
+      chain,
+      clock,
+      limits,
+      report() {},
+      winnerChain: winner.calls,
+    });
     const service: ReturnType<typeof createPoolService> = createPoolService({
       pool: 'pool',
       store,
@@ -332,14 +378,9 @@ async function run({
       settler,
       ...(wins && {
         claims: {
-          async advance(ticket, run) {
-            // The model charges one bounded unit here. Workerd counts the transport calls separately.
-            for (let i = 0; i < 4; i++) run.request();
-            if (!run.maySend(100_000_000)) return;
-            run.request();
-            const result = await settler.advanceClaim(ticket);
-            run.invalidateBalance();
-            return result;
+          advance(ticket, run) {
+            winner.use(run);
+            return settler.advanceClaim(ticket);
           },
           async recover(run) {
             run.request();
@@ -439,6 +480,7 @@ async function run({
       ...timers.map(({ at }) => at),
     );
     if (next >= end) break;
+    if (next >= begin + quietAfter * 3_600_000) nextUnused = nextBuyer = Infinity;
     const day = utcDay(now);
     now = Math.max(now, next);
     if (utcDay(now) === day) requests = Math.max(requests, store.requests('settle', day));
@@ -465,7 +507,7 @@ async function run({
       expect(headAt(slot())).toBeNull();
       const never = Infinity;
       const id = `t${tickets.length}`;
-      if (store.countPendingClaims() > 1) competingPurchases.add(id);
+      if (store.claimQueue(now, 'pending').n > 1) competingPurchases.add(id);
       tickets.push({
         id,
         accepted: slot(),
@@ -490,6 +532,7 @@ async function run({
     return found ? Number(((found.at - begin) / 3_600_000).toFixed(1)) : null;
   };
   const settled = tickets.slice(backlog).filter((ticket) => ticket.settled < Infinity);
+  const unpaid = tickets.filter(({ settled, claimed }) => settled < Infinity && claimed === Infinity).length;
   return {
     requests: Math.max(requests, store.requests('settle', utcDay(now))),
     /** Hours until new purchases stopped, or null. */
@@ -504,10 +547,13 @@ async function run({
     competingSlots: settled
       .filter(({ id }) => competingPurchases.has(id))
       .map(({ settled, accepted }) => settled - accepted),
-    oldestPaid: tickets
-      .slice(0, backlog)
-      .filter(({ claimed }) => claimed < Infinity)
+    paid: tickets
+      .filter(({ settled, claimed }) => settled < Infinity && claimed < Infinity)
+      .toSorted((a, b) => a.claimed - b.claimed)
       .map(({ id }) => id),
+    /** Paid, but not read back yet. */
+    unread: store.claimQueue(now, 'pending').n - unpaid,
+    unpaid,
     refunds: tickets.filter(({ refunded }) => refunded < Infinity).length,
     open: tickets.filter(({ settled, claimed }) => settled === Infinity && claimed === Infinity).length,
     connections,
@@ -526,6 +572,10 @@ const PAUSES = { unusedEvery: 135 };
 const BURSTS = { unusedEvery: 135, burst: 13 };
 const buyEvery = 1_800;
 
+/** As many unpaid wins as Devnet had on 2026-12-23. */
+const BACKLOG = 9;
+const old = Array.from({ length: BACKLOG }, (_, i) => `old${i}`);
+
 test.each([
   ['even', { ...TEN, buyEvery }],
   ['late', { ...BURSTS, buyFrom: 23 * 3_600_000 + 2 * 60_000, buyEvery: 60 }],
@@ -534,15 +584,16 @@ test.each([
   'winner claims preserve admissions on a %s day',
   async (name, plan) => {
     const baseline = await run(plan);
-    const withClaims = await run({ ...plan, wins: true, backlog: 4 });
+    const withClaims = await run({ ...plan, wins: true, backlog: BACKLOG });
     expect(withClaims.admitted).toEqual(baseline.admitted);
     expect(withClaims.claimRequests).toBeLessThanOrEqual(WINNER_REQUESTS_PER_DAY);
+    expect(withClaims.unread).toBeLessThanOrEqual(1);
     if (name === 'even') {
       expect(withClaims.claimed).toBeGreaterThan(0);
       expect(withClaims.slots!).toBeLessThanOrEqual(48);
       expect(withClaims.competingSlots.length).toBeGreaterThan(0);
       expect(Math.max(...withClaims.competingSlots)).toBeLessThanOrEqual(48);
-      expect(withClaims.oldestPaid).toEqual(['old0', 'old1', 'old2', 'old3']);
+      expect(withClaims.paid.slice(0, BACKLOG)).toEqual(old);
     }
     if (process.env.SHOW_BUDGET)
       console.log({
@@ -552,11 +603,32 @@ test.each([
         admitted: withClaims.admitted.length,
         claimed: withClaims.claimed,
         claimRequests: withClaims.claimRequests,
+        unpaid: withClaims.unpaid,
         slots: withClaims.slots,
       });
   },
   60_000,
 );
+
+test('wins that a full day left unpaid are paid on the next quiet one, the oldest first', async () => {
+  const full: Plan = { ...PAUSES, buyEvery, feed: 'refused', wins: true, backlog: BACKLOG };
+  const first = await run(full);
+  expect(first.paid).toEqual([]);
+  expect(first.unpaid).toBe(BACKLOG + first.admitted.length);
+  const both = await run({ ...full, hours: 48, quietAfter: 24 });
+  expect(both.paid.slice(0, BACKLOG)).toEqual(old);
+  expect(both.claimRequests).toBeLessThanOrEqual(WINNER_REQUESTS_PER_DAY);
+  expect(both.paid.length + both.unpaid).toBe(first.unpaid);
+  if (process.env.SHOW_BUDGET)
+    console.log({
+      name: 'quiet day',
+      paid: both.paid.length,
+      unpaid: both.unpaid,
+      claimRequests: both.claimRequests,
+    });
+  // An old claim takes six requests: its ticket, the genesis hash, a blockhash, a balance, a send and the ticket.
+  expect(both.paid.length).toBeGreaterThan(25);
+}, 60_000);
 
 const opens = { limitAfter: null, stoppedAfter: null, refused: 0, refunds: 0, open: 0 };
 /** New purchases never stop, nobody is refused, and every purchase is on time. */

@@ -167,14 +167,26 @@ export function createEcvrfSettler({
   ): Promise<ChainView> {
     const winner = claim && outcome === 'settled';
     const reader = winner ? winnerChain : chain;
-    const firstWin = winner && !attempt && past.every(({ purpose }) => purpose !== 'claim');
-    const saved = firstWin ? finalizedWins.get(id) : undefined;
-    if (winner) finalizedWins.delete(id);
-    // A height read before the statuses proves that a missing signature has expired.
-    const finalizedBlockHeight = firstWin ? 0 : await reader.finalizedBlockHeight();
     const signatures = [...past, ...(attempt ? [attempt] : [])]
       .filter(({ purpose }) => !claim || purpose === 'claim')
       .map(({ signature }) => signature);
+    let known: TicketView | undefined;
+    if (winner) {
+      // The ticket alone ends a paid claim and starts the first one, so most passes need one read or none.
+      // Between this read and the statuses a claim can land. The contract refuses a second one.
+      known = finalizedWins.get(id) ?? (await reader.readTicket(purchase));
+      finalizedWins.delete(id);
+      if (known.claimed || !signatures.length)
+        return {
+          now: clock.now(),
+          finalizedBlockHeight: 0,
+          statuses: new Map(),
+          ticket: known,
+          confirmedSlot: known.slot,
+        };
+    }
+    // A height read before the statuses proves that a missing signature has expired.
+    const finalizedBlockHeight = await reader.finalizedBlockHeight();
     let failure: unknown = null;
     const statuses = signatures.length
       ? await reader.readStatuses(signatures).catch((error) => {
@@ -182,7 +194,7 @@ export function createEcvrfSettler({
           return new Map<string, SignatureView>();
         })
       : new Map<string, SignatureView>();
-    const ticket = saved ?? (await reader.readTicket(purchase));
+    const ticket = known ?? (await reader.readTicket(purchase));
     const confirmedSlot = claim ? ticket.slot : await chain.confirmedSlot();
     if (!claim && confirmedSlot >= purchase.deadlineSlot) overdue.add(id);
     if (failure) {

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { recordedPurchase } from './fake-chain.ts';
-import { REQUESTS_PER_SETTLEMENT, WINNER_REQUESTS_PER_PASS } from './guard.ts';
+import { REQUESTS_PER_SETTLEMENT } from './guard.ts';
 import { pool, reservation, startHarness, until } from './harness.ts';
 
 const { ticket, accepted, slotHash, treasury, amount } = recordedPurchase;
@@ -105,15 +105,21 @@ test('the recorded treasury gets the finalized winner payment once', async () =>
     }, 30_000),
     'the worker observes the finalized claim',
   );
-  const elapsed = Date.now() - purchasedAt;
-  assert.ok(elapsed <= 60_000);
+  // The model has 250 ms per slot. The worker reads the payment 15 seconds after it was sent.
+  const paidAfter = ((chain.payments[0].slot - accepted) * 250) / 1_000;
+  const seenAfter = (Date.now() - purchasedAt) / 1_000;
+  assert.ok(paidAfter <= 60, `paid after ${paidAfter} seconds`);
   assert.deepEqual(chain.payments, [{ recipient: treasury, amount, slot: chain.state()!.slot }]);
   assert.equal(chain.sent.filter(({ purpose }) => purpose === 'claim').length, 1);
   const requests = (await winnerRequests()) - recoveryRequests;
   console.log(
-    `winner claim: ${elapsed} ms from purchase, ${requests} RPC requests, ${recoveryRequests} for startup discovery`,
+    `winner claim: paid ${paidAfter} s after the purchase, seen after ${seenAfter} s, ${requests} requests, ${recoveryRequests} for the scan`,
   );
-  assert.ok(requests > 0 && requests <= WINNER_REQUESTS_PER_PASS);
+  assert.deepEqual(
+    [requests, recoveryRequests],
+    [5, 1],
+    'a genesis hash, a blockhash, a balance, a send and a ticket',
+  );
   await harness.evict();
   await harness.kick();
   assert.equal(chain.sent.filter(({ purpose }) => purpose === 'claim').length, 1);

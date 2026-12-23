@@ -23,6 +23,8 @@ const limits = {
   maxRebuildsAfterLanding: 1,
   retryDelayMs: 10_000,
   haltedCheckMs: 600_000,
+  // One try makes at most 11 requests, so the 16 of a day stay within REQUESTS_PER_PURCHASE.
+  deferredClaimMs: 5_400_000,
   unsupportedCheckMs: 3_600_000,
 };
 

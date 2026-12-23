@@ -66,6 +66,7 @@ type Named =
   | 'winnerRetryAt'
   | 'winnerBacklogDay'
   | 'settlementWakeAt'
+  | 'settlementWakeFor'
   | 'claimScheduleReady'
   | `proverCheck:${string}`;
 
@@ -103,6 +104,9 @@ export function createPoolStore(storage: SqlStorageHost) {
     all<{ ticket: string }>(`SELECT ticket FROM jobs WHERE ${where} ORDER BY rowid`).map(
       ({ ticket }) => ticket,
     );
+  /** The one winner's claim whose fee may be unpaid goes before the others. A refund never waits for it. */
+  const nextInLine = `(claim_state <> 'pending' OR claim_fee IS NOT NULL OR NOT EXISTS
+    (SELECT 1 FROM jobs AS sent WHERE sent.claim_state = 'pending' AND sent.claim_fee IS NOT NULL))`;
   const unfinished = "finished = 0 AND claim_state IS NOT 'deferred_zero_balance'";
 
   const settlement: SettlementStore = {
@@ -135,8 +139,8 @@ export function createPoolStore(storage: SqlStorageHost) {
         const claimAt = next.claimState && next.claimState !== 'done' ? next.retryAt : null;
         all(
           `INSERT INTO jobs (ticket, revision, finished, outcome, halted, accepted_slot, job, claim_state,
-                             claim_at, judged)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             claim_at, judged, published)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (ticket) DO UPDATE SET revision = excluded.revision, finished = excluded.finished,
              outcome = excluded.outcome, halted = excluded.halted, job = excluded.job,
              claim_state = excluded.claim_state, claim_at = excluded.claim_at,
@@ -151,6 +155,8 @@ export function createPoolStore(storage: SqlStorageHost) {
           JSON.stringify(next),
           next.claimState ?? null,
           claimAt,
+          // Its settlement was judged and recorded before the storage was lost.
+          Number(recoveredWin),
           Number(recoveredWin),
         );
         return true;
@@ -205,20 +211,20 @@ export function createPoolStore(storage: SqlStorageHost) {
       )[0].n,
     /** Deliveries and completed refunds, for the balance cache. */
     countFinished: () => all<{ n: number }>('SELECT count(*) AS n FROM jobs WHERE finished = 1')[0].n,
-    countPendingClaims: () =>
-      all<{ n: number }>("SELECT count(*) AS n FROM jobs WHERE claim_state = 'pending'")[0].n,
     countDeferredRefunds: () =>
       all<{ n: number }>("SELECT count(*) AS n FROM jobs WHERE claim_state = 'deferred_zero_balance'")[0].n,
+    /** Waiting claims. The first call after an upgrade starts the age of the older ones. */
     claimQueue(now: number, state: 'pending' | 'deferred_zero_balance') {
       all('UPDATE jobs SET claim_since = ? WHERE claim_state = ? AND claim_since IS NULL', now, state);
       return all<{ n: number; next: number | null; oldest: number | null }>(
-        'SELECT count(*) AS n, min(claim_at) AS next, min(claim_since) AS oldest FROM jobs WHERE claim_state = ?',
+        `SELECT count(*) AS n, min(CASE WHEN ${nextInLine} THEN claim_at END) AS next,
+                min(claim_since) AS oldest FROM jobs WHERE claim_state = ?`,
         state,
       )[0];
     },
     nextDueClaim(now: number, state: 'pending' | 'deferred_zero_balance') {
       return all<{ ticket: string }>(
-        `SELECT ticket FROM jobs WHERE claim_state = ? AND claim_at <= ?
+        `SELECT ticket FROM jobs WHERE claim_state = ? AND claim_at <= ? AND ${nextInLine}
          ORDER BY accepted_slot, rowid LIMIT 1`,
         state,
         now,
@@ -231,12 +237,12 @@ export function createPoolStore(storage: SqlStorageHost) {
         ticket,
       );
     },
-    pendingWinnerFees: (except?: string) =>
+    /** Winners' claims that may still charge a fee, because their transaction was sent. At most one. */
+    pendingWinnerFees: () =>
       all<{ n: number }>(
-        `SELECT count(*) AS n FROM jobs WHERE claim_state = 'pending'
-         AND ticket IS NOT ? AND claim_fee IS NOT NULL`,
-        except ?? null,
+        "SELECT count(*) AS n FROM jobs WHERE claim_state = 'pending' AND claim_fee IS NOT NULL",
       )[0].n,
+    /** Mark the saved transaction of a claim as sent. False when another save has replaced it. */
     reserveWinnerFee(ticket: string, signature: string) {
       return (
         all(
@@ -248,13 +254,6 @@ export function createPoolStore(storage: SqlStorageHost) {
         ).length > 0
       );
     },
-    nextClaimAt: () => all<{ at: number | null }>('SELECT min(claim_at) AS at FROM jobs')[0].at,
-    dueClaims: (now: number) =>
-      all<{ ticket: string }>(
-        `SELECT ticket FROM jobs WHERE claim_at <= ?
-       ORDER BY CASE claim_state WHEN 'deferred_zero_balance' THEN 0 ELSE 1 END, accepted_slot, rowid`,
-        now,
-      ).map(({ ticket }) => ticket),
     /** Tickets with a final outcome that has not been compared with the stop conditions. */
     unjudged: () => tickets('outcome IS NOT NULL AND judged = 0'),
     /** Unfinished tickets on which a purpose stopped, and no open `limit` incident. */

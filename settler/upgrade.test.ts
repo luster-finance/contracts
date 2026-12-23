@@ -189,7 +189,7 @@ test('the previous version could start again on the new storage', async () => {
     JSON.stringify({ ...finished, ticket: 'older-write', revision: 1 }),
   );
   host.sql.exec('UPDATE jobs SET judged = 1, published = 1 WHERE ticket = ?', 'older-write');
-  expect(createPoolStore(host).countPendingClaims()).toBe(2);
+  expect(createPoolStore(host).claimQueue(now * 1_000, 'pending').n).toBe(2);
   // The previous version reads every number by its full name, or by `requests:` and `priorityFee:`.
   expect(
     names()
@@ -216,7 +216,7 @@ test('a failed migration can be started again without disturbing older writes', 
   host.sql.exec('UPDATE jobs SET finished = 1, outcome = ?, job = ?', 'settled', JSON.stringify(finished));
   const upgraded = createPoolStore(host);
   expect(upgraded.countUnfinished()).toBe(0);
-  expect(upgraded.dueClaims(now * 1_000)).toEqual([ticket]);
+  expect(upgraded.nextDueClaim(now * 1_000, 'pending')).toBe(ticket);
   expect(await upgraded.settlement.load(ticket)).toMatchObject({ ...finished, claimState: 'pending' });
 });
 
@@ -249,8 +249,7 @@ test('a restart resumes only unpaid claims from old saves and a finalized scan',
   }
   const first = createPoolStore(host);
   expect(first.countUnfinished()).toBe(1);
-  expect(first.countPendingClaims()).toBe(2);
-  expect(first.nextClaimAt()).toBe(0);
+  expect(first.claimQueue(now * 1_000, 'pending')).toMatchObject({ n: 2, next: 0 });
   expect(await first.settlement.load(ticket)).toEqual(job);
   expect(await first.checks.loadDraft(winner)).toBe('saved draft');
 
@@ -311,12 +310,18 @@ test('a restart resumes only unpaid claims from old saves and a finalized scan',
         maxRebuildsAfterLanding: 4,
         retryDelayMs: 10_000,
         haltedCheckMs: 600_000,
+        deferredClaimMs: 5_400_000,
         unsupportedCheckMs: 3_600_000,
       },
       report: (event) => reports.push(event),
     });
     expect(await settler.recoverWins(async () => [winner, discovered])).toBe(true);
-    for (const id of store.dueClaims(now * 1_000)) await settler.advanceClaim(id);
+    for (let id; (id = store.nextDueClaim(now * 1_000, 'pending'));) {
+      await settler.advanceClaim(id);
+      store.delayClaim(id, now * 1_000 + 1);
+    }
+    // The next process finds the same claims due.
+    host.sql.exec("UPDATE jobs SET claim_at = 0 WHERE claim_state = 'pending'");
     slot++;
   }
   const final = createPoolStore(host);
@@ -324,10 +329,11 @@ test('a restart resumes only unpaid claims from old saves and a finalized scan',
   expect(sent).toEqual(built);
   expect(reports).toEqual([]);
   expect(final.unjudged()).toEqual([]);
+  // The record of a win that only the chain knows may exist already, so no other one is written.
+  expect(final.awaitingRecord()).not.toContain(discovered);
   expect(final.awaitingRecord()).toContain(winner);
   expect(final.countUnfinished()).toBe(1);
-  expect(final.countPendingClaims()).toBe(0);
-  expect(final.nextClaimAt()).toBeNull();
+  expect(final.claimQueue(now * 1_000, 'pending')).toMatchObject({ n: 0, next: null });
   expect(await final.checks.loadDraft(winner)).toBe('saved draft');
   expect((await final.settlement.load(winner))?.purchase as unknown).toEqual({
     ...withoutAcceptedSlot,

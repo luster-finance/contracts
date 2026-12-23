@@ -80,6 +80,8 @@ export type SettlementLimits = {
   retryDelayMs: number;
   /** How often a stopped refund or claim is read again, and the longest wait after an expired one. */
   haltedCheckMs: number;
+  /** How often a refund claim that the buyer's empty account refuses is tried again. */
+  deferredClaimMs: number;
   /** How often an unsupported ticket is read and reported again. */
   unsupportedCheckMs: number;
 };
@@ -93,7 +95,10 @@ export type TicketView = {
 };
 export type SignatureView = { slot: number; error: string | null; rentAccountIndex?: number };
 
-/** One reading of the chain. The caller reads the block height first, then statuses, then the ticket. */
+/**
+ * One reading of the chain. The caller reads the block height first, then statuses, then the ticket. A
+ * winner's claim reads the ticket first, and the rest only while it is unpaid.
+ */
 export type ChainView = {
   now: number;
   finalizedBlockHeight: number;
@@ -124,6 +129,8 @@ export type Plan = { job: SettlementJob; action: Action; events: SettlementEvent
 
 /** `getSignatureStatuses` accepts 256 signatures. A refund can expire many times in a long outage. */
 const PAST_ATTEMPTS = 100;
+/** The longest wait after failed claims of one win, so that it leaves the day's requests to the others. */
+const LONGEST_WIN_WAIT_MS = 6 * 3_600_000;
 const unusableSlotHash = new Set([
   'WrongProof',
   'InvalidProof',
@@ -171,7 +178,7 @@ export function countFailure(
     reason === 'InsufficientFundsForRent'
   ) {
     return {
-      job: { ...job, claimState: 'deferred_zero_balance', retryAt: now + limits.haltedCheckMs },
+      job: { ...job, claimState: 'deferred_zero_balance', retryAt: now + limits.deferredClaimMs },
       events: [{ code: 'refund-claim-deferred', ticket, reason }],
     };
   }
@@ -195,7 +202,7 @@ export function countFailure(
       ...(job.claimState === 'deferred_zero_balance' && { claimState: undefined }),
       failures: { ...job.failures, [purpose]: { reasons, charged: paid, halted } },
       // A settlement has no time to wait before its deadline.
-      retryAt: purpose === 'settle' ? 0 : now + (winClaim ? Math.min(delay, limits.haltedCheckMs) : delay),
+      retryAt: purpose === 'settle' ? 0 : now + (winClaim ? Math.min(delay, LONGEST_WIN_WAIT_MS) : delay),
     },
     events,
   };

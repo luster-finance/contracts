@@ -5,7 +5,14 @@ import { RpcFailure, type PurchaseView, type SettlementProgress } from '../scrip
 import fixtures from '../tests/fixtures/ecvrf-contract.json';
 import type { FeedState } from './feed';
 import { requiredBalance, WINNER_REQUESTS_PER_DAY } from './guard';
-import { createPoolService, drillOf, utcDay, type ServiceEvent, type StateFile } from './service';
+import {
+  createPoolService,
+  drillOf,
+  utcDay,
+  type ServiceEvent,
+  type StateFile,
+  type WinnerRun,
+} from './service';
 import { openSqliteHost } from './sqlite-host';
 import { createPoolStore } from './store';
 
@@ -298,7 +305,7 @@ test('claims overdue for 48 hours alert once per UTC day without closing admissi
     firstSeen,
     firstSeen + 2 * day,
     firstSeen + 2 * day + 1,
-    firstSeen + 2 * day + 5_000,
+    firstSeen + 2 * day + 15_001,
     firstSeen + 3 * day,
   ]) {
     s.now = t;
@@ -357,6 +364,191 @@ test('refunds still run at the winner cap and the oldest win gets the next dayâ€
   await service.wake();
   await flush();
   expect(attempted).toEqual(['refund', 'refund', 'first']);
+});
+
+/** Claims of winners at noon UTC, when an unused day leaves room for them. */
+async function winners(tickets: string[]) {
+  const f = fixture();
+  const day = 86_400_000;
+  f.s.now = (utcDay(f.s.now) + 1) * day + day / 2;
+  f.store.setNumber('winnerScannedAt', f.s.now / 1_000);
+  for (const ticket of tickets) {
+    await f.save(ticket, { outcome: 'settled', finished: true, claimState: 'pending' });
+    f.store.markJudged(ticket);
+    await f.store.checks.markPublished(ticket);
+  }
+  const claims = {
+    advance: async (_ticket: string, _run: WinnerRun): Promise<SettlementProgress | undefined> => undefined,
+    advanceRefund: async () => ({ status: 'waiting', for: 'retry' }) as const,
+    recover: async (_run: WinnerRun) => true,
+    feeLamports: 5_000,
+  };
+  /** Wake at every alarm for so many hours. */
+  async function follow(service: ReturnType<typeof f.boot>, hours: number) {
+    for (const end = f.s.now + hours * 3_600_000; f.s.alarm !== null && f.s.alarm <= end;) {
+      f.s.now = Math.max(f.s.now + 1, f.s.alarm);
+      await service.wake();
+      await f.flush();
+    }
+  }
+  return { ...f, claims, follow, start: () => f.boot({ dailyRequests: 10_000 }, claims) };
+}
+
+test('a claim that never answers holds back neither settlements nor refunds', async () => {
+  const { s, store, save, request, claims, start } = await winners(['slow']);
+  claims.advance = () => new Promise(() => {});
+  const refunds: string[] = [];
+  Object.assign(claims, {
+    async advanceRefund(ticket: string) {
+      refunds.push(ticket);
+      return { status: 'waiting', for: 'retry' };
+    },
+  });
+  const service = start();
+  expect((await service.reserve(request(1))).state).toBe('reserved');
+  await service.wake();
+  await save('bought');
+  await save('unpaid', { outcome: 'refunded', claimState: 'deferred_zero_balance' });
+  store.markJudged('unpaid');
+  s.progress.set('bought', { status: 'waiting', for: 'finality' });
+  for (let pass = 1; pass <= 3; pass++) {
+    s.now += 3_000;
+    await service.wake();
+    expect(s.passes).toBe(pass);
+    expect(s.alarm).toBeLessThanOrEqual(s.now + 3_000);
+  }
+  expect(refunds[0]).toBe('unpaid');
+});
+
+test.each([
+  ['nothing', 0, 0],
+  ['an unpaid refund', 1, 0],
+  ['an unpaid refund and a purchase', 1, 1],
+] as const)(
+  'a claim leaves the requests of reservations, of the rest of the day and of %s',
+  async (_name, refunds, purchases) => {
+    // Half of 9,847 is left at noon, 2,750 belong to reservations, 200 to each ticket and 8 to this pass.
+    const most = 10_000 - 2_750 - 200 * (refunds + purchases) - 4_924 - 8;
+    for (const [used, sent] of [
+      [most, ['win']],
+      [most + 1, []],
+    ] as const) {
+      const { s, store, save, request, flush, claims, start } = await winners(['win']);
+      if (refunds) await save('refund', { outcome: 'refunded', claimState: 'deferred_zero_balance' });
+      if (refunds) store.markJudged('refund');
+      if (purchases) {
+        await save('bought');
+        s.progress.set('bought', { status: 'waiting', for: 'finality' });
+      }
+      store.reserve(request(1).requestId, request(1).expiresAt);
+      const day = utcDay(s.now);
+      for (let i = 0; i < used; i++) store.countRequest('settle', day);
+      const attempted: string[] = [];
+      claims.advance = async (ticket) => {
+        attempted.push(ticket);
+        return undefined;
+      };
+      await start().wake();
+      await flush();
+      expect(attempted).toEqual([...sent]);
+    }
+  },
+);
+
+test('one win at a time may owe a fee, and a refund does not wait for it', async () => {
+  const { s, store, save, flush, claims, start } = await winners(['first', 'second']);
+  const attempt = { purpose: 'claim', signature: 'claim-1' } as SettlementJob['attempt'];
+  await save('first', { attempt });
+  const attempted: string[] = [];
+  claims.advance = async (ticket, run) => {
+    attempted.push(ticket);
+    if (ticket === 'first' && attempted.length === 1) expect(run.maySend(10_000_000, 'claim-1')).toBe(true);
+    return undefined;
+  };
+  const service = start();
+  await service.wake();
+  await flush();
+  s.now += 5_000;
+  await save('refund', { outcome: 'refunded', claimState: 'deferred_zero_balance' });
+  expect(store.nextDueClaim(s.now, 'pending')).toBeUndefined();
+  expect(store.nextDueClaim(s.now, 'deferred_zero_balance')).toBe('refund');
+  expect(store.pendingWinnerFees()).toBe(1);
+  s.now += 10_000;
+  await service.wake();
+  await flush();
+  // The transaction is over, paid or not.
+  await save('first', { attempt: null, retryAt: s.now + 60_000 });
+  await service.wake();
+  await flush();
+  expect(attempted).toEqual(['first', 'first', 'second']);
+  expect(store.pendingWinnerFees()).toBe(0);
+});
+
+test('a balance that is too low is read again every hour, so a top-up still finds requests', async () => {
+  const { s, store, claims, follow, start } = await winners(['old', 'older']);
+  const held = requiredBalance({ reservations: Infinity, unfinished: 0 }) + 5_000;
+  let balance = held - 1;
+  const paid: string[] = [];
+  claims.advance = async (ticket, run) => {
+    for (let i = 0; i < 4; i++) run.request();
+    if (!run.maySend(balance)) return undefined;
+    paid.push(ticket);
+    const job = (await store.settlement.load(ticket))!;
+    await store.settlement.save({ ...job, claimState: 'done', revision: job.revision + 1 });
+    return { status: 'settled' };
+  };
+  const service = start();
+  await service.kick();
+  await follow(service, 11);
+  expect(paid).toEqual([]);
+  expect(store.winnerRequests(utcDay(s.now))).toBeLessThanOrEqual(48);
+  balance = held;
+  // The first claim pays its fee from the same balance.
+  await follow(service, 0.99);
+  expect(paid.length).toBeGreaterThan(0);
+});
+
+test('a scan for wins runs once a day, and one that the RPC refuses once an hour', async () => {
+  const { s, claims, follow, start } = await winners([]);
+  let scans = 0;
+  let answers = false;
+  claims.recover = async (run) => {
+    run.request();
+    scans++;
+    return answers;
+  };
+  s.now += 86_400_000;
+  const service = start();
+  await service.kick();
+  await follow(service, 3);
+  expect(scans).toBeLessThanOrEqual(4);
+  answers = true;
+  await follow(service, 1);
+  scans = 0;
+  await follow(service, 72);
+  expect(scans).toBe(3);
+});
+
+test('a purchase is found although the previous version ran since the last alarm was saved', async () => {
+  const { s, store, boot, request, flush, claims, start } = await winners(['win']);
+  // Claims wait for five minutes, and no purchase is expected.
+  claims.advance = async (_ticket, run) => {
+    for (let i = 0; i < 9; i++) run.request();
+    return undefined;
+  };
+  const before = start();
+  await before.wake();
+  await flush();
+  expect(store.number('settlementWakeAt')).toBeGreaterThan(s.now + 40 * 60_000);
+  // Without `claims` the service sets the one alarm as the version before this one did.
+  s.now += 60_000;
+  expect((await boot({ dailyRequests: 10_000 }).reserve(request(1))).state).toBe('reserved');
+  s.now = s.alarm!;
+  s.head = 'bought';
+  const after = start();
+  await after.wake();
+  expect(s.heads.at(-1)).toBe('bought');
+  expect(s.alarm).toBeLessThanOrEqual(s.now + 3_000);
 });
 
 test('a number that was latest at deployment does not end an incident found since', async () => {
