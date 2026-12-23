@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { resolve, sep } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import { mkdirSync, readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
 import { Connection, PublicKey } from '@solana/web3.js';
 import {
@@ -25,16 +25,18 @@ import {
 
 const base = 'https://testnet.luster.finance/inventory';
 const edition = 'Luster Coin Pack';
-const [command, argument] = Bun.argv.slice(2);
+const [command, argument, approvedInventory = '', ...extra] = Bun.argv.slice(2);
 const directory = command === 'metadata' ? argument : undefined;
 assert.ok(
   ['metadata', 'initialize', 'seed', 'verify'].includes(command),
-  'Use metadata [directory], initialize <approved SHA-256>, seed <approved SHA-256> or verify',
+  'Use metadata [directory], verify, or initialize or seed with <approved SHA-256> <approved inventory hash>',
 );
 const spends = command === 'initialize' || command === 'seed';
 assert.ok(spends || command === 'metadata' || !argument, 'This command takes no other argument');
+assert.ok(!extra.length && (spends || !approvedInventory), 'Too many arguments');
 // Refuse a missing hash before anything is read.
 const approval = spends ? devnetApproval(argument) : null;
+if (spends) assert.match(approvedInventory, /^[0-9a-f]{64}$/, 'Pass the approved inventory hash');
 type AssetRecord = {
   serial: number;
   asset: string;
@@ -147,8 +149,9 @@ if (manifest) {
     assert.deepEqual(row, identity);
   }
 }
-mkdirSync('.demo', { recursive: true });
-const journalPath = '.demo/inventory-mints.json';
+// Each cluster and program has its own coins, so signatures of another deployment must not be reused.
+const journalPath = `.demo/inventory-mints/${clusters.devnet.genesisHash}-${gachaProgram}.json`;
+mkdirSync(dirname(journalPath), { recursive: true });
 const journal = existsSync(journalPath) ? JSON.parse(readFileSync(journalPath, 'utf8')) : {};
 const save = () => {
   writeFileSync(journalPath + '.tmp', JSON.stringify(journal, null, 2));
@@ -185,13 +188,18 @@ async function checkCollection(minted: number) {
 }
 if (approval) {
   const admin = devnetPayer();
-  const plan = { collection: { name: collectionMeta.data.name, uri: collectionMeta.uri }, coins: rows };
+  const plan = {
+    collection: { name: collectionMeta.data.name, uri: collectionMeta.uri },
+    coins: rows,
+    inventoryHash: approvedInventory,
+  };
   if (command === 'initialize') {
     const signature = await createPool(approval, admin, plan);
     if (signature) {
       journal.initialize = signature;
       save();
-    }
+      console.log('Created the pool', signature);
+    } else console.log('The pool already exists. Recorded creation:', journal.initialize ?? 'none');
   }
   const pool = await readPool(c);
   assert.ok(pool, 'The pool does not exist. Run initialize first');

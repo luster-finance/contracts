@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { proveVRF, publicKeyFromSeed, verifyVRF, vrfProofToHash } from '@collectorcrypt/ecvrf';
 import { PublicKey } from '@solana/web3.js';
 import { digest, replayMachineDraw, selectSerial } from '../client/gacha.mjs';
@@ -164,7 +164,13 @@ function rebuild(draw: Draw) {
 const draws: Draw[] = JSON.parse(readFileSync(contractFixture, 'utf8'));
 edits.push([contractFixture, JSON.stringify(draws.map(rebuild), null, 2) + '\n']);
 
-// Every input has been checked before the first write.
-for (const [path, contents] of edits) writeFileSync(path, contents);
+// Every input has been checked before the first write, and a failed write leaves the tracked files as they were.
+try {
+  for (const [path, contents] of edits) writeFileSync(path + '.tmp', contents);
+} catch (error) {
+  for (const [path] of edits) rmSync(path + '.tmp', { force: true });
+  throw error;
+}
+for (const [path] of edits) renameSync(path + '.tmp', path);
 console.log(`Gacha program ID: ${current} -> ${next}`);
 console.log(edits.map(([path]) => `  ${path}`).join('\n'));

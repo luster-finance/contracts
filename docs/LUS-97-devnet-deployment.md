@@ -152,12 +152,12 @@ Use the same buffer key for every attempt. The fee limit counts the earlier writ
 ### 4. Create the pool and the coins
 
 ```sh
-bun scripts/gacha-devnet.ts initialize <approved SHA-256>
-bun scripts/gacha-devnet.ts seed <approved SHA-256>
+bun scripts/gacha-devnet.ts initialize <approved SHA-256> <approved inventory hash>
+bun scripts/gacha-devnet.ts seed <approved SHA-256> <approved inventory hash>
 bun scripts/gacha-devnet.ts verify
 ```
 
-The first two commands repeat the check of the upgrade authority and the program bytes before they send anything. They also stop if the pool and all coins would cost more than 0.370 SOL or if the payer cannot cover what is missing, and they print what was spent. The first one creates the pool and its collection and prints the finalized collection name. It must be `Luster Coin Pack`. Only then mint the coins. Earlier, 20 transactions took 22 seconds. The last line must report 100 coins in the pool.
+The approved inventory hash is the one from step 2. The first two commands read the live metadata again, compare all 100 coins with that hash, and repeat the check of the upgrade authority and the program bytes before they send anything. They also stop if the pool and all coins would cost more than 0.370 SOL or if the payer cannot cover what is missing, and they print what was spent. The first one creates the pool and its collection and prints the signature and the finalized collection name. It must be `Luster Coin Pack`. Only then mint the coins. Earlier, 20 transactions took 22 seconds. The last line must report 100 coins in the pool.
 
 ### 5. Confirm that purchases are closed
 
