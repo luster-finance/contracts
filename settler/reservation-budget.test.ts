@@ -542,6 +542,8 @@ async function run({
     admitted,
     claimed: tickets.filter(({ claimed }) => claimed < Infinity).length,
     claimRequests: store.winnerRequests(utcDay(now)),
+    /** Hours until the first claim landed. Infinity when none did. */
+    firstClaimAfter: Math.min(...tickets.map(({ claimed }) => claimed)) / (4 * 3_600),
     refused,
     slots: settled.length ? Math.max(...settled.map(({ settled, accepted }) => settled - accepted)) : null,
     competingSlots: settled
@@ -603,6 +605,7 @@ test.each([
         admitted: withClaims.admitted.length,
         claimed: withClaims.claimed,
         claimRequests: withClaims.claimRequests,
+        firstClaimAfter: withClaims.firstClaimAfter,
         unpaid: withClaims.unpaid,
         slots: withClaims.slots,
       });

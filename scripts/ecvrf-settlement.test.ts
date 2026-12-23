@@ -322,6 +322,29 @@ test('an unpaid win is sent again from its height, status and one read of the ti
   expect(new Set(signatures(w)).size).toBe(2);
 });
 
+test('a claim that is sent again without a read says so, and a win and a refund end the same way', async () => {
+  for (const refunded of [false, true]) {
+    const { w, chain, start, run } = world();
+    const settler = start();
+    if (refunded) {
+      w.faults.settle = Array(9).fill('drop');
+      w.faults.claim = [{ reject: 'InsufficientFundsForRent', rentAccountIndex: 1 }];
+      w.pass(1);
+    }
+    await run(settler, refunded ? 90 : 3);
+    if (refunded) w.now += 5_400_000;
+    w.faults.claim = ['ignore'];
+    expect(await settler.advanceClaim('ticket')).toMatchObject({ status: 'sent' });
+    const { readTicket, finalizedBlockHeight } = chain;
+    const limited = () => Promise.reject(new RpcFailure('rateLimit'));
+    Object.assign(chain, { readTicket: limited, finalizedBlockHeight: limited });
+    w.faults.claim = ['ignore'];
+    expect(await settler.advanceClaim('ticket')).toMatchObject({ status: 'sent', unread: true });
+    Object.assign(chain, { readTicket, finalizedBlockHeight });
+    expect(await settler.advanceClaim('ticket')).not.toHaveProperty('unread');
+  }
+});
+
 test('repeated win claim failures back off and report without halting', async () => {
   const { w, start, run, store } = world();
   const settler = start();

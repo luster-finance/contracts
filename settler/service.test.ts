@@ -4,7 +4,13 @@ import { newJob, type Purchase, type SettlementJob } from '../scripts/ecvrf-sett
 import { RpcFailure, type PurchaseView, type SettlementProgress } from '../scripts/ecvrf-settler';
 import fixtures from '../tests/fixtures/ecvrf-contract.json';
 import type { FeedState } from './feed';
-import { requiredBalance, WINNER_REQUESTS_PER_DAY } from './guard';
+import {
+  requiredBalance,
+  REQUESTS_PER_PURCHASE,
+  WINNER_REQUESTS_PER_DAY,
+  WINNER_REQUESTS_PER_PASS,
+  winnerRequestsFit,
+} from './guard';
 import {
   createPoolService,
   drillOf,
@@ -314,7 +320,8 @@ test('claims overdue for 48 hours alert once per UTC day without closing admissi
   }
   const overdue = s.events.filter(({ code }) => code === 'winner-claims-overdue');
   expect(overdue).toEqual(Array(2).fill({ code: 'winner-claims-overdue', count: 1, oldestAt: firstSeen }));
-  expect(attempts).toEqual(['old', 'old', 'old', 'old']);
+  // The second failure waits for ten minutes, so the alert after five comes without a read.
+  expect(attempts).toEqual(['old', 'old', 'old']);
   expect(store.countUnfinished()).toBe(0);
   expect((await service.reserve(request(2))).state).toBe('reserved');
   expect(stops(s.events)).toEqual([]);
@@ -465,6 +472,85 @@ test('an RPC that fails for two hours leaves most requests of the day to the win
   await service.kick();
   await follow(service, 2);
   expect(store.winnerRequests(utcDay(s.now))).toBeLessThan(90);
+});
+
+test.each<[string, SettlementProgress]>([
+  ['is not sent yet', { status: 'unavailable', reason: 'transport' }],
+  ['is sent again', { status: 'unconfirmed', purpose: 'claim', signature: 'claim-1', unread: true }],
+])('a refund that %s keeps to its requests while the RPC fails for two hours', async (_name, failed) => {
+  const { s, store, save, follow, claims, start } = await winners([]);
+  await save('refund', { outcome: 'refunded', claimState: 'deferred_zero_balance' });
+  store.markJudged('refund');
+  await store.checks.markPublished('refund');
+  const tries: number[] = [];
+  let answers = false;
+  Object.assign(claims, {
+    async advanceRefund() {
+      tries.push(s.now);
+      return answers ? { status: 'sent', purpose: 'claim', signature: 'claim-1' } : failed;
+    },
+  });
+  const service = start();
+  await service.kick();
+  await follow(service, 2);
+  expect(tries.length).toBeGreaterThan(1);
+  // One try makes at most 11 requests.
+  expect(tries.length * 11).toBeLessThanOrEqual(REQUESTS_PER_PURCHASE);
+  answers = true;
+  tries.length = 0;
+  const recovered = s.now;
+  await follow(service, 1.5);
+  expect(tries[0] - recovered).toBeLessThanOrEqual(90 * 60_000);
+  // A transaction that was sent is followed as closely as before.
+  expect(tries[1] - tries[0]).toBe(3_000);
+});
+
+test.each([
+  ['cannot be read', false],
+  ['cannot be read since it was sent', true],
+] as const)('one win that %s does not hold back the others', async (_name, wasSent) => {
+  const { s, store, save, follow, claims, start } = await winners(['first', 'second', 'third']);
+  if (wasSent) {
+    await save('first', { attempt: { purpose: 'claim', signature: 'claim-1' } as SettlementJob['attempt'] });
+    expect(store.reserveWinnerFee('first', 'claim-1')).toBe(true);
+  }
+  const paid: string[] = [];
+  let tries = 0;
+  const held = requiredBalance({ reservations: Infinity, unfinished: 0 }) + 5_000;
+  claims.advance = async (ticket, run) => {
+    run.request();
+    if (ticket === 'first') {
+      tries++;
+      return wasSent
+        ? { status: 'sent', purpose: 'claim', signature: 'claim-1', unread: true }
+        : { status: 'unavailable', reason: 'format' };
+    }
+    // The fee that the first one may still owe stays covered.
+    if (wasSent && ticket === 'third') expect(run.maySend(held + 4_999)).toBe(false);
+    expect(run.maySend(held + (wasSent ? 5_000 : 0))).toBe(true);
+    const job = (await store.settlement.load(ticket))!;
+    await store.settlement.save({ ...job, claimState: 'done', revision: job.revision + 1 });
+    paid.push(ticket);
+    return { status: 'settled' };
+  };
+  const service = start();
+  await service.kick();
+  await follow(service, 0.5);
+  expect(paid).toEqual(['second', 'third']);
+  await follow(service, 11);
+  expect(tries).toBeLessThan(12);
+  expect(store.winnerRequests(utcDay(s.now))).toBeLessThan(20);
+});
+
+test('winners wait until 6:21 UTC on a day without any request, and longer after some', () => {
+  const at = (hours: number, minutes: number) => (hours * 60 + minutes) * 60_000;
+  const first = (used: number) => {
+    for (let minute = 0; ; minute++)
+      if (winnerRequestsFit(used, 0, WINNER_REQUESTS_PER_PASS, 10_000, 0, at(0, minute)))
+        return at(0, minute);
+  };
+  // The times of docs/SETTLER.md.
+  expect([0, 1_000, 2_000].map(first)).toEqual([at(6, 21), at(8, 48), at(11, 14)]);
 });
 
 test('a claim that meets a purchase pass waits for 15 seconds', async () => {

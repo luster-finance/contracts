@@ -58,6 +58,8 @@ const CLAIM_INTERVAL_MS = 15_000;
 const CLAIM_RETRY_MS = 5 * 60_000;
 /** The same when the balance was too low or the RPC refused the scan. Finding that out costs requests. */
 const CLAIM_LONG_RETRY_MS = 60 * 60_000;
+/** Waits of one ticket whose claim cannot be read. The longest one is that of a refund the buyer cannot take. */
+const UNREAD_CLAIM_WAIT = { first: CLAIM_RETRY_MS, longest: 90 * 60_000 };
 /** Only lost storage hides an unpaid win from the saved claims, and that also loses the time of the scan. */
 const WINNER_SCAN_INTERVAL = 24 * 60 * 60;
 
@@ -177,6 +179,9 @@ export function drillOf(store: PoolStore, drill: Ports['config']['drill'], purch
 }
 
 /** Reservations, automatic stops and passes of one pool, without any Cloudflare API. */
+const isUnread = (progress?: SettlementProgress) =>
+  progress?.status === 'unavailable' || progress?.unread === true;
+
 export function createPoolService(ports: Ports) {
   const { pool, store, clock, settler, chain, feed, config, report, claims } = ports;
   const seconds = () => Math.floor(clock.now() / 1_000);
@@ -540,8 +545,9 @@ export function createPoolService(ports: Ports) {
       ports.background(
         (async () => {
           try {
-            await claims.advanceRefund(refund);
-            store.delayClaim(refund, clock.now() + INTERVAL_MS);
+            if (isUnread(await claims.advanceRefund(refund)))
+              store.backOffClaim(refund, clock.now(), UNREAD_CLAIM_WAIT);
+            else store.delayClaim(refund, clock.now() + INTERVAL_MS);
             await judge();
             flushState();
           } finally {
@@ -587,7 +593,8 @@ export function createPoolService(ports: Ports) {
       },
       maySend(value, signature) {
         const critical = { ...openPurchases(), reservations: Infinity };
-        const funded = value >= requiredBalance(critical) + claims.feeLamports;
+        const fees = store.pendingWinnerFees(ticket) + 1;
+        const funded = value >= requiredBalance(critical) + fees * claims.feeLamports;
         if (!funded) retryMs = CLAIM_LONG_RETRY_MS;
         // A purchase pass goes first, and it takes a moment.
         else if (settling) retryMs = CLAIM_INTERVAL_MS;
@@ -607,10 +614,12 @@ export function createPoolService(ports: Ports) {
       (async () => {
         try {
           if (ticket) {
-            const result = await claims.advance(ticket, run);
+            const unread = isUnread(await claims.advance(ticket, run));
+            // A pass that ran out of requests says nothing about its ticket.
+            if (unread && !blocked) store.backOffClaim(ticket, clock.now(), UNREAD_CLAIM_WAIT);
+            else store.delayClaim(ticket, clock.now() + CLAIM_INTERVAL_MS, { read: !unread });
             // An RPC that does not answer would otherwise use up the day's requests within minutes.
-            blocked ||= result?.status === 'unavailable';
-            store.delayClaim(ticket, clock.now() + CLAIM_INTERVAL_MS);
+            blocked ||= unread;
           } else if (await claims.recover(run)) {
             store.setNumber('winnerScannedAt', seconds());
           } else {

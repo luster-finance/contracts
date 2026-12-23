@@ -80,6 +80,8 @@ export function createPoolStore(storage: SqlStorageHost) {
     if (!columns.has('claim_at')) all('ALTER TABLE jobs ADD COLUMN claim_at INTEGER');
     if (!columns.has('claim_since')) all('ALTER TABLE jobs ADD COLUMN claim_since INTEGER');
     if (!columns.has('claim_fee')) all('ALTER TABLE jobs ADD COLUMN claim_fee TEXT');
+    if (!columns.has('claim_failures'))
+      all('ALTER TABLE jobs ADD COLUMN claim_failures INTEGER NOT NULL DEFAULT 0');
     all(`UPDATE jobs SET claim_state = 'pending', claim_at = 0
          WHERE finished = 1 AND outcome = 'settled' AND claim_state IS NULL`);
     all(`UPDATE jobs SET claim_state = 'done', claim_at = NULL
@@ -104,9 +106,13 @@ export function createPoolStore(storage: SqlStorageHost) {
     all<{ ticket: string }>(`SELECT ticket FROM jobs WHERE ${where} ORDER BY rowid`).map(
       ({ ticket }) => ticket,
     );
-  /** The one winner's claim whose fee may be unpaid goes before the others. A refund never waits for it. */
+  /**
+   * The winner's claim whose fee may be unpaid goes before the others, unless it could not be read. A refund
+   * never waits for it.
+   */
   const nextInLine = `(claim_state <> 'pending' OR claim_fee IS NOT NULL OR NOT EXISTS
-    (SELECT 1 FROM jobs AS sent WHERE sent.claim_state = 'pending' AND sent.claim_fee IS NOT NULL))`;
+    (SELECT 1 FROM jobs AS sent WHERE sent.claim_state = 'pending' AND sent.claim_fee IS NOT NULL
+     AND sent.claim_failures = 0))`;
   const unfinished = "finished = 0 AND claim_state IS NOT 'deferred_zero_balance'";
 
   const settlement: SettlementStore = {
@@ -230,17 +236,33 @@ export function createPoolStore(storage: SqlStorageHost) {
         now,
       )[0]?.ticket;
     },
-    delayClaim(ticket: string, at: number) {
+    delayClaim(ticket: string, at: number, { read = true } = {}) {
       all(
-        "UPDATE jobs SET claim_at = max(claim_at, ?) WHERE ticket = ? AND claim_state IS NOT 'done'",
+        `UPDATE jobs SET claim_at = max(claim_at, ?), claim_failures = iif(?, 0, claim_failures)
+         WHERE ticket = ? AND claim_state IS NOT 'done'`,
         at,
+        Number(read),
         ticket,
       );
     },
-    /** Winners' claims that may still charge a fee, because their transaction was sent. At most one. */
-    pendingWinnerFees: () =>
+    /** Wait twice as long after each read in a row that failed. The count outlives a restart. */
+    backOffClaim(ticket: string, now: number, { first, longest }: { first: number; longest: number }) {
+      all(
+        `UPDATE jobs SET claim_at = max(claim_at, ? + min(?, ? * (1 << min(claim_failures, 20)))),
+           claim_failures = claim_failures + 1
+         WHERE ticket = ? AND claim_state IS NOT 'done'`,
+        now,
+        longest,
+        first,
+        ticket,
+      );
+    },
+    /** Winners' claims that may still charge a fee, because their transaction was sent. */
+    pendingWinnerFees: (except?: string) =>
       all<{ n: number }>(
-        "SELECT count(*) AS n FROM jobs WHERE claim_state = 'pending' AND claim_fee IS NOT NULL",
+        `SELECT count(*) AS n FROM jobs
+         WHERE claim_state = 'pending' AND claim_fee IS NOT NULL AND ticket IS NOT ?`,
+        except ?? null,
       )[0].n,
     /** Mark the saved transaction of a claim as sent. False when another save has replaced it. */
     reserveWinnerFee(ticket: string, signature: string) {

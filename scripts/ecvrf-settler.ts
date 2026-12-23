@@ -86,7 +86,8 @@ export interface SettlementStore {
 
 export type Clock = { now(): number };
 
-export type SettlementProgress =
+/** `unread` marks a claim whose saved transaction was sent again because the chain could not be read. */
+export type SettlementProgress = { unread?: true } & (
   | { status: 'settled' | 'refunded' }
   | { status: 'sent' | 'unconfirmed'; purpose: Purpose; signature: string }
   | { status: 'rejected'; purpose: Purpose; signature: string; reason: string }
@@ -95,7 +96,8 @@ export type SettlementProgress =
   | { status: 'unavailable'; reason: string }
   | { status: 'unsupported'; reason: string; acceptedSlot: number | null }
   /** Another worker saved this ticket first. */
-  | { status: 'contended' };
+  | { status: 'contended' }
+);
 
 export type { SettlementEvent };
 
@@ -250,7 +252,8 @@ export function createEcvrfSettler({
       if (attempt.purpose === 'settle' && (!canSettle || overdue.has(ticket))) throw error;
       // The same bytes can land at most once, so an RPC that refuses reads does not hold them back.
       report({ code: 'unavailable', ticket, reason: error.reason });
-      return send(job, attempt, { claim, reread });
+      const progress = await send(job, attempt, { claim, reread });
+      return claim ? { ...progress, unread: true } : progress;
     }
     const { ticket: view, now } = chainView;
     const planned = planSettlement(job, chainView, limits, { canSettle, claim });
