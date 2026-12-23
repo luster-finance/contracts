@@ -39,6 +39,9 @@ export const slotLength = {
 /** Decided after the first results. The spinning processes had slowed down the validator itself. */
 export const separateCores = { decidedAt: '2026-12-23 11:27 JST', leastUsage: 0.8 } as const;
 
+/** Decided after the second results, for `load` alone. Its slots were still too long. */
+export const thirdAttempt = { decidedAt: '2026-12-23 12:18 JST', ticksPerSlot: 24 } as const;
+
 /** The finality delay of the public clusters, in slots. */
 const CLUSTER_FINALITY = 2;
 const NOMINAL_SLOT_MS = 200;
@@ -61,7 +64,7 @@ export type Fault =
 export type Condition = {
   purchases: number;
   /** Validator setting. One tick lasts 6.25 ms. */
-  ticksPerSlot: 30 | 32 | 38;
+  ticksPerSlot: 24 | 30 | 32 | 38;
   fault: Fault;
   /** The most adjusted slots that pass, or null when only the final states count. */
   limit: number | null;
@@ -88,7 +91,10 @@ export const conditions = {
   idle: settled(30, { kind: 'none' }, rule.normalLimit),
   /** Closer to the current length of a Devnet slot. */
   'idle-devnet': { ...finished(30, { kind: 'none' }), ticksPerSlot: 38, expected: null },
-  load: settled(30, { kind: 'load' }, rule.normalLimit),
+  load: {
+    ...settled(30, { kind: 'load' }, rule.normalLimit),
+    ticksPerSlot: thirdAttempt.ticksPerSlot,
+  },
   'lost-1': settled(10, { kind: 'drop', count: 1 }, rule.lostSendsLimit),
   'lost-2': settled(10, { kind: 'drop', count: 2 }, rule.lostSendsLimit),
   'lost-3': finished(10, { kind: 'drop', count: 3 }),
@@ -155,8 +161,9 @@ export type Result = {
 export type Archive = {
   run: string;
   commit: string;
-  ticksPerSlot: number;
-  judgedBy: typeof later.measuredCommit;
+  /** Both only for the first run, whose files do not contain its setting. */
+  ticksPerSlot?: number;
+  judgedBy?: typeof later.measuredCommit;
   files: {
     name: string;
     artifact: number;
@@ -169,7 +176,7 @@ export type Archive = {
   }[];
 };
 
-/** Add what the files of an earlier script version do not contain. Throws if a file was changed or added. */
+/** Add what the files of the first run do not contain. Throws if a file was changed or added. */
 export function fromArchive(archive: Archive, files: { name: string; content: string }[]): Result[] {
   const known = new Map(archive.files.map((file) => [file.name, file]));
   if (files.length !== known.size) throw new Error('The archive and its files differ');
@@ -177,10 +184,11 @@ export function fromArchive(archive: Archive, files: { name: string; content: st
     const entry = known.get(name);
     if (entry?.sha256 !== createHash('sha256').update(content).digest('hex'))
       throw new Error(`${name} differs from the archive`);
-    const result = JSON.parse(content) as Pick<Result, 'condition' | 'attempt' | 'slotMs' | 'rows'>;
+    const result = JSON.parse(content) as Result;
+    if (!archive.judgedBy) return result;
     return {
       ...result,
-      ticksPerSlot: entry.ticksPerSlot ?? archive.ticksPerSlot,
+      ticksPerSlot: entry.ticksPerSlot ?? archive.ticksPerSlot ?? result.ticksPerSlot,
       judgedBy: archive.judgedBy,
       finished: result.rows.length === conditions[result.condition].purchases,
       ...(entry.stopped !== undefined && { stopped: entry.stopped }),
@@ -433,11 +441,15 @@ export function report(results: Result[], complete = false) {
       '',
       `Added at ${unproven.decidedAt}, during the measurement and after its first results: a refund that never reaches the buyer fails its condition, however long the slots were. So does a purchase whose outcome is unknown, also when no slot was saved for it. Neither rule changes a result of the first run. It had no such refund, and the purchases at which it stopped were never accepted.`,
       '',
-      `Decided at ${slotLength.decidedAt}, during the measurement and after its first results, when only \`slow\` had ended: the first attempts used ${slotLength.firstTicksPerSlot} ticks per slot. Their slots lasted about 7 percent longer than the intended 0.2 seconds, so the same setting would have been invalid again. Repeated attempts use ${slotLength.ticksPerSlot}. \`idle-devnet\` keeps ${conditions['idle-devnet'].ticksPerSlot}. The rule, the limits and the validity stay unchanged. In a condition with a limit, one purchase above it now fails the condition even if its slots were too long, because long slots only make the counts smaller. This also applies to the first attempts.`,
+      `Decided at ${slotLength.decidedAt}, during the measurement and after its first results, when only \`slow\` had ended: the first attempts used ${slotLength.firstTicksPerSlot} ticks per slot. Their slots lasted about 7 percent longer than the intended 0.2 seconds, so the same setting would have been invalid again. The second attempts use ${slotLength.ticksPerSlot}. \`idle-devnet\` keeps ${conditions['idle-devnet'].ticksPerSlot}. The rule, the limits and the validity stay unchanged. In a condition with a limit, one purchase above it now fails the condition even if its slots were too long, because long slots only make the counts smaller. This also applies to the first attempts.`,
       '',
       `Changed at ${slotLength.decidedAt} as well, after the first results: two rules of ${running.decidedAt}, that only the first run counts and that repetitions stay in it. The setting cannot change inside a run, so one new run is allowed, and the label is added again once for it. Its attempts are numbered from 2, with three in total. It does not start if a condition has failed. If one fails in the new run, the operator repeats nothing.`,
       '',
       `Changed at ${separateCores.decidedAt}, after the first results: in the first attempt of \`load\`, the spinning processes shared all cores with the validator, and its slots lasted about 369 ms. The validator now has its own cores. The settler, the transfers and the same number of spinning processes share the others. The attempt counts only if those cores were at least ${separateCores.leastUsage * 100}% busy on average. The other conditions are not bound to cores.`,
+      '',
+      `Decided at ${thirdAttempt.decidedAt}, after the second results: the third and last attempt of \`load\` uses ${thirdAttempt.ticksPerSlot} ticks per slot. The first used ${slotLength.firstTicksPerSlot} and the second ${slotLength.ticksPerSlot}. In the second, the validator used 80% of its two cores, one tick lasted about 8.1 ms and a slot about 243 ms. At that rate, a slot of ${thirdAttempt.ticksPerSlot} ticks lasts about 195 ms. Shorter slots make the counts larger, so this does not make the limit easier to meet. The cores, the load, the rule, the limits, the validity and the ${separateCores.leastUsage * 100}% stay unchanged. Three cores for the validator and one for the settler were considered and rejected, because fewer transfers would be sent and late readings of the slots could make the adjusted values too small.`,
+      '',
+      `Changed at ${thirdAttempt.decidedAt} as well: the rule of ${slotLength.decidedAt} that allows only one new run. The setting cannot change inside a run, so the third attempt of \`load\` gets a run of its own, and the label is added again once more. Conditions with a valid attempt are not measured again. If this attempt is not valid or fails, no fourth one follows.`,
       '',
       'A condition with the limit `none` has no slot standard. It passes when every purchase ends as a settlement, or as a refund whose principal was claimed. `idle-devnet` is informative and neither passes nor fails.',
       '',

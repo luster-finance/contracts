@@ -170,6 +170,14 @@ test('the load condition counts only if its own cores were busy enough on averag
   const decided = markdown.split('\n').find((line) => line.includes('2026-12-23 11:27 JST'))!;
   expect(decided).toContain('after the first results');
   expect(decided).toContain('at least 80% busy');
+  const third = markdown.split('\n').find((line) => line.includes('Decided at 2026-12-23 12:18 JST'))!;
+  expect(third).toContain('after the second results');
+  expect(third).toContain('uses 24 ticks per slot');
+  expect(third).toContain('considered and rejected');
+  expect(third).toContain('The first used 32 and the second 30');
+  const others = Object.entries(conditions).filter(([name]) => !['load', 'idle-devnet'].includes(name));
+  expect(conditions.load.ticksPerSlot).toBe(24);
+  expect(others.every(([, { ticksPerSlot }]) => ticksPerSlot === 30)).toBe(true);
 });
 
 /** One valid first attempt of every condition. */
@@ -264,6 +272,17 @@ test('archived files are used only as they were uploaded', () => {
   const own = { ...kept, files: [{ ...file, ticksPerSlot: 38 }] };
   expect(fromArchive(own, [{ name: file.name, content }])[0].ticksPerSlot).toBe(38);
   expect(() => fromArchive(kept, [{ name: file.name, content: content.replace('215', '205') }])).toThrow(
+    'differs from the archive',
+  );
+  // Files of a later run already contain everything, so nothing in them is replaced.
+  const later = JSON.stringify(result({ attempt: 2, ticksPerSlot: 30 }));
+  const second = {
+    run: 'url',
+    commit: '7c849e6',
+    files: [{ name: 'idle-2.json', artifact: 8, sha256: createHash('sha256').update(later).digest('hex') }],
+  };
+  expect(fromArchive(second, [{ name: 'idle-2.json', content: later }])).toEqual([JSON.parse(later)]);
+  expect(() => fromArchive(second, [{ name: 'idle-2.json', content: later.replace('201', '199') }])).toThrow(
     'differs from the archive',
   );
   expect(() => fromArchive(kept, [])).toThrow('differ');

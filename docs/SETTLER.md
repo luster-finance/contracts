@@ -163,10 +163,10 @@ The settlement of a purchase must happen within 96 slots, so a purchase that is 
 
 The label `measure-settlement` on a pull request measures the slots from purchase to settlement on local validators. [Conditions and limits](../scripts/settlement-slots.ts)
 
-- **Runs that count.** The first run and one new run, for which the label is added again once. The new run was allowed on 2026-12-23 at 11:17 JST, after the first results, because the validator setting cannot change inside a run.
-- **Attempts.** Each condition has at most three. The first run was attempt 1, and the new run starts at 2 and measures only the conditions that are still open. The first valid attempt decides, and the report keeps every attempt.
-- **Repeating.** Only a condition that is not valid may be measured again. Wait until all jobs have ended, and use **Re-run failed jobs** once. Do not repeat anything after a condition has failed.
+- **Runs that count.** The first run, a second one for the conditions it left open, and a third one for `load` alone. The validator setting cannot change inside a run, so each later run was added after results were known. The report gives the times and reasons. The label is added again once for each.
+- **Attempts.** Each condition has at most three, and each run is one attempt. The first valid attempt decides, and the report keeps every attempt.
+- **Repeating.** Nothing is repeated after the third run, and nothing after a condition has failed.
 - **Stopped attempts.** One that stops after the slot of a purchase was saved has failed. One that stops earlier is not valid, unless the outcome of its purchase is unknown, which is a failure. If an attempt leaves no complete result, look in its log for an accepted purchase and write what you find into the pull request.
 - **Cores under load.** In `load`, the validator has half of the cores to itself. The settler shares the other half with the whole load, and the attempt counts only if that half was at least 80% busy on average.
 
-The results of attempt 1 are in `docs/settlement-slots/` as they were uploaded. `archive.json` names their run, artifacts and SHA-256. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally. `load` needs Linux and four cores.
+The results of attempt 1 are in `docs/settlement-slots/` as they were uploaded, and those of attempt 2 in its folder `second-run/`. An `archive.json` in each names the run, artifacts and SHA-256. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally. `load` needs Linux and four cores.

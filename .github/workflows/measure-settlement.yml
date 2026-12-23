@@ -1,6 +1,6 @@
 # Slots from purchase to settlement on local validators. Runs when a pull request gets the label
 # measure-settlement. It is not a required check and uses no secret. To measure one condition again, rerun
-# only its job. The report lists every attempt, also those of the first run in docs/settlement-slots.
+# only its job. The report lists every attempt, also those of the earlier runs in docs/settlement-slots.
 name: Measure settlement
 on:
   pull_request:
@@ -31,7 +31,7 @@ jobs:
       - name: List the conditions without a valid attempt
         id: remaining
         run: |
-          conditions=$(bun scripts/measure-settlement.ts remaining docs/settlement-slots)
+          conditions=$(bun scripts/measure-settlement.ts remaining docs/settlement-slots docs/settlement-slots/second-run)
           echo "conditions=$conditions" >> "$GITHUB_OUTPUT"
       - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b
       - name: Install Agave 4.4.2
@@ -88,8 +88,8 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Measure ${{ matrix.condition }}
         env:
-          # The results in docs/settlement-slots are attempt 1.
-          EARLIER_ATTEMPTS: 1
+          # The results in docs/settlement-slots are attempts 1 and 2.
+          EARLIER_ATTEMPTS: 2
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: MEASURE_ATTEMPT=$((EARLIER_ATTEMPTS + RUN_ATTEMPT)) bash scripts/measure-settlement.sh "${{ matrix.condition }}" slots
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -115,7 +115,7 @@ jobs:
           path: slots
           merge-multiple: true
       - name: List every purchase and apply the fixed limits
-        run: bun scripts/measure-settlement.ts report docs/settlement-slots slots
+        run: bun scripts/measure-settlement.ts report docs/settlement-slots docs/settlement-slots/second-run slots
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
