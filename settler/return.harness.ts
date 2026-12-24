@@ -4,15 +4,22 @@ import { after, before, test } from 'node:test';
 import { proofKey } from '../scripts/ecvrf-proofs.ts';
 import { recordedPurchase } from './fake-chain.ts';
 import { REQUESTS_PER_RETURN, REQUESTS_PER_SETTLEMENT } from './guard.ts';
-import { genesisHash, proofUrl, reservation, startHarness, until } from './harness.ts';
+import { genesisHash, pool, proofUrl, reservation, startHarness, until } from './harness.ts';
 
 const { ticket, accepted, deadline, treasury, amount } = recordedPurchase;
 const harness = await startHarness({ PROOF_PUBLIC_URL: proofUrl, CLOSE_TICKETS: 'all' });
 const { chain, call, calls } = harness;
-before(() => harness.listen());
+const sql = async (query: string) => (await harness.storage()).exec(query);
+before(async () => {
+  await harness.listen();
+  assert.deepEqual(await call('status', pool), { state: 'open' });
+  // From about 06:30 UTC the winners' claims have requests left, and a claim does not wait for a proof that
+  // failed once. They are held back, so the return also claims at any hour. returns.test.ts has both hours.
+  await sql(`INSERT INTO numbers VALUES ('winnerRetryAt', ${Date.now() + 3_600_000})
+    ON CONFLICT (name) DO UPDATE SET value = excluded.value`);
+});
 after(() => harness.close());
 
-const sql = async (query: string) => (await harness.storage()).exec(query);
 const purposes = () => chain.sent.map(({ purpose }) => purpose);
 async function used(lane: 'requests:settle' | 'winnerRequests' | 'returnRequests') {
   const [row] = await sql(`SELECT SUM(value) AS used FROM numbers WHERE name GLOB '${lane}:*'`);

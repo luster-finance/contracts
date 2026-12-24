@@ -158,6 +158,23 @@ test('a proof that could not be published leaves the claim to the winners at onc
   expect(codes()).not.toContain('proofs-overdue');
 });
 
+// The winners' claims have requests left only from about 06:30 UTC, see `winnerRequestsFit`.
+test.each([
+  ['at 03:49 UTC the return also claims', Date.UTC(2026, 11, 24, 3, 49), ['settle', 'claim+close'], 0],
+  ['at 09:43 UTC the claim goes first', Date.UTC(2026, 11, 24, 9, 43), ['settle', 'claim', 'close'], 6],
+] as const)('after a proof that was unreadable once, %s', async (_, startedAt, transactions, winner) => {
+  world = await openPool(all, startedAt);
+  world.faults.get = html;
+  await buy();
+  expect(await world.run(MINUTE, () => codes().includes('proof-unavailable'))).toBe(true);
+  world.faults.get = null;
+  expect(await world.run(5 * MINUTE, closed)).toBe(true);
+  expect(sent()).toEqual([...transactions]);
+  expect(world.chain.payments).toMatchObject([{ recipient: treasury, amount }]);
+  expect(world.byMethod('return')).toEqual({ ...scan, ...oneReturn });
+  expect(world.count('winner')).toBe(winner);
+});
+
 test('no ticket is closed while its proof cannot be stored', () =>
   waitsForProof(
     () => (world.faults.put = () => 'fail'),
