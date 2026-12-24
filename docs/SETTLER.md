@@ -468,6 +468,8 @@ A stop refuses new reservations and survives restarts. Purchases that were alrea
 
 During a manual stop, deploy only from a file in which `MANUAL_STOP` is `1`. It is empty in `main`, so a deployment from there opens reservations again.
 
+**While web issues quotes to testers only,** the public `status` answers `stopped` to everyone else, whatever the worker does. It then proves neither a stop nor a resume. Confirm a stop with `manual-stop` in the log or `manualStopSince` in the state file. Confirm `open` as a tester: `curl -H "x-draw-buyer: <public address of the tester>" https://testnet.luster.finance/api/gacha/status`.
+
 **To end the manual stop:** first empty `MANUAL_STOP` and run `D`. When `status` answers `open`, return web to its version with quotes, as in the same guide.
 
 Each incident has a number, a reason, a time and a ticket. All four appear in the log line `stopped` and in the state file.
@@ -491,7 +493,7 @@ Each incident has a number, a reason, a time and a ticket. All four appear in th
    - `limit`: nothing. A transaction of this ticket failed too often and is no longer sent. A settlement still turns into a refund at its deadline, and the others continue only after the resume. After step 5, come back and check that the ticket is settled, or refunded and claimed.
 4. **Cause.** Confirm the last column of the table in step 2. A resume does not remove a cause, and the next refund stops the pool again.
 5. **Resume.** Set `RESUME_STOP` to the highest number of step 1 and run `D`. The log shows `resumed` with this number. The cron applies a deployment within ten minutes.
-6. **Confirm.** `curl https://testnet.luster.finance/api/gacha/status` answers `open`, and the state file shows `open` with no `stops`.
+6. **Confirm.** `curl https://testnet.luster.finance/api/gacha/status` answers `open`, and the state file shows `open` with no `stops`. While web issues quotes to testers only, add the header of a tester, as described above.
 
 An older number resumes nothing, so an incident that you have not read cannot be skipped. The number may stay in the configuration, because the next incident gets another one. Resuming a `limit` incident also lets its ticket try again. No key of the program's administrator is involved.
 

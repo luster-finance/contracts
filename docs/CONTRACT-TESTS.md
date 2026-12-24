@@ -5,7 +5,8 @@
 | `just test-unit` | Host Rust tests exercise fee rounding, weighted selection, tier exhaustion and quote-version transitions. Offline Bun tests in `tests/unit/` check the public SDK's signed quote bytes and replay boundaries. |
 | `just test-integration` | Builds the SBF programs and runs the [Rust tests](../tests/integration/contracts.rs) in LiteSVM 0.18.4 with signature verification. Covers authority, custody, ECVRF admission guards, the admission slot hash, and settlement and refund at the slots around the deadline. |
 | `just test-e2e` | Builds the SBF programs and starts one Agave validator with Metaplex Core. Runs all seven [TypeScript marketplace outcomes](../tests/e2e/outcomes.ts) and the [Rust draw test](../tests/integration/localnet/main.rs) against the SQLite-backed indexer. |
-| `just verify` | CI entry point. Runs naming, formatting, lint, types, generated client checks, indexer and script tests, host tests, Anchor builds, LiteSVM and the validator suite. |
+| `just test-gacha-recovery` | Builds the recovery ELF and starts a validator with it. The [recovery test](../tests/integration/localnet/ecvrf.rs) expects `InstructionFallbackNotFound` for a close, `InvalidRequestId` for an ID without the quote's expiry and `QuoteTtlTooLong` over 3,600 seconds. A weighted SPL purchase settles and is claimed. |
+| `just verify` | CI entry point. Runs naming, formatting, lint, types, generated client checks, indexer and script tests, host tests, Anchor builds, LiteSVM and the validator suites of the normal and recovery builds. |
 
 The integration crate uses Rust 1.98.0 and its own lockfile. Its default Cargo test run exercises LiteSVM. The validator runner explicitly selects the localnet test and provisions its services.
 

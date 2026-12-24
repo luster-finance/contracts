@@ -32,11 +32,20 @@ test-e2e: build
     bun install --frozen-lockfile --ignore-scripts
     bash scripts/test-validator.sh
 
+# Start a validator with the recovery build. The upgrade rehearsal also needs the previous ELF.
+test-gacha-recovery: build build-gacha-recovery
+    bun install --frozen-lockfile --ignore-scripts
+    bash scripts/test-validator.sh --recovery-build
+
+test-gacha-upgrade previous: build build-gacha-recovery
+    bun install --frozen-lockfile --ignore-scripts
+    bash scripts/test-validator.sh "$(realpath {{quote(previous)}})"
+
 # The validator tests need this version, and a wrong one would fail only after the build.
 agave:
     bash scripts/require-agave.sh
 
-check: agave test-unit test-integration test-e2e
+check: agave test-unit test-integration test-e2e test-gacha-recovery
 
 deploy-devnet-payments:
     test "$(solana -u devnet genesis-hash)" = "$(bun -p "(await Bun.file('client/clusters.json').json()).devnet.genesisHash")"

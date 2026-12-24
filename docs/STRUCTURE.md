@@ -62,6 +62,7 @@ A new transaction is built only after preflight explicitly fails, after a landed
 - [Weighted machine instructions, signed quotes, odds and event contract](../client/MACHINES.md).
 - [ECVRF wire format, evidence sources and purchase builders](LUS-97-design.md#proof-wire-format-version-2).
 - [Devnet deployment, costs, limits and recovery for the ECVRF program](LUS-97-devnet-deployment.md). [deploy-gacha.ts](../scripts/deploy-gacha.ts) deploys the program and hands over its upgrade authority. [gacha-pool.ts](../scripts/gacha-pool.ts) creates the pool and coins only after that is verified, and [enroll-ecvrf.ts](../scripts/enroll-ecvrf.ts) registers the public key. `just test-deploy` exercises all three on a local validator.
+- [Gacha upgrade, buffer recovery and the recovery build](LUS-162-upgrade.md). [deploy-gacha.ts](../scripts/deploy-gacha.ts) writes and applies the buffer, [check-upgrade-ready.ts](../scripts/check-upgrade-ready.ts) reads the open purchases, unpaid refunds and the chain clock, and [count-ecvrf-closures.ts](../scripts/count-ecvrf-closures.ts) counts closed tickets. `just test-gacha-upgrade` rehearses the upgrade on a local validator.
 
 `client/payments.mts` and `client/gacha.mts` are the SDK sources. The checked-in `.mjs` files serve JavaScript consumers. Web uses TypeScript copies with local imports and vendors the IDLs. `scripts/test-validator.sh` owns local validator startup and cleanup.
 

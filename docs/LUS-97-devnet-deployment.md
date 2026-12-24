@@ -224,7 +224,7 @@ A mistake in the program can be corrected by an upgrade. A mistake in the pool, 
 
 The deadline of the fixed pool is the constant `FIXED_TIMEOUT` in `programs/gacha/src/ecvrf.rs`, and the SDK repeats it. Each ticket stores the deadline it was accepted with. A change therefore needs an upgrade of the program and the SDK. The program ID, pool, coins and registered key stay usable. A change of the settlement worker alone needs no upgrade.
 
-An upgrade needs a buffer of about 1.431 SOL for as long as it runs, which returns on success, and about 6,500,000 lamports in fees, which do not. A larger program also needs an extension of its data account. This script refuses upgrades. Prepare and approve one separately.
+An upgrade needs a buffer for the new build for as long as it runs. For the LUS-162 build that is about 1.47 SOL. On success the rent of the old build, about 1.43 SOL, returns. About 6,500,000 lamports in fees do not. A larger program also keeps the rent for its added bytes. The `deploy` command of this script refuses an existing program. Use the separate upgrade commands and [their runbook](LUS-162-upgrade.md), which also forbids a return to this build. Each upgrade needs its own approval.
 
 ## Stage 2: settlement worker and trial purchases
 
