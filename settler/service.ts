@@ -431,7 +431,7 @@ export function createPoolService(ports: Ports) {
     checkAll: ports.checkAll,
     hasWork: async () =>
       (await store.settlement.unfinished()).length > 0 ||
-      (await store.checks.unpublished()).length > 0 ||
+      (await store.checks.unpublished(clock.now())).length > 0 ||
       store.unjudged().length > 0 ||
       store.number('stateVersion') !== store.number('stateWritten'),
     // The last reservation has just ended when this is called, so the read of the same pass answers it.

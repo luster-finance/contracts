@@ -263,6 +263,32 @@ test('while returns are off, an old draw gets its proof from the requests that w
   expect(world.count('return')).toBe(0);
 });
 
+/** A draw whose record is public, and whose proof the version before this one did not save. */
+async function withoutProof() {
+  world = await openPool({ PROOF_PUBLIC_URL: '' }, EVENING);
+  await buy();
+  await world.run(5 * MINUTE);
+  world.host.sql.exec('DELETE FROM returns');
+}
+
+test.each([
+  ['with the saved signatures', { getTransaction: 2 }],
+  ['without them', { getSignaturesForAddress: 1, getTransaction: 4 }],
+])('while returns are off, a ticket that somebody closed gets its proof, %s', async (name, search) => {
+  await withoutProof();
+  if (name === 'without them')
+    world.host.sql.exec("UPDATE jobs SET job = json_set(job, '$.admission', NULL, '$.past', json('[]'))");
+  expect((await world.chain.byStranger(['close'])).err).toBeNull();
+  await world.run(20_000);
+  const before = world.count('winner');
+  await world.restart({});
+  await world.run(15 * MINUTE);
+  expect(world.published.size).toBe(1);
+  expect(world.byMethod('winner', before)).toEqual({ getSlot: 1, ...search });
+  expect(world.count('return')).toBe(0);
+  expect(sent()).toEqual(['settle', 'claim']);
+});
+
 test('allowlist closes the named purchase and no other one', async () => {
   const other = '1'.repeat(64);
   const allowlist = (purchases: string) => ({
@@ -627,6 +653,73 @@ test('lost storage: a claimed ticket that nobody closed is found again', async (
 
 const noTransactions = ({ id, method }: Call) =>
   method === 'getTransaction' ? json(JSON.stringify({ jsonrpc: '2.0', id, result: null })) : undefined;
+
+/** The record cannot be made until somebody has closed the ticket, and then its history is missing. */
+async function closedBeforeRecord(settings = {}) {
+  world = await openPool(settings, EVENING);
+  // Only the record needs the state of the programs.
+  world.faults.rpc = ({ params }) =>
+    (params?.[1] as { dataSlice?: { length: number } } | undefined)?.dataSlice?.length === 45
+      ? new Response(null, { status: 503 })
+      : undefined;
+  await buy();
+  expect(await world.run(30 * MINUTE, () => world.row()?.claim_state === 'done')).toBe(true);
+  // Until the ticket can be closed.
+  await world.run(2 * MINUTE);
+  expect((await world.chain.byStranger(['close'])).err).toBeNull();
+  expect(world.row()).toMatchObject({ published: 0, proof_state: 'missing' });
+  world.faults.rpc = noTransactions;
+}
+const records = () => [...world.files.keys()].filter((key) => key.startsWith('ecvrf-checks/'));
+
+test.each([
+  ['off', {}],
+  ['all', all],
+])(
+  'a record whose history is missing for a while is published later, with returns %s',
+  async (_, settings) => {
+    await closedBeforeRecord(settings);
+    await world.run(30 * MINUTE);
+    expect(world.row()).toMatchObject({ published: 0 });
+    expect(records()).toEqual([]);
+    world.faults.rpc = null;
+    expect(await world.run(DAY, () => world.row()?.published === 1)).toBe(true);
+    await world.run(5 * MINUTE);
+    expect(records()).toHaveLength(1);
+    expect(world.published.size).toBe(1);
+    expect(codes().filter((code) => code === 'history-unavailable')).toHaveLength(1);
+    expect(codes()).not.toContain('stopped');
+    expect(world.host.sql.exec("SELECT name FROM numbers WHERE name GLOB 'record*'").toArray()).toEqual([]);
+  },
+);
+
+test('a record whose history never returns is read less and less, and the operator hears about it once', async () => {
+  await closedBeforeRecord(all);
+  const reads = () => world.requests.filter(({ method }) => method === 'getSlotLeaders').length;
+  const before = reads();
+  await world.run(DAY);
+  const [firstDay, logged] = [reads(), world.logs.length];
+  expect(firstDay - before).toBe(5);
+  await world.run(7 * DAY);
+  expect(reads() - firstDay).toBeLessThanOrEqual(7);
+  // The proof has its own reads, and is given up after the fourth one.
+  expect(world.logs.slice(logged).map(({ code }) => code)).toEqual(['history-unavailable']);
+  expect(codes()).not.toContain('returns-overdue');
+  expect(codes()).not.toContain('stopped');
+  // Without any history the RPC itself closes the pool. The waiting record does not.
+  world.faults.rpc = null;
+  await world.run(2 * MINUTE);
+  expect(world.row()).toMatchObject({ published: 0 });
+  expect(await world.status()).toEqual({ state: 'open' });
+});
+
+test('the lane of a request is known although the count of the new day equals that of the old one', async () => {
+  world = await openPool(all);
+  await world.run(DAY + 60 * MINUTE);
+  await world.run(DAY);
+  // Only the daily scan.
+  expect(world.byMethod('return')).toEqual({ getProgramAccounts: 3 });
+});
 
 test.each([
   ['in the evening', EVENING],
