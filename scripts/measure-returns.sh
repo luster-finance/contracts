@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Count the RPC requests of a return with the real program on a fresh validator. Needs `just build` first.
+set -euo pipefail
+bash scripts/require-agave.sh
+bash scripts/test-fixtures.sh
+scratch=$(mktemp -d)
+pid=
+cleanup() {
+  local status=$?
+  if [[ $status -ne 0 && -f "$scratch/validator.log" ]]; then tail -n 40 "$scratch/validator.log" >&2; fi
+  if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+port=${DEMO_NFT_LOCAL_PORT:-19899}
+rpc="http://127.0.0.1:$port"
+solana-keygen new --no-bip39-passphrase --silent -o "$scratch/payer.json" >/dev/null
+payer=$(solana-keygen pubkey "$scratch/payer.json")
+payments=$(bun -p "(await Bun.file('client/idl/payments.json').json()).address")
+gacha=$(bun -p "(await Bun.file('client/idl/gacha.json').json()).address")
+# About the slot length of Devnet, as in scripts/settlement-slots.ts.
+solana-test-validator --quiet --ticks-per-slot 30 --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" \
+  --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" --mint "$payer" \
+  --upgradeable-program "$payments" target/deploy/payments.so "$payer" \
+  --upgradeable-program "$gacha" target/deploy/gacha.so "$payer" \
+  --bpf-program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d .demo/nft/core-release.so >"$scratch/validator.log" 2>&1 &
+pid=$!
+ready=false
+for ((i=0; i<60; i++)); do
+  if ! kill -0 "$pid" 2>/dev/null; then cat "$scratch/validator.log"; exit 1; fi
+  if [[ $(solana -u "$rpc" slot --commitment finalized 2>/dev/null) -ge 1 ]]; then ready=true; break; fi
+  sleep 1
+done
+if [[ "$ready" != true ]]; then cat "$scratch/validator.log"; exit 1; fi
+bun scripts/wait-programs.ts "$rpc" "$scratch/payer.json" "$payments" "$gacha" CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d
+ANCHOR_PROVIDER_URL="$rpc" ANCHOR_WALLET="$scratch/payer.json" bun scripts/measure-returns.ts

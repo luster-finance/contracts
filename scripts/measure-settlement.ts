@@ -4,32 +4,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { publicKeyFromSeed } from '@collectorcrypt/ecvrf';
-import { ed25519 } from '@noble/curves/ed25519';
-import {
-  ComputeBudgetProgram,
-  Connection,
-  Keypair,
-  PublicKey,
-  SystemProgram,
-  Transaction,
-  type TransactionInstruction,
-} from '@solana/web3.js';
-import {
-  configureEcvrfInstruction,
-  digest,
-  encodeEcvrfQuote,
-  encodeTimedRequestId,
-  initializeInventory,
-  inventorySize,
-  machineTicket,
-  poolAddress,
-  readEcvrfDraw,
-  readPool,
-  requestEcvrfInstructions,
-  seedInstruction,
-} from '../client/gacha.mjs';
-import { initializePaidInstruction, nativeMint } from '../client/payments.mjs';
+import { Connection, Keypair, PublicKey, SystemProgram, Transaction } from '@solana/web3.js';
+import { readEcvrfDraw, readPool } from '../client/gacha.mjs';
 import { openSqliteHost } from '../settler/sqlite-host';
 import { createPoolStore } from '../settler/store';
 import { connectEcvrfChain, connectRpc, type RelayerChain } from './ecvrf-relayer';
@@ -37,6 +13,7 @@ import { createEcvrfSettler } from './ecvrf-settler';
 import { createEcvrfWatch } from './ecvrf-watch';
 import { averageUsage, coreList, readCoreTimes } from './core-usage';
 import { startFaultRpc } from './fault-rpc';
+import { prepareLocalPool, quotePurchase } from './local-pool';
 import { NotAccepted, sendFresh } from './send-fresh';
 import {
   type Archive,
@@ -145,29 +122,6 @@ function startLoad(connection: Connection, payer: Keypair) {
   };
 }
 
-async function prepare(connection: Connection, admin: Keypair, proverSeed: Uint8Array, quoteKey: Uint8Array) {
-  const send = (...instructions: TransactionInstruction[]) =>
-    sendFresh(
-      connection,
-      new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_000_000 }), ...instructions),
-      admin,
-    );
-  const { publicKey } = admin;
-  const signer = Keypair.fromSeed(quoteKey).publicKey;
-  await send(await initializePaidInstruction(connection, publicKey, signer, publicKey));
-  await send(await initializeInventory(connection, publicKey));
-  for (let serial = 1; serial <= inventorySize; serial += 2)
-    await send(
-      ...(await Promise.all(
-        [serial, serial + 1].map((n) =>
-          seedInstruction(connection, publicKey, n, `Coin ${n}`, digest(String(n))),
-        ),
-      )),
-    );
-  const vrfKey = Buffer.from(publicKeyFromSeed(proverSeed)).toString('hex');
-  await send(await configureEcvrfInstruction(connection, publicKey, poolAddress, DEPLOYMENT, vrfKey));
-}
-
 /** The settler and its watch, on the same store that the worker uses. It stands in for a Durable Object. */
 function startHost(database: string, chain: RelayerChain) {
   const store = createPoolStore(openSqliteHost(database));
@@ -245,7 +199,7 @@ async function measure(name: ConditionName, upstream: string, output: string) {
     Uint8Array.from(JSON.parse(readFileSync(process.env.ANCHOR_WALLET!, 'utf8')) as number[]),
   );
   const [proverSeed, quoteKey] = [randomBytes(32), randomBytes(32)];
-  await prepare(direct, admin, proverSeed, quoteKey);
+  await prepareLocalPool(direct, admin, { deployment: DEPLOYMENT, proverSeed, quoteKey });
   // The buyer pays for the transfers of the load condition too, so the settler's fee payer stays separate.
   const [buyer, feePayer] = [Keypair.generate(), Keypair.generate()];
   await sendFresh(
@@ -301,7 +255,7 @@ async function measure(name: ConditionName, upstream: string, output: string) {
     async send(attempt, options) {
       const seen = observe(current);
       seen.sends++;
-      if (attempt.purpose === 'settle') seen.firstSend ??= slots.now();
+      if ('purpose' in attempt && attempt.purpose === 'settle') seen.firstSend ??= slots.now();
       const sent = await chain.send(attempt, options);
       if (seen.sends === 1) restart();
       return sent;
@@ -354,26 +308,17 @@ async function measure(name: ConditionName, upstream: string, output: string) {
     for (let i = 0; i < purchases; i++) {
       // Spread the purchases evenly over the three seconds between two passes.
       await sleep((INTERVAL_MS * i) / purchases);
-      const expiresAt = Math.floor(Date.now() / 1_000) + 90;
-      const requestId = encodeTimedRequestId(expiresAt, randomBytes(8));
-      const ticket = machineTicket(poolAddress, buyer.publicKey, requestId).toBase58();
-      current = ticket;
-      const quote = await encodeEcvrfQuote(direct, poolAddress, {
+      const { ticket, instructions } = await quotePurchase(direct, {
         buyer: buyer.publicKey,
-        mint: nativeMint,
-        amount: PRICE,
-        expiresAt,
-        requestId,
+        quoteKey,
+        lamports: PRICE,
+        seconds: 90,
       });
-      const purchase = await requestEcvrfInstructions(direct, poolAddress, buyer.publicKey, requestId, {
-        quote,
-        signature: ed25519.sign(quote, quoteKey),
-        quoteSigner: Keypair.fromSeed(quoteKey).publicKey,
-      });
+      current = ticket;
       proxy.arm();
       let accepted: number;
       try {
-        accepted = await sendFresh(direct, new Transaction().add(...purchase), buyer);
+        accepted = await sendFresh(direct, new Transaction().add(...instructions), buyer);
       } catch (error) {
         const unsavedPurchase = error instanceof NotAccepted ? 'not accepted' : 'unknown';
         const reason = error instanceof Error ? error.message : 'unknown error';

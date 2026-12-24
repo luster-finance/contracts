@@ -1,11 +1,13 @@
 import type { EcvrfAdmission } from '../client/gacha.mjs';
 import {
   countFailure,
+  endClosed,
   newJob,
   planSettlement,
   type Action,
   type Attempt,
   type ChainView,
+  type ClosedTicket,
   type Purchase,
   type Purpose,
   type SettlementEvent,
@@ -18,7 +20,8 @@ import {
 
 /** An RPC read that did not answer. `reason` is a fixed word, because an RPC error can contain its URL. */
 export class RpcFailure extends Error {
-  readonly reason: 'rateLimit' | 'transport' | 'format';
+  /** `history` means that the RPC answered, but no longer has the transactions of a closed ticket. */
+  readonly reason: 'rateLimit' | 'transport' | 'format' | 'history';
   constructor(reason: RpcFailure['reason']) {
     super(`RPC read failed: ${reason}`);
     this.reason = reason;
@@ -43,11 +46,13 @@ export type SendResult =
   /** Anything else, including a timeout. The transaction may have been sent. */
   | { status: 'unknown'; reason: string };
 
-export type PurchaseView = { state: TicketView['state'] } & (
-  | { purchase: Purchase }
-  /** No transaction of the settler fits this ticket. */
-  | { unsupported: string; acceptedSlot: number | null }
-);
+export type PurchaseView =
+  | ({ state: TicketView['state'] } & (
+      | { purchase: Purchase }
+      /** No transaction of the settler fits this ticket. */
+      | { unsupported: string; acceptedSlot: number | null }
+    ))
+  | ClosedTicket;
 
 /** What the settler needs from RPC, the SDK and the signer. Reads throw `RpcFailure`. */
 export interface SettlementChain {
@@ -55,7 +60,9 @@ export interface SettlementChain {
   readPurchase(ticket: string): Promise<PurchaseView>;
   /** Read and verify the purchase transaction, which a proof depends on. */
   readAdmission(ticket: string): Promise<{ admission: EcvrfAdmission; withheld: string | null }>;
-  readTicket(purchase: Purchase): Promise<TicketView>;
+  readTicket(purchase: Purchase): Promise<TicketView | ClosedTicket>;
+  /** Read a final draw, also after its accounts were closed. */
+  readOutcome(ticket: string): Promise<{ outcome: { status: 'settled' | 'refunded' } }>;
   readStatuses(signatures: string[]): Promise<ReadonlyMap<string, SignatureView>>;
   confirmedSlot(): Promise<number>;
   finalizedBlockHeight(): Promise<number>;
@@ -79,7 +86,7 @@ export interface SettlementStore {
    * Durably replace the job if the stored revision is `next.revision - 1`, or if nothing is stored and
    * `next.revision` is 1. Returns false otherwise. A transaction is sent only after this returns true.
    */
-  save(next: SettlementJob, options?: { recoveredWin?: boolean }): Promise<boolean>;
+  save(next: SettlementJob, options?: { recovered?: boolean }): Promise<boolean>;
   /** Tickets whose job is not `finished`. */
   unfinished(): Promise<string[]>;
 }
@@ -166,7 +173,7 @@ export function createEcvrfSettler({
   async function readView(
     { ticket: id, purchase, attempt, past, outcome }: SettlementJob,
     claim: boolean,
-  ): Promise<ChainView> {
+  ): Promise<ChainView | ClosedTicket> {
     const winner = claim && outcome === 'settled';
     const reader = winner ? winnerChain : chain;
     const signatures = [...past, ...(attempt ? [attempt] : [])]
@@ -176,8 +183,10 @@ export function createEcvrfSettler({
     if (winner) {
       // The ticket alone ends a paid claim and starts the first one, so most passes need one read or none.
       // Between this read and the statuses a claim can land. The contract refuses a second one.
-      known = finalizedWins.get(id) ?? (await reader.readTicket(purchase));
+      const read = finalizedWins.get(id) ?? (await reader.readTicket(purchase));
       finalizedWins.delete(id);
+      if (read.state === 'closed') return read;
+      known = read;
       if (known.claimed || !signatures.length)
         return {
           now: clock.now(),
@@ -197,6 +206,7 @@ export function createEcvrfSettler({
         })
       : new Map<string, SignatureView>();
     const ticket = known ?? (await reader.readTicket(purchase));
+    if (ticket.state === 'closed') return ticket;
     const confirmedSlot = claim ? ticket.slot : await chain.confirmedSlot();
     if (!claim && confirmedSlot >= purchase.deadlineSlot) overdue.add(id);
     if (failure) {
@@ -209,6 +219,27 @@ export function createEcvrfSettler({
     return { now: clock.now(), finalizedBlockHeight, statuses, ticket, confirmedSlot };
   }
 
+  /** Somebody else closed the ticket. That stops nothing: its outcome is saved, or still in the history. */
+  async function end(job: SettlementJob, reader: SettlementChain): Promise<SettlementProgress> {
+    const { ticket } = job;
+    let { outcome } = job;
+    try {
+      outcome ??= (await reader.readOutcome(ticket)).outcome.status;
+    } catch (error) {
+      if (!(error instanceof RpcFailure) || error.reason !== 'history') throw error;
+      const unrestored = (job.unrestored ?? 0) + 1;
+      if (unrestored < limits.maxSameFailures) {
+        const retryAt = clock.now() + limits.retryDelayMs * 2 ** (unrestored - 1);
+        await commit({ ...job, unrestored, retryAt });
+        return { status: 'waiting', for: 'retry' };
+      }
+    }
+    if (!(await commit(endClosed(job, outcome)))) return { status: 'contended' };
+    if (outcome) return { status: outcome };
+    report({ code: 'history-unavailable', ticket });
+    return { status: 'unavailable', reason: 'history' };
+  }
+
   async function step(
     ticket: string,
     { claim = false, reread = false }: StepOptions,
@@ -219,6 +250,8 @@ export function createEcvrfSettler({
       const known = unsupported.get(ticket);
       if (known && clock.now() < known.until) return known.progress;
       const found = await chain.readPurchase(ticket);
+      // The queue and the scans name only open tickets, so this RPC is behind.
+      if (found.state === 'closed') throw new RpcFailure('format');
       if ('unsupported' in found) {
         const { unsupported: reason, acceptedSlot } = found;
         const progress = { status: 'unsupported', reason, acceptedSlot } as const;
@@ -243,7 +276,7 @@ export function createEcvrfSettler({
       return reason ? { status: 'stopped', purpose, reason } : { status: 'waiting', for: 'retry' };
     }
 
-    let chainView: ChainView;
+    let chainView: ChainView | ClosedTicket;
     try {
       chainView = await readView(job, claim);
     } catch (error) {
@@ -255,6 +288,7 @@ export function createEcvrfSettler({
       const progress = await send(job, attempt, { claim, reread });
       return claim ? { ...progress, unread: true } : progress;
     }
+    if (!('ticket' in chainView)) return end(job, claim && job.outcome === 'settled' ? winnerChain : chain);
     const { ticket: view, now } = chainView;
     const planned = planSettlement(job, chainView, limits, { canSettle, claim });
     const { action } = planned;
@@ -382,7 +416,7 @@ export function createEcvrfSettler({
           if (found.state !== 'settled' || !('purchase' in found)) continue;
           await store.save(
             { ...newJob(found.purchase), outcome: 'settled', finished: true, claimState: 'pending' },
-            { recoveredWin: true },
+            { recovered: true },
           );
         } catch (error) {
           report({ code: 'unavailable', ticket, reason: failureReason(error) });
