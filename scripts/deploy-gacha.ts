@@ -31,8 +31,8 @@ export const MAX_PROGRAM_COST = 2_400_000_000 - MAX_POOL_COST - STAGE_2_COST;
 export const MAX_UPGRADE_TOTAL = 3_300_000_000;
 /** The build before LUS-162. It would let a closed ticket be created again, so it cannot be installed any more. */
 const RETIRED_SHA256 = 'd499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407';
-/** The Devnet spend at finalized slot 536174280 with the whole funding of the LUS-190 trial. */
-export const MIN_UPGRADE_SPEND = 1_700_853_043 + 12_700_000;
+/** The Devnet spend after the LUS-190 trial, with its actual costs (2026-12-24). */
+export const MIN_UPGRADE_SPEND = 1_727_622_843;
 const UPGRADE_OPERATIONS = 150_000;
 const RECOVERY_TRIAL_RESERVE = 6_000_000;
 const PRIORITY_FEE = '20000';
@@ -357,6 +357,10 @@ function checkUpgradeRequest({ sha256: approved, recovery, spent }: UpgradeTarge
     approved !== RETIRED_SHA256 && recovery?.sha256 !== RETIRED_SHA256,
     'The build before LUS-162 must not be installed again. Use the recovery build',
   );
+  checkSpend(spent);
+}
+
+function checkSpend(spent: number) {
   assert.ok(
     Number.isSafeInteger(spent) && spent >= MIN_UPGRADE_SPEND,
     `Pass the cumulative spend before this upgrade, at least ${MIN_UPGRADE_SPEND} lamports`,
@@ -372,7 +376,8 @@ export function cumulativeSpend(
   adminBalance: number,
   bufferBalance: number,
 ) {
-  return Math.max(MIN_UPGRADE_SPEND, recorded.spent + recorded.balance - adminBalance - bufferBalance);
+  checkSpend(recorded.spent);
+  return Math.max(recorded.spent, recorded.spent + recorded.balance - adminBalance - bufferBalance);
 }
 
 async function readOnly(target: GachaDeployment) {
@@ -420,6 +425,7 @@ async function readUpgradeCosts(
 
 /** Calculate the update and an immediate recovery from the local builds. It needs no key and sends nothing. */
 async function printUpgradeCosts(target: GachaDeployment, spent: number) {
+  checkSpend(spent);
   const connection = await readOnly(target);
   const deployed = await readProgram(connection, target.program);
   assert.ok(deployed, 'The program is not deployed');

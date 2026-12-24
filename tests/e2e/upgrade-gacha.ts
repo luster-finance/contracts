@@ -32,7 +32,7 @@ const stage = process.argv[2];
 const normal = 'target/deploy/gacha.so';
 const recovery = 'target/deploy/gacha-recovery.so';
 const prior = process.env.LUS162_PREVIOUS_ELF!;
-const priorSpend = 1_713_553_043;
+const priorSpend = 1_727_622_843;
 const sha256 = (binary: Buffer) => createHash('sha256').update(binary).digest('hex');
 const [oldBytes, normalBytes, recoveryBytes] = [prior, normal, recovery].map((path) => readFileSync(path));
 assert.equal(oldBytes.length, 555_576);

@@ -66,21 +66,19 @@ done
 
 ### 2. Calculate the cost
 
-These values are the input of every later calculation. All are in lamports:
+Directly before the deployment, take one new pair of values in lamports: the settled cumulative spend, and the balance of the admin wallet at the same finalized slot. The coordinator of LUS-162 provides the pair after the trial purchase of LUS-197. Enter the spend, then the balance:
 
 ```sh
-recorded_spend=1700853043
-recorded_balance=13296046983
-other_spend=0
-spent=$(bun scripts/deploy-gacha.ts upgrade-spend "$((recorded_spend + other_spend))" "$recorded_balance")
+read -r recorded_spend
+read -r recorded_balance
+spent=$(bun scripts/deploy-gacha.ts upgrade-spend "$recorded_spend" "$recorded_balance")
 echo "$spent"
 bun scripts/deploy-gacha.ts upgrade-costs "$spent"
 ```
 
-- `recorded_spend` is the cumulative spend at finalized slot 536174280, and `recorded_balance` is what the admin held at that slot.
-- `other_spend` is what other wallets have paid since that slot from money that did not come from the admin, such as the purchases of LUS-190 and LUS-197. Use the actual amounts and add SOL that the admin received from outside. Do not add payments of the admin, because the balance already shows them.
+Always replace both values together. Do not add later costs to an older spend: what left the admin wallet after the old slot would count twice, because `upgrade-spend` already adds the difference to `recorded_balance`. If another wallet pays for something after the slot of the pair, or the admin receives SOL from outside, take a new pair and repeat this block.
 
-When an amount changes, set the variable and repeat the last three commands. `upgrade-spend` prints one number: the record plus what has left the admin wallet since. It never prints less than 1,713,553,043, which includes the full 12,700,000 lamports of the LUS-190 trial, and the upgrade commands refuse a smaller value. The lamports in the buffer that `GACHA_BUFFER` selects are left out, because the budget adds the whole buffer.
+`upgrade-spend` prints one number: the recorded spend plus what has left the admin wallet since. The cumulative spend was 1,727,622,843 on 2026-12-24, with the actual costs of LUS-190. All upgrade commands refuse a smaller value, so an older pair fails here. The lamports in the buffer that `GACHA_BUFFER` selects are left out, because the budget adds the whole buffer.
 
 `upgrade-costs` reads the sizes of both local builds, the size of the finalized program and the current rent. It needs no key and sends nothing. `upgrade.peak` is the highest spend during the update, `recovery.peak` during an immediate change to the recovery build, and `left` is what remains below 3,300,000,000. The command fails when a peak exceeds that limit.
 
@@ -90,7 +88,7 @@ Purchases stay open during this step. Read the cumulative spend directly before 
 
 ```sh
 export GACHA_BUFFER="$normal_buffer"
-spent=$(bun scripts/deploy-gacha.ts upgrade-spend "$((recorded_spend + other_spend))" "$recorded_balance")
+spent=$(bun scripts/deploy-gacha.ts upgrade-spend "$recorded_spend" "$recorded_balance")
 echo "$spent"
 bun scripts/deploy-gacha.ts write-upgrade-buffer "$new_sha" "$prior_sha" "$spent" normal "$recovery_sha"
 ```
@@ -132,7 +130,7 @@ If a pending ticket or a refund stays, interrupt the loop and find the cause. Do
 ### 5. Upgrade and verify
 
 ```sh
-spent=$(bun scripts/deploy-gacha.ts upgrade-spend "$((recorded_spend + other_spend))" "$recorded_balance")
+spent=$(bun scripts/deploy-gacha.ts upgrade-spend "$recorded_spend" "$recorded_balance")
 echo "$spent"
 bun scripts/deploy-gacha.ts upgrade "$new_sha" "$prior_sha" "$spent" normal "$recovery_sha"
 verified=$(bun scripts/deploy-gacha.ts verify "$new_sha" normal)
@@ -186,7 +184,7 @@ This stops closures and keeps purchases, settlement and refunds. First stop auto
 
 ```sh
 export GACHA_BUFFER="$recovery_buffer"
-spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend "$((recorded_spend + other_spend))" "$recorded_balance")
+spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend "$recorded_spend" "$recorded_balance")
 echo "$spent_after_upgrade"
 bun scripts/deploy-gacha.ts write-upgrade-buffer "$recovery_sha" "$new_sha" "$spent_after_upgrade" recovery
 ```
@@ -194,7 +192,7 @@ bun scripts/deploy-gacha.ts write-upgrade-buffer "$recovery_sha" "$new_sha" "$sp
 The rules of steps 3 and 4 apply here too: repeat the block after an interruption, and stop purchases and wait before the upgrade. Then install and verify it:
 
 ```sh
-spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend "$((recorded_spend + other_spend))" "$recorded_balance")
+spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend "$recorded_spend" "$recorded_balance")
 echo "$spent_after_upgrade"
 bun scripts/deploy-gacha.ts upgrade "$recovery_sha" "$new_sha" "$spent_after_upgrade" recovery
 bun scripts/deploy-gacha.ts verify "$recovery_sha" recovery

@@ -26,7 +26,7 @@ import {
   LOADER,
   MAX_DEPLOY_FEES,
   MAX_PROGRAM_COST,
-  MIN_UPGRADE_SPEND,
+  MAX_UPGRADE_TOTAL,
 } from './deploy-gacha.ts';
 import { poolCost } from './gacha-pool.ts';
 
@@ -43,6 +43,14 @@ test('upgrade reserves a 37-byte buffer and checks the immediate recovery peak',
   expect(upgradePeakCosts(1_700_853_043, 555_576, 595_576, 595_576, rent).recovery.peak).toBeGreaterThan(
     3_300_000_000,
   );
+});
+
+test('the actual LUS-190 costs leave room for the update and an immediate recovery', () => {
+  const rent = (dataLength: number) => (128 + dataLength) * 2_575;
+  const costs = upgradePeakCosts(1_727_622_843, 555_576, 569_824, 558_392, rent);
+  expect(costs.upgrade.peak).toBe(3_202_160_275);
+  expect(costs.recovery.peak).toBe(3_221_796_530);
+  expect(MAX_UPGRADE_TOTAL - costs.recovery.peak).toBe(78_203_470);
 });
 
 const [admin, program, other] = [Keypair.generate(), Keypair.generate(), Keypair.generate()];
@@ -154,7 +162,7 @@ const request = {
   authorityKey: 'no-authority.json',
   bufferKey: 'no-buffer.json',
   previousSha256: 'cd'.repeat(32),
-  spent: 1_713_553_043,
+  spent: 1_727_622_843,
   recovery: { binary: 'target/deploy/gacha-recovery.so', sha256: 'ef'.repeat(32) },
 };
 
@@ -167,21 +175,26 @@ test.each([
   await expect(run({ ...request, sha256: retired })).rejects.toThrow('must not be installed again');
   const recovery = { ...request.recovery, sha256: retired };
   await expect(run({ ...request, recovery })).rejects.toThrow('must not be installed again');
-  await expect(run({ ...request, spent: 1_713_553_042 })).rejects.toThrow('at least 1713553043');
+  await expect(run({ ...request, spent: 1_727_622_842 })).rejects.toThrow('at least 1727622843');
 });
 
 test('the cumulative spend follows the admin balance and leaves out the open buffer', () => {
-  const recorded = { spent: 1_700_853_043, balance: 13_296_046_983 };
-  const buffer = 1_467_671_675;
+  const recorded = { spent: 1_727_622_843, balance: 13_000_000_000 };
+  const buffer = 1_467_721_675;
   const spend = (paid: number, open = 0) => cumulativeSpend(recorded, recorded.balance - paid - open, open);
-  expect(spend(0)).toBe(MIN_UPGRADE_SPEND);
-  expect(spend(12_700_000)).toBe(1_713_553_043);
-  expect(spend(19_300_000, buffer)).toBe(1_720_153_043);
+  expect(spend(0)).toBe(1_727_622_843);
+  expect(spend(6_600_000, buffer)).toBe(1_734_222_843);
   // A buffer that is not selected counts as spent.
-  expect(spend(12_700_000 + buffer)).toBe(1_713_553_043 + buffer);
-  // Purchases of another wallet are added to the record.
-  const other = { ...recorded, spent: recorded.spent + 5_000_000 };
-  expect(cumulativeSpend(other, recorded.balance - 12_700_000, 0)).toBe(1_718_553_043);
+  expect(spend(buffer)).toBe(1_727_622_843 + buffer);
+  // SOL from outside does not lower the spend.
+  expect(spend(-5_000_000)).toBe(1_727_622_843);
+  // A later record replaces both values. A record from before the LUS-190 costs is refused.
+  expect(cumulativeSpend({ spent: 1_730_000_000, balance: 12_990_000_000 }, 12_985_000_000, 0)).toBe(
+    1_735_000_000,
+  );
+  expect(() => cumulativeSpend({ spent: 1_713_553_043, balance: 13_296_046_983 }, 13_000_000_000, 0)).toThrow(
+    'at least 1727622843',
+  );
 });
 
 const scratch = mkdtempSync(join(tmpdir(), 'deploy-gacha-'));
