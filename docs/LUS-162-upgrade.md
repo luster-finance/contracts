@@ -175,10 +175,10 @@ If the key file of a buffer is lost, the admin key and the address are enough to
 ```sh
 solana --config /dev/null --keypair "$DEMO_PAYER" --url "$rpc" program show --buffers --buffer-authority "$admin" --lamports
 read -r lost_buffer
-solana --config /dev/null --keypair "$DEMO_PAYER" --url "$rpc" program close "$lost_buffer" --authority "$DEMO_PAYER" --recipient "$admin"
+solana --config /dev/null --keypair "$DEMO_PAYER" --url "$rpc" --commitment finalized program close "$lost_buffer" --authority "$DEMO_PAYER" --recipient "$admin"
 ```
 
-Read `upgrade-spend` again before the next attempt.
+The command waits for `finalized`, because `upgrade-spend` and the other commands read that state. Read `upgrade-spend` again before the next attempt.
 
 ## Replace the program with the recovery build
 
