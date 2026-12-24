@@ -103,6 +103,7 @@ test('the closure counter exits 2 and reports unreadable transactions', async ()
 test.each([
   ['is empty', []],
   ['ends one slot after the start', [8, 6]],
+  ['skips the start', [8, 4]],
 ])('the closure counter exits 2 if the signature list %s', async (_, slots) => {
   const result = await runCounter(4, slots);
   expect(result.code).toBe(2);
@@ -111,9 +112,9 @@ test.each([
 });
 
 test.each([
-  ['the first slot', [8, 5]],
-  ['an earlier slot', [8, 4]],
-])('the closure counter exits 0 if the signature list reaches %s', async (_, slots) => {
+  ['ends in the first slot', [8, 5]],
+  ['continues before the first slot', [8, 5, 4]],
+])('the closure counter exits 0 if the signature list %s', async (_, slots) => {
   const result = await runCounter(4, slots);
   expect(result.code).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject({ count: 0, unreadableTransactions: 0 });

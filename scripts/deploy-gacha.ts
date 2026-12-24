@@ -370,6 +370,7 @@ function checkSpend(spent: number) {
 /**
  * The cumulative Devnet spend: a recorded spend and what has left the admin wallet since that record. The
  * balance of the buffer is not part of it, because the budget of an upgrade already contains the whole buffer.
+ * More than the recorded balance means that the record is wrong or that SOL came from outside.
  */
 export function cumulativeSpend(
   recorded: { spent: number; balance: number },
@@ -377,7 +378,12 @@ export function cumulativeSpend(
   bufferBalance: number,
 ) {
   checkSpend(recorded.spent);
-  return Math.max(recorded.spent, recorded.spent + recorded.balance - adminBalance - bufferBalance);
+  const held = adminBalance + bufferBalance;
+  assert.ok(
+    held <= recorded.balance,
+    `The admin wallet and the selected buffer hold ${held} lamports, ${held - recorded.balance} more than the recorded balance ${recorded.balance}. Check the recorded spend and balance`,
+  );
+  return recorded.spent + recorded.balance - held;
 }
 
 async function readOnly(target: GachaDeployment) {
@@ -576,11 +582,15 @@ async function lateBuffer(connection: Connection, buffer: PublicKey, authority: 
   const slot = await interruptible((stop) => waitForEarlierTransactions(connection, stop));
   const late = await readBuffer(connection, buffer, authority, slot);
   if (late) return late;
+  throw new Error(
+    `Buffer ${buffer} does not exist. ${await latestTransaction(connection, buffer)}. Nothing was recovered`,
+  );
+}
+
+async function latestTransaction(connection: Connection, buffer: PublicKey) {
   const [last] = await connection.getSignaturesForAddress(buffer, { limit: 1 }, 'finalized');
-  const history = last
-    ? `Its latest transaction is ${last.signature}${last.err ? ', which failed' : ''}`
-    : 'It has no transaction';
-  throw new Error(`Buffer ${buffer} does not exist. ${history}. Nothing was recovered`);
+  if (!last) return 'It has no transaction';
+  return `Its latest transaction is ${last.signature}${last.err ? ', which failed' : ''}`;
 }
 
 export async function recoverUpgradeBuffer(target: UpgradeBufferTarget) {
@@ -609,6 +619,16 @@ export async function recoverUpgradeBuffer(target: UpgradeBufferTarget) {
     await eventually(async () => !(await readBuffer(connection, buffer)), 45),
     `Buffer ${buffer} still holds ${pending.lamports} lamports. ${result.output}`,
   );
+  if (!result.ok) {
+    // Another command can have closed or used it, so the lamports may not be in the wallet.
+    const current = await readProgram(connection, target.program);
+    const program = current
+      ? `The program now has SHA-256 ${sha256(current.binary)}, installed in slot ${current.slot}`
+      : 'The program does not exist';
+    throw new Error(
+      `Buffer ${buffer} is gone, but the close command failed. ${await latestTransaction(connection, buffer)}. ${program}. ${result.output}`,
+    );
+  }
   console.log(
     'Recovered buffer',
     buffer.toBase58(),

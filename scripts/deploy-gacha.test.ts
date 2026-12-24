@@ -186,8 +186,6 @@ test('the cumulative spend follows the admin balance and leaves out the open buf
   expect(spend(6_600_000, buffer)).toBe(1_734_222_843);
   // A buffer that is not selected counts as spent.
   expect(spend(buffer)).toBe(1_727_622_843 + buffer);
-  // SOL from outside does not lower the spend.
-  expect(spend(-5_000_000)).toBe(1_727_622_843);
   // A later record replaces both values. A record from before the LUS-190 costs is refused.
   expect(cumulativeSpend({ spent: 1_730_000_000, balance: 12_990_000_000 }, 12_985_000_000, 0)).toBe(
     1_735_000_000,
@@ -197,16 +195,64 @@ test('the cumulative spend follows the admin balance and leaves out the open buf
   );
 });
 
+test('the cumulative spend stops when the admin holds more than the recorded balance', () => {
+  const spent = 1_727_622_843;
+  const balance = 13_000_000_000;
+  const buffer = 1_467_721_675;
+  // The recorded balance lacks its last digit.
+  expect(() => cumulativeSpend({ spent, balance: 1_300_000_000 }, balance, 0)).toThrow(
+    'hold 13000000000 lamports, 11700000000 more than the recorded balance 1300000000',
+  );
+  // The pair was taken while the buffer of another key was open. It is selected later, or it was recovered.
+  const open = { spent, balance: balance - buffer };
+  expect(() => cumulativeSpend(open, balance - buffer, buffer)).toThrow('1467721675 more than');
+  expect(() => cumulativeSpend(open, balance - 5_000, 0)).toThrow('1467716675 more than');
+  // With the lamports of that buffer in the recorded balance, only the fee counts.
+  expect(cumulativeSpend({ spent, balance: open.balance + buffer }, balance - 5_000, 0)).toBe(spent + 5_000);
+});
+
+test('one pair stays valid until the recovery build runs', () => {
+  const rent = (dataLength: number) => (128 + dataLength) * 2_575;
+  const data = (size: number) => rent(size + 45);
+  const [old, normal, recovery] = [555_576, 569_824, 558_392];
+  const recorded = { spent: 1_727_622_843, balance: 13_000_000_000 };
+  let admin = recorded.balance;
+  let spent = recorded.spent;
+  const step = (change: number, buffer: number) => {
+    admin += change;
+    const next = cumulativeSpend(recorded, admin, buffer);
+    expect(next).toBe(recorded.spent + recorded.balance - admin - buffer);
+    spent = next;
+  };
+  const write = 3_000_000;
+  const buffers = [rent(normal + 37), rent(recovery + 37)];
+  step(-buffers[0] - write, buffers[0]);
+  // Recover the buffer and write it again.
+  step(buffers[0] - 5_000, 0);
+  step(-buffers[0] - write, buffers[0]);
+  // The upgrade consumes the buffer and returns the rent of the old build.
+  step(buffers[0] + data(old) - data(normal) - 5_000, 0);
+  // The buffer of the recovery build is recovered after the update, then written again.
+  step(-buffers[1] - write, buffers[1]);
+  step(buffers[1] - 5_000, 0);
+  step(-buffers[1] - write, buffers[1]);
+  // The recovery build is smaller, so this upgrade returns more than it uses.
+  const before = admin + buffers[1];
+  step(buffers[1] + data(normal) - data(recovery) - 5_000, 0);
+  expect(admin).toBeGreaterThan(before);
+  expect(spent).toBe(recorded.spent + data(recovery) - data(old) + 4 * write + 4 * 5_000);
+});
+
 const scratch = mkdtempSync(join(tmpdir(), 'deploy-gacha-'));
 afterAll(() => rmSync(scratch, { recursive: true }));
 
 /** Run the recovery against a fake RPC and a fake CLI. `appears` is the finalized slot of a late buffer. */
-async function recover(appears: number | null, history: string[] = []) {
+async function recover(appears: number | null, history: string[] = [], closeExitCode = 0) {
   const closed = join(scratch, `closed-${Bun.randomUUIDv7()}`);
   const cli = join(scratch, 'solana');
   writeFileSync(
     cli,
-    `#!/bin/sh\ncase "$*" in *close*) : > '${closed}';; *) echo solana-cli ${CLI_VERSION};; esac\n`,
+    `#!/bin/sh\ncase "$*" in *close*) : > '${closed}'; exit ${closeExitCode};; *) echo solana-cli ${CLI_VERSION};; esac\n`,
   );
   chmodSync(cli, 0o755);
   const [authorityKey, bufferKey] = [admin, other].map((key, i) => {
@@ -313,6 +359,18 @@ test('the recovery returns a buffer that lands late and one that exists', async 
   expect(late.output).toContain(`Recovered buffer ${bufferAddress} lamports 1000000`);
   const present = await recover(0);
   expect(present).toMatchObject({ error: null, closed: true, waits: [] });
+});
+
+test('a buffer that is gone after a failed close is not reported as recovered', async () => {
+  const result = await recover(0, ['upgrade'], 1);
+  expect(result.closed).toBe(true);
+  expect(result.output).not.toContain('Recovered buffer');
+  expect(result.error).toContain(`Buffer ${bufferAddress} is gone, but the close command failed`);
+  expect(result.error).toContain('Its latest transaction is upgrade');
+  // The program in the fake RPC is one zero byte.
+  expect(result.error).toContain(
+    'The program now has SHA-256 6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d, installed in slot 0',
+  );
 });
 
 test('the pool cost covers what is missing', () => {

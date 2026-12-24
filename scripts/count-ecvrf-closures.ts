@@ -12,6 +12,8 @@ export async function countEcvrfClosures(connection: Connection, fromSlot: numbe
   let before: string | undefined;
   let unreadableTransactions = 0;
   let reached = false;
+  // The upgrade is in the first slot, so a history without it is incomplete.
+  const checkStart = () => assert.ok(reached, 'The signature list has no transaction in the first slot');
   for (;;) {
     const page = await connection.getSignaturesForAddress(
       gachaProgram,
@@ -19,7 +21,10 @@ export async function countEcvrfClosures(connection: Connection, fromSlot: numbe
       'finalized',
     );
     for (const row of page) {
-      if (row.slot < fromSlot) return { fromSlot, throughSlot, count, unreadableTransactions };
+      if (row.slot < fromSlot) {
+        checkStart();
+        return { fromSlot, throughSlot, count, unreadableTransactions };
+      }
       reached ||= row.slot === fromSlot;
       if (row.slot > throughSlot || row.err !== null) continue;
       const tx = await connection.getTransaction(row.signature, {
@@ -35,8 +40,7 @@ export async function countEcvrfClosures(connection: Connection, fromSlot: numbe
       else count += decoded.events.length;
     }
     if (page.length < 1_000) {
-      // The upgrade is in the first slot, so a history without it is incomplete.
-      assert.ok(reached, 'The signature list ends before the first slot');
+      checkStart();
       return { fromSlot, throughSlot, count, unreadableTransactions };
     }
     const last = page.at(-1)?.signature;

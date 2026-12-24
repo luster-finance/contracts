@@ -23,6 +23,33 @@ The rehearsal measures purchase intake stop, expiry wait, program upgrade, test 
 
 Run the steps in order in one bash or zsh shell, because later steps use the variables of earlier ones. Stop at the first command that fails or prints another value than described. Every program command is safe to repeat.
 
+### Before you start
+
+Continue only when all three are deployed and checked. The new program refuses a purchase whose request ID does not start with the expiry of its quote, and older readers stop at a closed ticket.
+
+| Deployed | Check |
+| --- | --- |
+| The indexer, built from the approved commit ([step 5](INDEXING.md#cursor-recovery-and-rollout)) | `GET /health` of the indexer returns 200, and its service runs that commit. An older indexer stops at the first closed ticket. |
+| The settlement worker with the returns, and `CLOSE_TICKETS` at `off` ([stage 1](SETTLER.md#turn-on-the-returns)) | `curl https://testnet.luster.finance/api/gacha/status` answers `open`, and the log shows no `invalid-setting` after the next cron run. An older worker cannot read a closed ticket and stops accepting purchases. |
+| Web with the new request IDs | Make one purchase on the deployed web and enter its ticket address below. `timed` must be `true`. With an older web every purchase fails with `InvalidRequestId` after the upgrade. |
+
+```sh
+read -r ticket
+bun --env-file=/dev/null -e "
+import { Connection, PublicKey } from '@solana/web3.js';
+import clusters from './client/clusters.json';
+import { readEcvrfDraw } from './client/gacha.mjs';
+const connection = new Connection(clusters.devnet.rpc, 'finalized');
+const { data } = await readEcvrfDraw(connection, { ticket: new PublicKey(process.argv[1]) });
+const purchased = await connection.getBlockTime(data.requestSlot);
+if (purchased === null) throw new Error('The RPC did not return the time of the purchase');
+const expiry = Number(Buffer.from(data.requestId, 'hex').readBigInt64LE());
+console.log({ purchased, expiry, timed: expiry >= purchased && expiry <= purchased + 3600 });
+" "$ticket"
+```
+
+The settings of the worker are described in [its guide](SETTLER.md#settings). `CLOSE_TICKETS` and the section about the returns come with the pull request of the worker (PR-4).
+
 ### 1. Prepare the shell and the builds
 
 Use the operator's clone at the approved commit and Agave 4.4.2, as in [step 1 of the deployment](LUS-97-devnet-deployment.md#1-build-for-the-new-program-id). Do not rebuild until the upgrade is finished.
@@ -60,13 +87,14 @@ for key in "$normal_buffer" "$recovery_buffer"; do
   chmod 600 "$key"
   solana-keygen pubkey "$key"
 done
+export GACHA_BUFFER="$normal_buffer"
 ```
 
-`GACHA_BUFFER` selects the key that a command uses. Set it before each stage as shown below, and compare the line `Buffer address` of every command with the recorded address.
+`GACHA_BUFFER` selects the key that a command uses. Without the last line, Bun would take the value from `.env`. Set it before each stage as shown below, and compare the line `Buffer address` of every command with the recorded address.
 
 ### 2. Calculate the cost
 
-Directly before the deployment, take one new pair of values in lamports: the settled cumulative spend, and the balance of the admin wallet at the same finalized slot. The coordinator of LUS-162 provides the pair after the trial purchase of LUS-197. Enter the spend, then the balance:
+Directly before the deployment, take one new pair of values in lamports: the settled cumulative spend, and the balance of the admin wallet at the same finalized slot. The coordinator of LUS-162 provides the pair after the trial purchase of LUS-197. Take the pair while no buffer is open. If one is open, add its lamports to the recorded balance, because they come back or are used by the upgrade. The first command of [the last block about recovery](#recover-an-unfinished-buffer) lists the open buffers. Enter the spend, then the balance:
 
 ```sh
 read -r recorded_spend
@@ -78,7 +106,9 @@ bun scripts/deploy-gacha.ts upgrade-costs "$spent"
 
 Always replace both values together. Do not add later costs to an older spend: what left the admin wallet after the old slot would count twice, because `upgrade-spend` already adds the difference to `recorded_balance`. If another wallet pays for something after the slot of the pair, or the admin receives SOL from outside, take a new pair and repeat this block.
 
-`upgrade-spend` prints one number: the recorded spend plus what has left the admin wallet since. The cumulative spend was 1,727,622,843 on 2026-12-24, with the actual costs of LUS-190. All upgrade commands refuse a smaller value, so an older pair fails here. The lamports in the buffer that `GACHA_BUFFER` selects are left out, because the budget adds the whole buffer.
+`upgrade-spend` prints one number: the recorded spend plus what has left the admin wallet since. The cumulative spend was 1,727,622,843 on 2026-12-24, with the actual costs of LUS-190. All upgrade commands refuse a smaller value, so an older pair fails here. The lamports in the buffer that `GACHA_BUFFER` selects are left out, because the budget adds the whole buffer. A buffer of another key counts as spent.
+
+The command fails when the wallet and the selected buffer hold more than `recorded_balance`, and prints both values. Then nothing can be sent, because `spent` is empty. Look for a missing digit, a buffer that was open when the pair was taken, or SOL from outside. Keep the same pair until the last step, also for a change to the recovery build. That build is smaller, so its upgrade returns rent. If you took a new pair after the update, `upgrade-spend` can therefore fail once the recovery build is installed. In that case run only the last `verify` command.
 
 `upgrade-costs` reads the sizes of both local builds, the size of the finalized program and the current rent. It needs no key and sends nothing. `upgrade.peak` is the highest spend during the update, `recovery.peak` during an immediate change to the recovery build, and `left` is what remains below 3,300,000,000. The command fails when a peak exceeds that limit.
 
@@ -112,7 +142,11 @@ echo "$new_sha"
 
 ### 4. Stop purchases and wait
 
-Stop the quotes of the Web app and set `MANUAL_STOP` in the settlement worker. Continue only when both are confirmed. The worker accepts no quote that expires more than 120 seconds ahead, so this is an upper bound for the newest one:
+1. Stop the quotes of web with the stop procedure of the person who releases web.
+2. Set `MANUAL_STOP` to `1` in the settlement worker and deploy it, as in [its guide](SETTLER.md#automatic-stop-and-resume).
+3. Continue only when web issues no quote and `curl https://testnet.luster.finance/api/gacha/status` answers `stopped`. If the pool was stopped before, look for `manual-stop` in the log instead.
+
+The worker accepts no quote that expires more than 120 seconds ahead, so this is an upper bound for the newest one:
 
 ```sh
 last_expiry=$(($(date +%s) + 120))
@@ -145,7 +179,12 @@ If the upgrade cannot be completed, [recover the buffer](#recover-an-unfinished-
 
 ### 6. Test, close and count
 
-Resume purchases for the tester only. Confirm a win, a refund and the removal of both tickets. Then count the finalized closures since the upgrade. Use an RPC with the full history. Its URL can contain a key, so it is not shown while you enter it:
+1. Empty `MANUAL_STOP` and deploy the worker, as in [its guide](SETTLER.md#automatic-stop-and-resume). `status` must answer `open`.
+2. Let the person who releases web resume quotes for the tester's wallet only. Everyone else still gets none.
+3. Make the test purchases and confirm a win and a refund. The refund uses [the refund drill](SETTLER.md#refund-drill), which also stops the pool afterwards.
+4. Set `CLOSE_TICKETS` to `allowlist` and `CLOSE_TICKET_PURCHASES` to the signatures of these purchases, and deploy the worker, as in [stage 2 of the returns](SETTLER.md#turn-on-the-returns). Confirm that both accounts of each ticket are closed.
+
+Then count the finalized closures since the upgrade. Use an RPC with the full history. Its URL can contain a key, so it is not shown while you enter it:
 
 ```sh
 read -rs GACHA_READ_RPC
@@ -153,7 +192,9 @@ export GACHA_READ_RPC
 bun scripts/count-ecvrf-closures.ts "$upgrade_slot"
 ```
 
-`count` is the number of closed tickets. The command exits with status 2 if a transaction is unreadable or if the history does not reach `upgrade_slot`, because the upgrade itself is in that slot. Then the count is not usable. Repeat it with another RPC.
+`count` is the number of closed tickets. Repeat the last command until it is at least the number of test purchases. A close appears only after it is finalized.
+
+The command exits with status 2 if a transaction is unreadable or if the history has no transaction in `upgrade_slot`, because the upgrade itself is in that slot. Then the count is not usable. Repeat it with another RPC.
 
 At the end, add the new build to the [deployment record](LUS-97-devnet-deployment.md#6-record-the-deployment) and keep the rows of the previous one: the commit, both hashes and sizes, the upgrade signature, `upgrade_slot`, the upgrade authority and the returned lamports. The hash `d499659a…` in that record then no longer describes the running program.
 
@@ -170,6 +211,8 @@ Success is the line `Recovered buffer` with the address and the returned lamport
 - Another address: the wrong key is selected. Correct `GACHA_BUFFER` and repeat.
 - The recorded address: read the transaction with `solana --config /dev/null --url "$rpc" confirm -v <signature>`. It shows whether the buffer was closed or used by the upgrade. `It has no transaction` means that the buffer was never created.
 
+If the buffer disappears while the command closes it and the close itself fails, the command also fails. It prints the latest transaction of the buffer and the SHA-256 of the program. When that hash is the new build, the upgrade used the buffer.
+
 If the key file of a buffer is lost, the admin key and the address are enough to close it. The first command lists the open buffers of the admin. Enter the address of the lost one:
 
 ```sh
@@ -182,7 +225,7 @@ The command waits for `finalized`, because `upgrade-spend` and the other command
 
 ## Replace the program with the recovery build
 
-This stops closures and keeps purchases, settlement and refunds. First stop automatic closure in the worker. The program now has `new_sha`, so that is the previous hash here. Use the second buffer key:
+This stops closures and keeps purchases, settlement and refunds. First set `CLOSE_TICKETS` to `off` in the worker and deploy it, as described under [To stop the returns](SETTLER.md#turn-on-the-returns). The program now has `new_sha`, so that is the previous hash here. Use the second buffer key:
 
 ```sh
 export GACHA_BUFFER="$recovery_buffer"
