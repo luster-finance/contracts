@@ -45,7 +45,7 @@ test-gacha-upgrade previous: build build-gacha-recovery
 agave:
     bash scripts/require-agave.sh
 
-check: agave test-unit test-integration test-e2e test-gacha-recovery
+check: agave test-unit verify-programs
 
 deploy-devnet-payments:
     test "$(solana -u devnet genesis-hash)" = "$(bun -p "(await Bun.file('client/clusters.json').json()).devnet.genesisHash")"
@@ -71,4 +71,9 @@ quality:
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cd tests/integration && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
 
-verify: agave quality check
+# CI runs these two at the same time. Only the second one needs Agave, Anchor and an SBF build.
+verify-host: quality test-unit
+
+verify-programs: agave test-integration test-e2e test-gacha-recovery
+
+verify: agave verify-host verify-programs
