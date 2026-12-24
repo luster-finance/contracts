@@ -136,7 +136,7 @@ At `43de8d9`, run `ANCHOR_PROVIDER_URL=http://127.0.0.1:19899 bun scripts/measur
 
 ## Reproduce the ECVRF SBF check
 
-Build the [isolated probe](../tests/fixtures/ecvrf-probe) using the repo's SBF platform tools. Start a test validator with distinct dummy program and payer addresses. The probe accepts the key, proof, output and input, and has no write authority.
+Use a checkout of [`1ca5f35`](https://github.com/luster-finance/contracts/tree/1ca5f35728da1359dc3e8b68c92a8a8bcf0b3ffc) for these steps. Build the [isolated probe](https://github.com/luster-finance/contracts/tree/1ca5f35728da1359dc3e8b68c92a8a8bcf0b3ffc/tests/fixtures/ecvrf-probe) with that checkout's SBF platform tools. Start a test validator with distinct dummy program and payer addresses. The probe accepts the key, proof, output and input, and has no write authority.
 
 1. Run `cargo build-sbf --arch v3 --tools-version v1.57 --manifest-path tests/fixtures/ecvrf-probe/Cargo.toml --sbf-out-dir "$scratch" -- --locked` with a temporary scratch directory outside the checkout.
 2. Start `solana-test-validator --bind-address 127.0.0.1 --rpc-port 24609 --gossip-port 24612 --faucet-port 24611 --dynamic-port-range 24613-24663 --ledger "$scratch/ledger" --bpf-program "$program" "$scratch/ecvrf_sbf_probe.so" --mint "$payer"` with the public dummy addresses.
