@@ -409,7 +409,8 @@ pub fn request(
         };
     // A longer deadline could outlive the slot hash that settlement reads.
     require!(timeout <= MAX_TIMEOUT_SLOTS, InventoryError::InvalidPolicy);
-    let accepted_slot = Clock::get()?.slot;
+    let clock = Clock::get()?;
+    let accepted_slot = clock.slot;
     t.pool = pool;
     t.buyer = buyer;
     t.request_id = nonce;
@@ -445,6 +446,7 @@ pub fn request(
         },
         &a.instructions,
     )?;
+    validate_request_expiry(nonce, &quote, clock.unix_timestamp)?;
     if weighted && q.mint == pool_mint {
         require!(q.amount == pool_price, InventoryError::InvalidPayment);
     }
@@ -743,4 +745,64 @@ pub struct EcvrfDelivered {
     pub output: [u8; 64],
     pub commitment: [u8; 32],
     pub slot_hash: [u8; 32],
+}
+
+pub(crate) fn request_expiry(request_id: [u8; 16]) -> i64 {
+    let (expiry, _) = request_id.split_at(8);
+    i64::from_le_bytes(expiry.try_into().unwrap())
+}
+
+fn validate_request_expiry(request_id: [u8; 16], quote: &[u8], now: i64) -> Result<()> {
+    // Use the same bytes Payments has already authenticated and checked for expiration.
+    let expiry = quote
+        .get(144..152)
+        .and_then(|field| field.try_into().ok())
+        .map(i64::from_le_bytes)
+        .ok_or(payments::DrawError::MalformedQuote)?;
+    require_eq!(
+        request_expiry(request_id),
+        expiry,
+        InventoryError::InvalidRequestId
+    );
+    require!(
+        expiry <= now.saturating_add(3_600),
+        InventoryError::QuoteTtlTooLong
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod request_expiry_tests {
+    use super::*;
+
+    #[test]
+    fn timed_request_matches_the_quote_and_has_one_hour_of_validity() {
+        const NOW: i64 = 2_000_000_000;
+        let mut request_id = [5; 16];
+        let mut quote = [0; payments::QUOTE_LEN];
+        for (prefix, expiry, time, expected) in [
+            (NOW + 3_600, NOW + 3_600, NOW, None),
+            (NOW + 3_601, NOW + 3_601, NOW, Some("QuoteTtlTooLong")),
+            (NOW + 3_599, NOW + 3_600, NOW, Some("InvalidRequestId")),
+            // A pre-update ID one second outside the one-hour window stays unavailable.
+            (
+                NOW + 3_153_600_000,
+                NOW + 3_153_600_000,
+                NOW + 3_153_600_000 - 3_601,
+                Some("QuoteTtlTooLong"),
+            ),
+        ] {
+            request_id[..8].copy_from_slice(&prefix.to_le_bytes());
+            quote[144..152].copy_from_slice(&expiry.to_le_bytes());
+            let actual = validate_request_expiry(request_id, &quote, time);
+            if let Some(name) = expected {
+                let Error::AnchorError(error) = actual.unwrap_err() else {
+                    panic!("expected {name}");
+                };
+                assert_eq!(error.error_name, name);
+            } else {
+                actual.unwrap();
+            }
+        }
+    }
 }

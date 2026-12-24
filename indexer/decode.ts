@@ -4,13 +4,18 @@ import { Ed25519Program } from '@solana/web3.js';
 import { z } from 'zod';
 import gacha from '../client/idl/gacha.json';
 import { coreProgram } from '../client/payments.mjs';
-import { ecvrfQuoteSignature } from '../client/gacha.mjs';
+import { decodeEcvrfCloseEvent, ecvrfQuoteSignature } from '../client/gacha.mjs';
 import { decodeEvent, type MachineEvent } from './events';
 
 import { decodeMarketEvent, expectedMarketEvents, marketProgram, type MarketEvent } from './market-events';
 
 const index = z.number().int().nonnegative();
-const ix = z.object({ programIdIndex: index, accounts: z.array(index), data: z.string() });
+const ix = z.object({
+  programIdIndex: index,
+  accounts: z.array(index),
+  data: z.string(),
+  stackHeight: index.nullish(),
+});
 const keys = z.array(z.string());
 const txSchema = z.object({
   transaction: z.object({
@@ -49,6 +54,10 @@ const machineInstructions = new Map(
   ]),
 );
 const watched = new Set([marketProgram, gacha.address, core]);
+const closeTag = createHash('sha256').update('global:close_ecvrf_ticket').digest().subarray(0, 8);
+/** Anchor ignores bytes after the arguments, so anyone can append some to a close. */
+const isClose = (data: Buffer) => data.subarray(0, 8).equals(closeTag);
+const eventCpiTag = Buffer.from('e445a52e51cb9a1d', 'hex');
 export type Fact =
   | { kind: 'market'; event: MarketEvent }
   | { kind: 'machine'; event: Exclude<MachineEvent, { kind: 'EcvrfBound' }> }
@@ -60,7 +69,8 @@ export type Fact =
     }
   | { kind: 'initialize'; id: string }
   | { kind: 'seed'; pool: string; asset: string; serial: number; name: string }
-  | { kind: 'owner'; asset: string; owner: string | null };
+  | { kind: 'owner'; asset: string; owner: string | null }
+  | { kind: 'ecvrfClose'; id: string; buyer: string; returnedLamports: string };
 
 function instruction(program: string, accounts: string[], bytes: Buffer): Fact[] {
   if (program === core) {
@@ -69,6 +79,7 @@ function instruction(program: string, accounts: string[], bytes: Buffer): Fact[]
     return [];
   }
   if (program !== gacha.address) return [];
+  if (isClose(bytes) || bytes.subarray(0, 8).equals(eventCpiTag)) return [];
   const def = poolInstructions.find((i) => bytes.subarray(0, 8).equals(Buffer.from(i.discriminator)));
   if (!def && machineInstructions.has(bytes.subarray(0, 8).toString('hex'))) return [];
   if (!def) throw Error('Unknown instruction for ' + program + ' ' + bytes.subarray(0, 8).toString('hex'));
@@ -96,6 +107,57 @@ function instruction(program: string, accounts: string[], bytes: Buffer): Fact[]
 }
 
 export type Interest = { prize: (id: string) => boolean };
+
+type Instruction = z.infer<typeof ix>;
+const traceInstruction = (ix: Instruction, addresses: string[]) => ({
+  program: addresses[ix.programIdIndex],
+  accounts: ix.accounts.map((index) => addresses[index]),
+  data: Buffer.from(bs58.decode(ix.data)),
+});
+
+function closeFact(
+  packet: ReturnType<typeof traceInstruction>,
+  parent?: ReturnType<typeof traceInstruction>,
+): Fact[] {
+  const event = decodeEcvrfCloseEvent(packet, parent);
+  return event
+    ? [
+        {
+          kind: 'ecvrfClose',
+          id: event.receipt.toBase58(),
+          buyer: event.ticket.buyer.toBase58(),
+          returnedLamports: event.returnedLamports.toString(),
+        },
+      ]
+    : [];
+}
+
+function closuresWithoutLogs(top: Instruction[], inner: Map<number, Instruction[]>, addresses: string[]) {
+  const facts: Fact[] = [];
+  let closes = 0;
+  for (const [index, ix] of top.entries()) {
+    const stack = [traceInstruction(ix, addresses)];
+    for (const [offset, step] of [ix, ...(inner.get(index) ?? [])].entries()) {
+      const depth = offset === 0 ? 1 : step.stackHeight;
+      if (!depth || depth > stack.length + 1) return null;
+      const packet = traceInstruction(step, addresses);
+      const parent = stack[depth - 2];
+      stack.length = depth - 1;
+      stack.push(packet);
+      if (!watched.has(packet.program)) continue;
+      if (packet.program !== gacha.address) return null;
+      if (isClose(packet.data)) closes++;
+      else {
+        const decoded = closeFact(packet, parent);
+        if (!decoded.length) return null;
+        facts.push(...decoded);
+      }
+    }
+  }
+  // Any other watched instruction needs the complete log. The block will be retried at the same cursor.
+  return closes > 0 && facts.length === closes ? facts : null;
+}
+
 export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
   const tx = txSchema.parse(input);
   if (tx.meta.err !== null) return [];
@@ -121,11 +183,16 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
   )
     return [];
   const logs = tx.meta.logMessages;
-  if (!logs || !tx.meta.innerInstructions || logs.some((line) => line === 'Log truncated'))
+  if (!tx.meta.innerInstructions) throw Error('Incomplete RPC execution trace');
+  if (!logs || logs.some((line) => line === 'Log truncated')) {
+    const facts = closuresWithoutLogs(top, inner, addresses);
+    if (facts) return facts;
     throw Error('Incomplete RPC execution trace');
+  }
   type Action = () => Fact[];
   const frames: {
     program: string;
+    instruction: ReturnType<typeof traceInstruction>;
     actions: Action[];
     expected?: string;
     marketInstruction?: Buffer;
@@ -134,6 +201,8 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
   }[] = [];
   const committed: Action[] = [];
   let cursor = 0;
+  let closes = 0;
+  let closeEvents = 0;
   for (const line of logs) {
     const invoke = /^Program (\w+) invoke \[(\d+)\]$/.exec(line);
     if (invoke) {
@@ -150,8 +219,13 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
       const expected =
         program === gacha.address ? machineInstructions.get(bytes.subarray(0, 8).toString('hex')) : undefined;
       const predecessor = top[i.parent - 1];
+      const trace = { program, accounts: i.accounts.map((a) => addresses[a]), data: bytes };
+      const closed = program === gacha.address ? closeFact(trace, frames.at(-1)?.instruction) : [];
+      if (program === gacha.address && isClose(bytes)) closes++;
+      closeEvents += closed.length;
       frames.push({
         program,
+        instruction: trace,
         expected,
         ecvrfQuote:
           expected === 'EcvrfBound' &&
@@ -166,12 +240,14 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
         emitted: [],
         actions: watched.has(program)
           ? [
-              () =>
-                instruction(
+              () => [
+                ...instruction(
                   program,
                   i.accounts.map((a) => addresses[a]),
                   bytes,
                 ),
+                ...closed,
+              ],
             ]
           : [],
       });
@@ -230,5 +306,6 @@ export function decodeTransaction(input: unknown, known?: Interest): Fact[] {
   }
   if (frames.length || instructions.slice(cursor).some((i) => watched.has(addresses[i.programIdIndex])))
     throw Error('Incomplete RPC invocation log');
+  if (closeEvents !== closes) throw Error('Missing ECVRF close event');
   return committed.flatMap((run) => run());
 }

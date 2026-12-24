@@ -1,4 +1,4 @@
-use super::rpc::{ix, pda, Localnet};
+use super::rpc::{integer, ix, pda, Localnet};
 use anchor_lang::{
     prelude::Pubkey,
     solana_program::{bpf_loader_upgradeable::get_program_data_address, program_pack::Pack},
@@ -27,7 +27,6 @@ use spl_token_2022_interface::{
     },
     state::{Account, Mint},
 };
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DRAW: Pubkey = gacha::ID;
 pub const SYSTEM: Pubkey = system_program::ID;
@@ -256,7 +255,12 @@ impl Currency {
     }
     pub fn balance(self, net: &Localnet, owner: Pubkey, commitment: &str) -> u64 {
         match self {
-            Self::Sol => net.account(owner, commitment).lamports,
+            Self::Sol => integer(
+                &net.call(
+                    "getBalance",
+                    json!([owner.to_string(), {"commitment":commitment}]),
+                )["value"],
+            ),
             Self::Token { mint, program } => {
                 let account = net.account(self.ata(owner).unwrap(), commitment);
                 assert_eq!(account.owner, program);
@@ -450,6 +454,11 @@ pub fn request_id() -> [u8; 16] {
     Keypair::new().pubkey().to_bytes()[..16].try_into().unwrap()
 }
 
+pub fn chain_time(net: &Localnet, commitment: &str) -> i64 {
+    let clock = net.account(sysvar::clock::ID, commitment);
+    i64::from_le_bytes(clock.data[32..40].try_into().unwrap())
+}
+
 #[derive(Clone, Copy)]
 pub struct Quote {
     pub program: Pubkey,
@@ -483,6 +492,7 @@ pub fn quote(
     amount: u64,
     treasury: Pubkey,
     request_id: [u8; 16],
+    expires_at: i64,
 ) -> Quote {
     Quote {
         program: DRAW,
@@ -491,11 +501,7 @@ pub fn quote(
         amount,
         treasury,
         request_id,
-        expires_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64
-            + 900,
+        expires_at,
     }
 }
 

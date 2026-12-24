@@ -9,7 +9,8 @@ crate-type = ["cdylib", "lib"]
 name = "gacha"
 
 [features]
-default = []
+default = ["event-cpi"]
+event-cpi = ["anchor-lang/event-cpi"]
 cpi = ["no-entrypoint"]
 no-entrypoint = []
 no-idl = []

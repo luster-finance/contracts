@@ -5,9 +5,12 @@ import { Connection, Ed25519Program, Keypair, PublicKey } from '@solana/web3.js'
 import {
   claimTicketInstruction,
   classifyEcvrfPurchaseError,
+  closeEcvrfTicketInstruction,
   encodeBuybackOffer,
   encodeEcvrfQuote,
   readEcvrfDraw,
+  readEcvrfProof,
+  restoreEcvrfProof,
   readFixedEcvrfAdmission,
   requestEcvrfInstructions,
   settleEcvrfInstruction,
@@ -16,6 +19,7 @@ import {
   verifyEcvrfDelivery,
   verifyEcvrfFinalizedAward,
   verifyEcvrfFinalizedDelivery,
+  verifyEcvrfProof,
   type EcvrfAdmission,
   type EcvrfCandidate,
   type EcvrfDelivery,
@@ -115,6 +119,9 @@ const builders = {
   },
   'ecvrf refund': async () => [
     await refundEcvrfInstruction(connection, publicKey('pool'), publicKey('receipt')),
+  ],
+  'ecvrf close': async () => [
+    await closeEcvrfTicketInstruction(connection, publicKey('receipt'), publicKey('buyer')),
   ],
   'ecvrf replay': async () => {
     const { admission, candidates, settlement } = args.ecvrf as {
@@ -228,6 +235,26 @@ const builders = {
     ];
   },
 };
+
+if (action === 'ecvrf capture proof' || action === 'ecvrf restore proof') {
+  const accountReadsUnavailable = new Connection(rpc.href, {
+    fetchMiddleware: (input, options, fetch) => {
+      const { method } = JSON.parse(String(options?.body));
+      assert.doesNotMatch(method, /Account/);
+      fetch(input, options);
+    },
+  });
+  assert(typeof args.purchaseSignature === 'string');
+  const expected = { ticket: publicKey('receipt'), purchaseSignature: args.purchaseSignature };
+  const options = { ...expected, closeSignature: args.closeSignature as string | undefined };
+  const proof =
+    action === 'ecvrf capture proof'
+      ? await readEcvrfProof(accountReadsUnavailable, options)
+      : await restoreEcvrfProof(accountReadsUnavailable, options);
+  assert.deepEqual(await verifyEcvrfProof(accountReadsUnavailable, proof, expected), { status: 'verified' });
+  console.log(JSON.stringify(proof));
+  process.exit(0);
+}
 
 assert.ok(Object.hasOwn(builders, action));
 const instructions = await builders[action as keyof typeof builders]();

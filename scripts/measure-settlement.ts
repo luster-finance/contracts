@@ -19,6 +19,7 @@ import {
   configureEcvrfInstruction,
   digest,
   encodeEcvrfQuote,
+  encodeTimedRequestId,
   initializeInventory,
   inventorySize,
   machineTicket,
@@ -353,14 +354,15 @@ async function measure(name: ConditionName, upstream: string, output: string) {
     for (let i = 0; i < purchases; i++) {
       // Spread the purchases evenly over the three seconds between two passes.
       await sleep((INTERVAL_MS * i) / purchases);
-      const requestId = randomBytes(16);
+      const expiresAt = Math.floor(Date.now() / 1_000) + 90;
+      const requestId = encodeTimedRequestId(expiresAt, randomBytes(8));
       const ticket = machineTicket(poolAddress, buyer.publicKey, requestId).toBase58();
       current = ticket;
       const quote = await encodeEcvrfQuote(direct, poolAddress, {
         buyer: buyer.publicKey,
         mint: nativeMint,
         amount: PRICE,
-        expiresAt: Math.floor(Date.now() / 1_000) + 90,
+        expiresAt,
         requestId,
       });
       const purchase = await requestEcvrfInstructions(direct, poolAddress, buyer.publicKey, requestId, {

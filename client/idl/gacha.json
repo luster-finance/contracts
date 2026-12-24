@@ -155,6 +155,71 @@
       "args": []
     },
     {
+      "name": "close_ecvrf_ticket",
+      "discriminator": [
+        34,
+        84,
+        235,
+        88,
+        14,
+        133,
+        50,
+        90
+      ],
+      "accounts": [
+        {
+          "name": "receipt",
+          "writable": true,
+          "relations": [
+            "record"
+          ]
+        },
+        {
+          "name": "record",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  99,
+                  118,
+                  114,
+                  102,
+                  45,
+                  114,
+                  101,
+                  99,
+                  111,
+                  114,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "receipt"
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyer",
+          "writable": true,
+          "relations": [
+            "receipt"
+          ]
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "configure_ecvrf",
       "discriminator": [
         36,
@@ -1404,6 +1469,19 @@
       ]
     },
     {
+      "name": "EcvrfTicketClosed",
+      "discriminator": [
+        215,
+        47,
+        7,
+        23,
+        191,
+        34,
+        106,
+        11
+      ]
+    },
+    {
       "name": "PaymentClaimed",
       "discriminator": [
         238,
@@ -1590,6 +1668,21 @@
       "code": 7020,
       "name": "EntropyUnavailable",
       "msg": "The admission slot hash is unavailable"
+    },
+    {
+      "code": 7021,
+      "name": "InvalidRequestId",
+      "msg": "The request ID does not encode the quote expiry"
+    },
+    {
+      "code": 7022,
+      "name": "QuoteTtlTooLong",
+      "msg": "The quote expires more than one hour from the current chain time"
+    },
+    {
+      "code": 7023,
+      "name": "CloseNotReady",
+      "msg": "The ticket is still within its closing grace period"
     }
   ],
   "types": [
@@ -2185,6 +2278,30 @@
                 32
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "EcvrfTicketClosed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "ticket_data",
+            "type": "bytes"
+          },
+          {
+            "name": "record_data",
+            "type": "bytes"
+          },
+          {
+            "name": "returned_lamports",
+            "type": "u64"
           }
         ]
       }

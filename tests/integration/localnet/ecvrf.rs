@@ -21,7 +21,7 @@ use mpl_core::{
 };
 use serde_json::{json, Value};
 use solana_ecvrf::{Proof, SecretKey};
-use solana_instruction::Instruction;
+use solana_instruction::{AccountMeta, Instruction};
 use solana_keypair::Keypair;
 use solana_sdk_ids::sysvar;
 use solana_signer::Signer;
@@ -30,6 +30,15 @@ use solana_system_interface::instruction::transfer;
 pub const PRICE: u64 = 120_000;
 const DEPLOYMENT: [u8; 32] = [97; 32];
 pub const KEY: SecretKey = SecretKey([79; 32]);
+
+fn via_cpi(mut instruction: Instruction) -> Instruction {
+    assert_eq!(instruction.program_id, DRAW);
+    instruction
+        .accounts
+        .push(AccountMeta::new_readonly(DRAW, false));
+    instruction.program_id = Pubkey::new_from_array([17; 32]);
+    instruction
+}
 
 mod invalid_points {
     include!("../../fixtures/ecvrf-invalid-points.rs");
@@ -64,6 +73,12 @@ pub struct Order {
     pub request: Vec<Instruction>,
 }
 
+/// The program ignores bytes after the arguments, so the indexer and the SDK must read such a call too.
+fn with_extra_byte(mut instruction: Instruction) -> Instruction {
+    instruction.data.push(0);
+    instruction
+}
+
 impl Order {
     pub fn new(
         net: &Localnet,
@@ -72,8 +87,53 @@ impl Order {
         signer: &Keypair,
         price: u64,
     ) -> Self {
+        Self::with_expiry(
+            net,
+            pool_key,
+            currency,
+            signer,
+            price,
+            chain_time(net, "confirmed") + 900,
+        )
+    }
+
+    pub fn with_expiry(
+        net: &Localnet,
+        pool_key: Pubkey,
+        currency: Currency,
+        signer: &Keypair,
+        price: u64,
+        expires_at: i64,
+    ) -> Self {
+        Self::with_prefix(
+            net, pool_key, currency, signer, price, expires_at, expires_at,
+        )
+    }
+
+    fn with_prefix(
+        net: &Localnet,
+        pool_key: Pubkey,
+        currency: Currency,
+        signer: &Keypair,
+        price: u64,
+        expires_at: i64,
+        prefix: i64,
+    ) -> Self {
+        let mut nonce = request_id();
+        nonce[..8].copy_from_slice(&prefix.to_le_bytes());
+        Self::with_nonce(net, pool_key, currency, signer, price, expires_at, nonce)
+    }
+
+    fn with_nonce(
+        net: &Localnet,
+        pool_key: Pubkey,
+        currency: Currency,
+        signer: &Keypair,
+        price: u64,
+        expires_at: i64,
+        nonce: [u8; 16],
+    ) -> Self {
         let fixed = pool_key == pool();
-        let nonce = request_id();
         let buyer = net.buyer();
         let receipt = ticket(pool_key, buyer, nonce);
         let record = ecvrf_record(receipt);
@@ -132,6 +192,7 @@ impl Order {
             price,
             receipt,
             binding[..16].try_into().unwrap(),
+            expires_at,
         );
         let bytes = quote.encode();
         let request = vec![
@@ -397,7 +458,7 @@ impl Order {
         )
     }
 
-    fn refund(&self, net: &Localnet, current: &Ticket) -> u64 {
+    fn refund(&self, net: &Localnet, current: &Ticket, cpi: bool) -> Tx {
         let refund = net.sdk(
             "ecvrf refund",
             json!({"receipt":self.receipt.to_string(),"pool":self.pool.to_string()}),
@@ -414,7 +475,12 @@ impl Order {
             );
         }
         net.wait_slot(current.deadline_slot);
-        let tx = net.send(&net.admin, &[], &refund);
+        let sent = if cpi {
+            vec![via_cpi(refund[0].clone())]
+        } else {
+            vec![with_extra_byte(refund[0].clone())]
+        };
+        let tx = net.send(&net.admin, &[], &sent);
         let tx = net.success(&tx.signature, "finalized");
         assert!(tx.slot >= current.deadline_slot);
         assert!(net.read::<Ticket>(self.receipt, "finalized").state == TicketState::Refunded);
@@ -434,39 +500,194 @@ impl Order {
             &self.watched(net),
         );
         tx.report("ECVRF timeout refund", json!({"receipt":self.receipt.to_string(),"rejected_replay":replay.signature, "record":self.record.to_string()}));
-        if self.currency.program().is_none() {
-            let balance = self.currency.balance(net, net.buyer(), "finalized");
-            let drain = net.send(
-                &net.admin,
-                &[&net.buyer],
-                &[transfer(&net.buyer(), &net.admin(), balance)],
-            );
-            net.success(&drain.signature, "finalized");
-            assert_eq!(net.accounts(&[net.buyer()], "finalized"), vec![None]);
-            let claim = claim_ix(net, self.pool, self.receipt, self.currency, net.buyer());
-            let attempt = net.submit(&net.admin, &[], &[claim]);
-            let rejected = net.transaction(&attempt, "finalized");
-            let buyer_index = rejected
-                .keys
-                .iter()
-                .position(|key| *key == net.buyer())
-                .unwrap();
-            assert_eq!(
-                rejected.meta["err"],
-                json!({"InsufficientFundsForRent":{"account_index":buyer_index}})
-            );
-            assert!(!net.read::<Ticket>(self.receipt, "finalized").claimed);
-            assert_eq!(net.accounts(&[net.buyer()], "finalized"), vec![None]);
-            let top_up = net.send(
-                &net.admin,
-                &[],
-                &[transfer(&net.admin(), &net.buyer(), balance)],
-            );
-            net.success(&top_up.signature, "finalized");
-        }
-        let claimed = claim(net, self.receipt, self.currency, &tx, true);
+        tx
+    }
+
+    /// A refund cannot reach a wallet without lamports. It arrives once the wallet holds some.
+    fn claim_after_top_up(&self, net: &Localnet, refunded: &Tx) {
+        let balance = self.currency.balance(net, net.buyer(), "finalized");
+        let drain = net.send(
+            &net.admin,
+            &[&net.buyer],
+            &[transfer(&net.buyer(), &net.admin(), balance)],
+        );
+        net.success(&drain.signature, "finalized");
+        assert_eq!(net.accounts(&[net.buyer()], "finalized"), vec![None]);
+        let direct = claim_ix(net, self.pool, self.receipt, self.currency, net.buyer());
+        let attempt = net.submit(&net.admin, &[], &[direct]);
+        let rejected = net.transaction(&attempt, "finalized");
+        let buyer_index = rejected
+            .keys
+            .iter()
+            .position(|key| *key == net.buyer())
+            .unwrap();
+        assert_eq!(
+            rejected.meta["err"],
+            json!({"InsufficientFundsForRent":{"account_index":buyer_index}})
+        );
+        assert!(!net.read::<Ticket>(self.receipt, "finalized").claimed);
+        assert_eq!(net.accounts(&[net.buyer()], "finalized"), vec![None]);
+        let top_up = net.send(
+            &net.admin,
+            &[],
+            &[transfer(&net.admin(), &net.buyer(), balance)],
+        );
+        net.success(&top_up.signature, "finalized");
+        let claimed = claim(net, self.receipt, self.currency, refunded, true);
         self.compare_sdk(net, &claimed);
-        tx.slot
+    }
+
+    fn capture_proof(&self, net: &Localnet, purchase_signature: &str) -> Vec<u8> {
+        net.sdk_output(
+            "ecvrf capture proof",
+            json!({"receipt":self.receipt.to_string(),"purchaseSignature":purchase_signature}),
+        )
+    }
+
+    fn close_ix(&self, net: &Localnet) -> Instruction {
+        ix(
+            DRAW,
+            accounts::CloseEcvrfTicket {
+                receipt: self.receipt,
+                record: self.record,
+                buyer: net.buyer(),
+                event_authority: pda(DRAW, &[b"__event_authority"]),
+                program: DRAW,
+            },
+            instruction::CloseEcvrfTicket {},
+        )
+    }
+
+    fn wait_closable(&self, net: &Localnet, ticket: &Ticket) {
+        let elapsed_slot = (ticket.deadline_slot + 257).max(
+            if ticket.state == TicketState::Won && ticket.buyback_amount > 0 {
+                ticket.buyback_until + 1
+            } else {
+                0
+            },
+        );
+        while net.slot() < elapsed_slot {
+            net.wait_slot((net.slot() + 120).min(elapsed_slot));
+        }
+        eventually("purchase quote expiry", || {
+            (chain_time(net, "confirmed") > self.quote.expires_at).then_some(())
+        });
+    }
+
+    /// Closes the ticket and repeats its purchase in one transaction. The pool must still have the
+    /// terms of the purchase, so that only the expiry stops the old quote.
+    fn reject_close_and_repeat(&self, net: &Localnet, janitor: &Keypair) {
+        self.wait_closable(net, &net.read(self.receipt, "confirmed"));
+        if self.currency.program().is_some() {
+            self.currency.create_ata(net, self.receipt);
+        }
+        let refused = net.reject(
+            janitor,
+            &[&net.buyer],
+            &[&[self.close_ix(net)], &self.request[..]].concat(),
+            3,
+            payments::DrawError::QuoteExpired.into(),
+            &self.watched(net),
+        );
+        refused.report(
+            "close and repeated purchase rejected",
+            json!({"receipt":self.receipt.to_string(),"error":"QuoteExpired"}),
+        );
+    }
+
+    fn close(
+        &self,
+        net: &Localnet,
+        janitor: &Keypair,
+        proof: &[u8],
+        cpi: bool,
+        claim_refund: bool,
+    ) {
+        let receipt = self.receipt.to_string();
+        let ticket: Ticket = net.read(self.receipt, "confirmed");
+        let rent = [self.receipt, self.record]
+            .iter()
+            .map(|&address| net.rent(net.account(address, "finalized").data.len()))
+            .sum::<u64>();
+        let close = self.close_ix(net);
+        let mut instructions = net.sdk(
+            "ecvrf close",
+            json!({"receipt":receipt,"buyer":net.buyer().to_string()}),
+            std::slice::from_ref(&close),
+        );
+        self.wait_closable(net, &ticket);
+        let principal = if claim_refund {
+            assert!(ticket.state == TicketState::Refunded && !ticket.claimed);
+            assert_eq!(Currency::Sol.balance(net, net.buyer(), "finalized"), 0);
+            let claim = claim_ix(net, self.pool, self.receipt, self.currency, net.buyer());
+            let failed = net.submit(janitor, &[], std::slice::from_ref(&claim));
+            let failed = net.transaction(&failed, "finalized");
+            assert_eq!(
+                failed.meta["err"],
+                json!({"InsufficientFundsForRent":{"account_index":failed.keys.iter().position(|&key| key == net.buyer()).unwrap()}})
+            );
+            failed.report(
+                "zero-balance claim rejected",
+                json!({"error":failed.meta["err"]}),
+            );
+            instructions.insert(0, claim);
+            ticket.amount
+        } else {
+            assert!(ticket.claimed);
+            0
+        };
+        instructions = if cpi {
+            instructions.into_iter().map(via_cpi).collect()
+        } else {
+            instructions.into_iter().map(with_extra_byte).collect()
+        };
+        let before = Currency::Sol.balance(net, net.buyer(), "finalized");
+        let tx = net.send(janitor, &[], &instructions);
+        let tx = net.success(&tx.signature, "finalized");
+        let after = Currency::Sol.balance(net, net.buyer(), "finalized");
+        assert_eq!(after - before, rent + principal);
+        assert_eq!(tx.sol_delta(net.buyer()), (rent + principal) as i64);
+        assert_eq!(
+            net.accounts(&[self.receipt, self.record], "finalized"),
+            vec![None, None]
+        );
+        let mut draw = net.snapshot(&format!("/draws/{receipt}"), tx.slot, |row| {
+            row["close"]["signature"] == tx.signature
+        });
+        assert_eq!(draw["close"]["returnedLamports"], rent.to_string());
+        assert_eq!(draw["close"]["slot"], tx.slot);
+        if self.pool == pool() {
+            draw.as_object_mut().unwrap().remove("close");
+            self.compare_sdk(net, &draw);
+        }
+        let restored = net.sdk_output(
+            "ecvrf restore proof",
+            json!({"receipt":receipt,"closeSignature":tx.signature,"purchaseSignature":draw["ecvrf"]["admission"]["signature"]}),
+        );
+        assert_eq!(restored, proof);
+        let gacha_compute = format!("Program {DRAW} consumed ");
+        let close_units = tx.meta["logMessages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|line| {
+                line.as_str()?
+                    .strip_prefix(&gacha_compute)?
+                    .split_once(' ')?
+                    .0
+                    .parse::<u64>()
+                    .ok()
+            })
+            .unwrap();
+        tx.report(
+            "ECVRF close and proof",
+            json!({
+                "receipt":receipt,"cpi":cpi,"rent":rent,"principal":principal,
+                "buyer_before":before,"buyer_after":after,"close_units":close_units,
+                "transaction_units":tx.meta["computeUnitsConsumed"],
+            }),
+        );
     }
 }
 
@@ -537,6 +758,37 @@ fn fixed_admission(net: &Localnet, stage: &str, slot: u64, remaining: u32, block
     );
 }
 
+/// Admission includes the second of the expiry. A close needs a later second.
+fn quote_expiry_is_inclusive(net: &Localnet) {
+    let expired =
+        json!({"InstructionError":[2,{"Custom":u32::from(payments::DrawError::QuoteExpired)}]});
+    // The chain clock can skip a second, so another quote may be needed to see both.
+    for _ in 0..5 {
+        let expires_at = chain_time(net, "confirmed") + 4;
+        let order = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, expires_at);
+        let (mut last_second, mut next_second) = (false, false);
+        loop {
+            let (now, error) = net.simulated_at(&net.buyer, &order.request);
+            if now <= expires_at {
+                assert_eq!(error, Value::Null, "at {now}, expiry {expires_at}");
+            } else {
+                assert_eq!(error, expired, "at {now}, expiry {expires_at}");
+            }
+            last_second |= now == expires_at;
+            next_second |= now == expires_at + 1;
+            if now > expires_at {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if last_second && next_second {
+            println!("Quote accepted at its expiry {expires_at} and rejected one second later");
+            return;
+        }
+    }
+    panic!("the chain clock skipped every quote expiry");
+}
+
 fn reject_changed_quotes(net: &Localnet, currency: Currency) {
     use payments::DrawError::*;
     let order = Order::new(net, pool(), currency, &net.admin, PRICE);
@@ -561,6 +813,51 @@ fn reject_changed_quotes(net: &Localnet, currency: Currency) {
             &order.watched(net),
         );
     }
+    let bytes = quote.encode();
+    let short_quote = bytes[..151].to_vec();
+    let mut short_request = order.request[1].clone();
+    short_request.data = instruction::RequestEcvrf {
+        pool_key: order.pool,
+        request_id: order.nonce,
+        quote: short_quote.clone(),
+    }
+    .data();
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &[signed(&net.admin, &short_quote), short_request],
+        2,
+        MalformedQuote.into(),
+        &order.watched(net),
+    );
+    let wrong_expiry = Quote {
+        expires_at: quote.expires_at + 1,
+        ..quote
+    };
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &order.requote(net, wrong_expiry),
+        2,
+        InventoryError::InvalidRequestId.into(),
+        &order.watched(net),
+    );
+    let long_quote = Order::with_expiry(
+        net,
+        pool(),
+        currency,
+        &net.admin,
+        PRICE,
+        chain_time(net, "confirmed") + 3_660,
+    );
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &long_quote.request,
+        2,
+        InventoryError::QuoteTtlTooLong.into(),
+        &long_quote.watched(net),
+    );
     // Escrow must return exactly what it collected, so a transfer-fee mint is refused.
     let fee_token = mint(net, spl_token_2022_interface::ID, true);
     let order = Order::new(net, pool(), fee_token, &net.admin, PRICE);
@@ -738,10 +1035,12 @@ pub fn run(net: &Localnet) {
         &wrong_price.watched(net),
     );
     reject_changed_quotes(net, token);
+    quote_expiry_is_inclusive(net);
 
-    let fixed = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
-    let duplicate = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
-    let weighted = Order::new(net, machine, token, &net.admin, PRICE);
+    let expiry = chain_time(net, "confirmed") + 85;
+    let fixed = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, expiry);
+    let duplicate = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, expiry);
+    let weighted = Order::with_expiry(net, machine, token, &net.admin, PRICE, expiry);
     let built = [fixed.build(net), duplicate.build(net), weighted.build(net)];
     let fixed_sig = net.submit(&net.buyer, &[], &built[0]);
     let competing_sig = net.submit(&net.buyer, &[], &built[1]);
@@ -754,6 +1053,7 @@ pub fn run(net: &Localnet) {
         (duplicate, second, fixed, first)
     };
     assert!(fixed_tx.meta["err"].is_null());
+    assert_eq!(integer(&fixed_tx.meta["fee"]), 10_000);
     assert_eq!(
         rejected.meta["err"],
         json!({"InstructionError":[2,{"Custom":u32::from(InventoryError::WaitForHead)}]})
@@ -893,6 +1193,8 @@ pub fn run(net: &Localnet) {
         (w_proof, w_output),
     );
     net.sdk("ecvrf delivery", json!({"payer":net.admin().to_string(), "receipt":fixed.receipt.to_string(), "proof":hex(&f_proof.0)}), &[]);
+    let fixed_proof = fixed.capture_proof(net, &fixed_tx.signature);
+    let weighted_proof = weighted.capture_proof(net, &weighted_sig);
     let rotate_treasury = |treasury| {
         let update = ix(
             payments::ID,
@@ -921,9 +1223,11 @@ pub fn run(net: &Localnet) {
         net.read::<Ticket>(weighted.receipt, "finalized").position,
         50_000,
     );
+    let won = [(fixed, fixed_proof), (weighted, weighted_proof)];
 
-    let fixed = Order::new(net, pool(), Currency::Sol, &net.admin, PRICE);
-    let weighted = Order::new(net, machine, token22, &net.admin, PRICE);
+    let expiry = chain_time(net, "confirmed") + 85;
+    let fixed = Order::with_expiry(net, pool(), Currency::Sol, &net.admin, PRICE, expiry);
+    let weighted = Order::with_expiry(net, machine, token22, &net.admin, PRICE, expiry);
     let f_request = net.submit(&net.buyer, &[], &fixed.build(net));
     let w_request = net.submit(&net.buyer, &[], &weighted.build(net));
     let f = fixed.admitted(net, &net.success(&f_request, "finalized"));
@@ -970,9 +1274,13 @@ pub fn run(net: &Localnet) {
         InventoryError::InvalidState.into(),
         &fixed.watched(net),
     );
-    let refunded = fixed.refund(net, &f);
-    fixed_admission(net, "after ECVRF timeout refund", refunded, 99, false);
-    weighted.refund(net, &w);
+    let refunded = fixed.refund(net, &f, true);
+    let refunded_proof = fixed.capture_proof(net, &f_request);
+    fixed_admission(net, "after ECVRF timeout refund", refunded.slot, 99, false);
+    let token_refund = weighted.refund(net, &w, false);
+    let token_proof = weighted.capture_proof(net, &w_request);
+    let claimed = claim(net, weighted.receipt, token22, &token_refund, true);
+    weighted.compare_sdk(net, &claimed);
     assert_eq!(net.owner(selected.0, "finalized"), pool());
     assert_eq!(net.read::<Machine>(machine, "finalized").pending, None);
     deliver_collection_prize(net, token);
@@ -983,12 +1291,88 @@ pub fn run(net: &Localnet) {
     assert_ne!(replacement.receipt, fixed.receipt);
     replacement.admitted(net, &purchase);
     let previous: Ticket = net.read(fixed.receipt, "finalized");
-    assert!(previous.state == TicketState::Refunded && previous.claimed);
+    assert!(previous.state == TicketState::Refunded && !previous.claimed);
     fixed_admission(
         net,
         "purchase after timeout refund",
         purchase.slot,
         99,
         true,
+    );
+
+    let janitor = Keypair::new();
+    let transfer =
+        |from, to, lamports| solana_system_interface::instruction::transfer(&from, &to, lamports);
+    net.send(
+        &net.admin,
+        &[],
+        &[transfer(net.admin(), janitor.pubkey(), 50_000_000)],
+    );
+    for (order, proof) in &won {
+        order.close(net, &janitor, proof, false, false);
+    }
+    weighted.reject_close_and_repeat(net, &janitor);
+    weighted.close(net, &janitor, &token_proof, false, false);
+
+    let closed_order = &won[1].0;
+    let renewed = Order::with_nonce(
+        net,
+        closed_order.pool,
+        closed_order.currency,
+        &net.admin,
+        PRICE,
+        chain_time(net, "confirmed") + 60,
+        closed_order.nonce,
+    );
+    assert_eq!(renewed.receipt, closed_order.receipt);
+    assert_eq!(renewed.record, closed_order.record);
+    assert_eq!(
+        net.accounts(&[renewed.receipt, renewed.record], "confirmed"),
+        vec![None, None]
+    );
+    let refused = net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &renewed.request,
+        2,
+        InventoryError::InvalidRequestId.into(),
+        &renewed.watched(net),
+    );
+    refused.report(
+        "renewed quote for closed request rejected",
+        json!({"error":"InvalidRequestId"}),
+    );
+    // A closed pre-update ticket leaves the same empty addresses. Its ID can start with a negative time.
+    let expiry = chain_time(net, "confirmed") + 60;
+    let negative = Order::with_prefix(net, machine, token, &net.admin, PRICE, expiry, -1);
+    assert_eq!(
+        net.accounts(&[negative.receipt, negative.record], "confirmed"),
+        vec![None, None]
+    );
+    net.reject(
+        &net.admin,
+        &[&net.buyer],
+        &negative.request,
+        2,
+        InventoryError::InvalidRequestId.into(),
+        &negative.watched(net),
+    );
+
+    let ticket: Ticket = net.read(replacement.receipt, "confirmed");
+    let refunded = replacement.refund(net, &ticket, false);
+    replacement.claim_after_top_up(net, &refunded);
+
+    let buyer_balance = Currency::Sol.balance(net, net.buyer(), "confirmed");
+    let drained = net.send(
+        &net.admin,
+        &[&net.buyer],
+        &[transfer(net.buyer(), net.admin(), buyer_balance)],
+    );
+    net.success(&drained.signature, "finalized");
+    fixed.close(net, &janitor, &refunded_proof, true, true);
+    net.send(
+        &net.admin,
+        &[],
+        &[transfer(net.admin(), net.buyer(), buyer_balance)],
     );
 }
