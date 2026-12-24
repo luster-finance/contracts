@@ -157,13 +157,13 @@ echo "$new_sha"
 ### 4. Stop purchases and wait
 
 1. Stop the quotes of web with the stop procedure of the person who releases web.
-2. Set `MANUAL_STOP` to `1` in the settlement worker and deploy it, as in [its guide](SETTLER.md#automatic-stop-and-resume).
-3. Continue only when web issues no quote and the worker itself shows the manual stop: `manual-stop` is in its log, or `manualStopSince` in its state file has a time. Read the file with `bunx wrangler r2 object get luster-ecvrf-checks/settler-state/EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG/GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6/FsgT28siLi3KPdoowNciQfgfVtBXXs9QV3n6xmxVXUMw.json --remote --file settler-state.json`. The public `status` is not enough, because it also answers `stopped` to everyone while web issues quotes to testers only.
+2. Note the time with `date +%s`. Directly after that, set `MANUAL_STOP` to `1` in the settlement worker and deploy it, as in [its guide](SETTLER.md#automatic-stop-and-resume).
+3. Continue only when web issues no quote and the worker itself shows the manual stop: after the noted time, `manual-stop` is in its log, or `manualStopSince` in its state file is later than that time. An older entry belongs to an earlier stop. The log must also show no `manual-stop-ended` after it. If a manual stop was already active before the deployment, the worker keeps its older time and logs nothing new. Then empty `MANUAL_STOP`, deploy, wait for `manual-stop-ended` and repeat item 2. Read the file with `bunx wrangler r2 object get luster-ecvrf-checks/settler-state/EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG/GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6/FsgT28siLi3KPdoowNciQfgfVtBXXs9QV3n6xmxVXUMw.json --remote --file settler-state.json`. The public `status` is not enough, because it also answers `stopped` to everyone while web issues quotes to testers only.
 
-The worker accepts no quote that expires more than 120 seconds ahead, so this is an upper bound for the newest one:
+The worker accepts no quote that expires more than 120 seconds ahead, so this is an upper bound for the newest one. The other 60 seconds are a margin, because a local clock that is behind the clock of the worker would end the wait too early.
 
 ```sh
-last_expiry=$(($(date +%s) + 120))
+last_expiry=$(($(date +%s) + 120 + 60))
 until bun scripts/check-upgrade-ready.ts "$last_expiry"; do sleep 10; done
 ```
 
@@ -189,12 +189,33 @@ echo "$upgrade_slot"
 
 `Verified upgrade` gives the slot and the returned lamports (`spill`), and `Upgrade signature` the transaction. `upgrade_slot` is the last value of the line `Verified at finalized`, and the count below starts there. If `upgrade` was interrupted, repeat the block. When the program already has the build, it sends nothing.
 
+If the answer to `upgrade` was lost, the repeated command prints `Upgrade signature unknown` and no returned lamports. Read both from the finalized history. This needs no key and sends nothing:
+
+```sh
+bun --env-file=/dev/null -e "
+import { Connection, PublicKey } from '@solana/web3.js';
+import clusters from './client/clusters.json';
+const [buffer, slot] = process.argv.slice(1);
+const connection = new Connection(clusters.devnet.rpc, 'finalized');
+const history = await connection.getSignaturesForAddress(new PublicKey(buffer));
+const landed = history.filter((entry) => entry.err === null && entry.slot === Number(slot));
+if (landed.length !== 1) throw new Error('Found ' + landed.length + ' transactions of the buffer in this slot');
+const [{ signature }] = landed;
+const transaction = await connection.getTransaction(signature, { maxSupportedTransactionVersion: 0 });
+if (!transaction?.meta) throw new Error('The RPC did not return ' + signature);
+const { preBalances, postBalances, fee } = transaction.meta;
+console.log({ signature, slot, returned: postBalances[0] - preBalances[0] + fee });
+" "$(solana-keygen pubkey "$GACHA_BUFFER")" "$upgrade_slot"
+```
+
+The upgrade uses up the buffer, so it is the transaction of the buffer in `upgrade_slot`. `returned` is what the admin received, without the fee, and equals `spill`. For the recovery build, use the slot that its `verify` prints instead of `$upgrade_slot`.
+
 If the upgrade cannot be completed, [recover the buffer](#recover-an-unfinished-buffer).
 
 ### 6. Test, close and count
 
 1. Empty `MANUAL_STOP` and deploy the worker, as in [its guide](SETTLER.md#automatic-stop-and-resume). Its log must show `manual-stop-ended`.
-2. Let the person who releases web resume quotes for the tester's wallet only. Everyone else still gets none. `curl -H "x-draw-buyer: <public address of the tester>" https://testnet.luster.finance/api/gacha/status` must answer `open`. Without the header it answers `stopped` until purchases resume for everyone.
+2. Let the person who releases web resume quotes for the tester's wallet only. Everyone else still gets none. `curl -H "x-draw-buyer: <public address of the tester>" https://testnet.luster.finance/api/gacha/status` must answer `open`. Without the header it answers `stopped` until purchases resume for everyone. The header changes the answer only after [web #125](https://github.com/luster-finance/web/pull/125) is released. An earlier web answers everyone the same, so its answer does not confirm this step.
 3. Make the test purchases and confirm a win and a refund. The refund uses [the refund drill](SETTLER.md#refund-drill), which also stops the pool. After the refund is paid, empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and deploy the worker, as in [Automatic stop and resume](SETTLER.md#automatic-stop-and-resume). The same command with the header must answer `open` again.
 4. Set `CLOSE_TICKETS` to `allowlist` and `CLOSE_TICKET_PURCHASES` to the signatures of these purchases, and deploy the worker, as in [stage 2 of the returns](SETTLER.md#turn-on-the-returns). Confirm that both accounts of each ticket are closed.
 
@@ -208,7 +229,7 @@ bun scripts/count-ecvrf-closures.ts "$upgrade_slot"
 
 `count` is the number of closed tickets. Repeat the last command until it is at least the number of test purchases. A close appears only after it is finalized.
 
-The command exits with status 2 if a transaction is unreadable or if the history has no transaction in `upgrade_slot`, because the upgrade itself is in that slot. Then the count is not usable. Repeat it with another RPC.
+The command exits with status 2 if the RPC does not serve Devnet, if a transaction is unreadable or if the history has no transaction in `upgrade_slot`, because the upgrade itself is in that slot. Then the count is not usable. Repeat it with another RPC.
 
 Resume purchases for everyone and set `CLOSE_TICKETS` to `all` only in [stage 3 of the returns](SETTLER.md#turn-on-the-returns). From then on `status` must answer `open` without the header.
 

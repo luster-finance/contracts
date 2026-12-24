@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { join } from 'node:path';
 import type { Connection } from '@solana/web3.js';
+import clusters from '../client/clusters.json' with { type: 'json' };
 import { countEcvrfClosures } from './count-ecvrf-closures.ts';
 
 test('the closure counter walks back beyond 1,000 signatures', async () => {
@@ -33,7 +34,11 @@ test('the closure counter walks back beyond 1,000 signatures', async () => {
   expect(cursors).toEqual([undefined, 'entry-999']);
 });
 
-async function runCounter(firstAvailableBlock: number, slots = [9, 5]) {
+async function runCounter(
+  firstAvailableBlock: number,
+  slots = [9, 5],
+  { genesis = clusters.devnet.genesisHash as string | null, hostname = '127.0.0.1' } = {},
+) {
   const methods: string[] = [];
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -42,6 +47,7 @@ async function runCounter(firstAvailableBlock: number, slots = [9, 5]) {
       const { id, method } = (await request.json()) as { id: string; method: string };
       methods.push(method);
       const answers: Record<string, unknown> = {
+        getGenesisHash: genesis,
         getSlot: 10,
         getFirstAvailableBlock: firstAvailableBlock,
         getSignaturesForAddress: slots.map((slot) => ({
@@ -57,10 +63,12 @@ async function runCounter(firstAvailableBlock: number, slots = [9, 5]) {
       return Response.json({ jsonrpc: '2.0', id, result: answers[method] });
     },
   });
+  const endpoint = new URL(server.url);
+  endpoint.hostname = hostname;
   try {
     const script = join(import.meta.dirname, 'count-ecvrf-closures.ts');
     const child = Bun.spawn([process.execPath, '--env-file=/dev/null', script, '5'], {
-      env: { PATH: process.env.PATH, GACHA_READ_RPC: server.url.href },
+      env: { PATH: process.env.PATH, GACHA_READ_RPC: endpoint.href },
       stdout: 'pipe',
       stderr: 'pipe',
     });
@@ -79,7 +87,7 @@ test('the closure counter exits 2 if the start slot has been pruned', async () =
   const result = await runCounter(6);
   expect(result.code).toBe(2);
   expect(result.stdout).toBe('');
-  expect(result.methods).toEqual(['getSlot', 'getFirstAvailableBlock']);
+  expect(result.methods).toEqual(['getGenesisHash', 'getSlot', 'getFirstAvailableBlock']);
   expect(result.stderr.trim()).toBe('Could not read the requested finalized history');
 });
 
@@ -93,6 +101,7 @@ test('the closure counter exits 2 and reports unreadable transactions', async ()
     unreadableTransactions: 1,
   });
   expect(result.methods).toEqual([
+    'getGenesisHash',
     'getSlot',
     'getFirstAvailableBlock',
     'getSignaturesForAddress',
@@ -118,4 +127,22 @@ test.each([
   const result = await runCounter(4, slots);
   expect(result.code).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject({ count: 0, unreadableTransactions: 0 });
+});
+
+test.each([
+  ['serves another cluster', clusters.testnet.genesisHash, 'The RPC does not serve Devnet'],
+  ['does not return a genesis hash', null, 'Could not read the requested finalized history'],
+])('the closure counter exits 2 without reading if the RPC %s', async (_, genesis, message) => {
+  // Any other name than 127.0.0.1 counts as a remote RPC.
+  const result = await runCounter(4, [8, 5], { genesis, hostname: 'localhost' });
+  expect(result.code).toBe(2);
+  expect(result.stdout).toBe('');
+  expect(result.methods).toEqual(['getGenesisHash']);
+  expect(result.stderr.trim()).toBe(message);
+});
+
+test('the closure counter reads a remote Devnet RPC and a local validator', async () => {
+  const devnet = await runCounter(4, [8, 5], { hostname: 'localhost' });
+  const local = await runCounter(4, [8, 5], { genesis: 'local' });
+  expect([devnet.code, local.code]).toEqual([0, 0]);
 });
