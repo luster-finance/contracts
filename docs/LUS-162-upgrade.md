@@ -155,6 +155,8 @@ bun scripts/count-ecvrf-closures.ts "$upgrade_slot"
 
 `count` is the number of closed tickets. The command exits with status 2 if a transaction is unreadable or if the history does not reach `upgrade_slot`, because the upgrade itself is in that slot. Then the count is not usable. Repeat it with another RPC.
 
+At the end, add the new build to the [deployment record](LUS-97-devnet-deployment.md#6-record-the-deployment) and keep the rows of the previous one: the commit, both hashes and sizes, the upgrade signature, `upgrade_slot`, the upgrade authority and the returned lamports. The hash `d499659a…` in that record then no longer describes the running program.
+
 ## Recover an unfinished buffer
 
 An unfinished buffer holds about 1.47 SOL. Recover it before you create another one, because two buffers exceed the limit. This also works after the ELF was rebuilt or discarded. `GACHA_BUFFER` must still select the key of that buffer:
