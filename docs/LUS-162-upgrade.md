@@ -30,7 +30,7 @@ Continue only when all three are deployed and checked. The new program refuses a
 | Deployed | Check |
 | --- | --- |
 | The indexer, built from the approved commit ([step 5](INDEXING.md#cursor-recovery-and-rollout)) | `GET /health` of the indexer returns 200, and its service runs that commit. An older indexer stops at the first closed ticket. |
-| The settlement worker with the returns, and `CLOSE_TICKETS` at `off` ([stage 1](SETTLER.md#turn-on-the-returns)) | `curl https://testnet.luster.finance/api/gacha/status` answers `open`, and the log shows no `invalid-setting` after the next cron run. An older worker cannot read a closed ticket and stops accepting purchases. |
+| The settlement worker with the returns, and `CLOSE_TICKETS` at `off` ([stage 1](SETTLER.md#turn-on-the-returns)) | `status` answers `open`, read [as a tester](SETTLER.md#automatic-stop-and-resume) while web issues quotes to testers only. The log shows no `invalid-setting` after the next cron run. An older worker cannot read a closed ticket and stops accepting purchases. |
 | Web with the new request IDs | Make one purchase on the deployed web and enter its ticket address below. `timed` must be `true`. With an older web every purchase fails with `InvalidRequestId` after the upgrade. |
 
 ```sh
@@ -158,7 +158,7 @@ echo "$new_sha"
 
 1. Stop the quotes of web with the stop procedure of the person who releases web.
 2. Set `MANUAL_STOP` to `1` in the settlement worker and deploy it, as in [its guide](SETTLER.md#automatic-stop-and-resume).
-3. Continue only when web issues no quote and `curl https://testnet.luster.finance/api/gacha/status` answers `stopped`. If the pool was stopped before, look for `manual-stop` in the log instead.
+3. Continue only when web issues no quote and the worker itself shows the manual stop: `manual-stop` is in its log, or `manualStopSince` in its state file has a time. Read the file with `bunx wrangler r2 object get luster-ecvrf-checks/settler-state/EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG/GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6/FsgT28siLi3KPdoowNciQfgfVtBXXs9QV3n6xmxVXUMw.json --remote --file settler-state.json`. The public `status` is not enough, because it also answers `stopped` to everyone while web issues quotes to testers only.
 
 The worker accepts no quote that expires more than 120 seconds ahead, so this is an upper bound for the newest one:
 
@@ -193,9 +193,9 @@ If the upgrade cannot be completed, [recover the buffer](#recover-an-unfinished-
 
 ### 6. Test, close and count
 
-1. Empty `MANUAL_STOP` and deploy the worker, as in [its guide](SETTLER.md#automatic-stop-and-resume). `status` must answer `open`.
-2. Let the person who releases web resume quotes for the tester's wallet only. Everyone else still gets none.
-3. Make the test purchases and confirm a win and a refund. The refund uses [the refund drill](SETTLER.md#refund-drill), which also stops the pool. After the refund is paid, empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and deploy the worker, as in [Automatic stop and resume](SETTLER.md#automatic-stop-and-resume). `status` must answer `open` again.
+1. Empty `MANUAL_STOP` and deploy the worker, as in [its guide](SETTLER.md#automatic-stop-and-resume). Its log must show `manual-stop-ended`.
+2. Let the person who releases web resume quotes for the tester's wallet only. Everyone else still gets none. `curl -H "x-draw-buyer: <public address of the tester>" https://testnet.luster.finance/api/gacha/status` must answer `open`. Without the header it answers `stopped` until purchases resume for everyone.
+3. Make the test purchases and confirm a win and a refund. The refund uses [the refund drill](SETTLER.md#refund-drill), which also stops the pool. After the refund is paid, empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and deploy the worker, as in [Automatic stop and resume](SETTLER.md#automatic-stop-and-resume). The same command with the header must answer `open` again.
 4. Set `CLOSE_TICKETS` to `allowlist` and `CLOSE_TICKET_PURCHASES` to the signatures of these purchases, and deploy the worker, as in [stage 2 of the returns](SETTLER.md#turn-on-the-returns). Confirm that both accounts of each ticket are closed.
 
 Then count the finalized closures since the upgrade. Use an RPC with the full history. Its URL can contain a key, so it is not shown while you enter it:
@@ -210,7 +210,7 @@ bun scripts/count-ecvrf-closures.ts "$upgrade_slot"
 
 The command exits with status 2 if a transaction is unreadable or if the history has no transaction in `upgrade_slot`, because the upgrade itself is in that slot. Then the count is not usable. Repeat it with another RPC.
 
-Resume purchases for everyone and set `CLOSE_TICKETS` to `all` only in [stage 3 of the returns](SETTLER.md#turn-on-the-returns).
+Resume purchases for everyone and set `CLOSE_TICKETS` to `all` only in [stage 3 of the returns](SETTLER.md#turn-on-the-returns). From then on `status` must answer `open` without the header.
 
 At the end, add the new build to the [deployment record](LUS-97-devnet-deployment.md#6-record-the-deployment) and keep the rows of the previous one: the commit, both hashes and sizes, the upgrade signature, `upgrade_slot`, the upgrade authority and the returned lamports. The hash `d499659a…` in that record then no longer describes the running program.
 
