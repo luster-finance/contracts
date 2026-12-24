@@ -32,20 +32,23 @@ These modules carry a fixed purchase paid in SOL to its delivery, or to its refu
 | [ecvrf-settler.ts](../scripts/ecvrf-settler.ts) | Interfaces for storage and the chain. Saves each signed transaction before its first send and repeats the same bytes. |
 | [ecvrf-relayer.ts](../scripts/ecvrf-relayer.ts) | web3.js, SDK, prover and fee payer behind those interfaces. Replaces RPC errors with fixed words, because they can contain the RPC URL. |
 | [ecvrf-check.ts](../scripts/ecvrf-check.ts) | One public record per draw with the slot hash from each RPC. A failed or different second RPC never delays a settlement. |
+| [ecvrf-proofs.ts](../scripts/ecvrf-proofs.ts) | The public proof of a finished draw, from the SDK's readers. Every read of a draw goes through it. |
+| [ecvrf-returner.ts](../scripts/ecvrf-returner.ts) | Closes finished tickets, which returns their rent to the buyers, and makes missing proofs. It has its own requests and stops nothing. |
 | [ecvrf-watch.ts](../scripts/ecvrf-watch.ts) | When to run a pass, and when a pool can stop being watched. |
 | [settler/api.ts](../settler/api.ts) | Types of the Service Binding. Web copies this file. |
 | [settler/service.ts](../settler/service.ts), [guard.ts](../settler/guard.ts) | Reservations, automatic stops and resuming, without a Cloudflare API. |
 | [settler/feed.ts](../settler/feed.ts), [feed-socket.ts](../settler/feed-socket.ts) | WebSocket subscription to the pool, used after many unused reservations. |
 | [settler/store.ts](../settler/store.ts), [checks.ts](../settler/checks.ts) | SQLite state of the Durable Object, and the public files in R2. |
 | [settler/pool.ts](../settler/pool.ts), [worker.ts](../settler/worker.ts) | Durable Object and Worker entry points. |
-| [settler-secrets.ts](../scripts/settler-secrets.ts), [verify-prover-check.ts](../scripts/verify-prover-check.ts), [verify-rpc-history.ts](../scripts/verify-rpc-history.ts), [verify-rpc-feed.ts](../scripts/verify-rpc-feed.ts) | Store the worker's secrets without showing them, and check the stored seed, every read of the RPC and its WebSocket. |
+| [settler-secrets.ts](../scripts/settler-secrets.ts), [verify-prover-check.ts](../scripts/verify-prover-check.ts), [verify-rpc-history.ts](../scripts/verify-rpc-history.ts), [verify-rpc-feed.ts](../scripts/verify-rpc-feed.ts), [check-old-proofs.ts](../scripts/check-old-proofs.ts) | Store the worker's secrets without showing them, and check the stored seed, every read of the RPC, its WebSocket and the proofs of old draws. |
+| [settler/fake-chain.ts](../settler/fake-chain.ts), [pool-host.ts](../settler/pool-host.ts) | For tests: a chain that executes the recorded purchase, and the Durable Object in the test's own process with simulated time. |
 | [build-sbf.sh](../scripts/build-sbf.sh) | Fail a program build that reports a function over the SBF stack frame limit. `cargo build-sbf` only prints it. |
 | [require-agave.sh](../scripts/require-agave.sh), [wait-programs.ts](../scripts/wait-programs.ts) | Stop a localnet run early on a wrong validator version or a program that cannot be called. |
 | [measure-settlement.ts](../scripts/measure-settlement.ts) | Slots from purchase to settlement under faults on a local validator. |
 | [send-fresh.ts](../scripts/send-fresh.ts), [core-usage.ts](../scripts/core-usage.ts), [warm-up.ts](../scripts/warm-up.ts) | Purchases of that measurement with a blockhash of their own, how busy each core was, and the time before the first purchase under load. |
 | [settlement-slots/](settlement-slots/archive.json) | Results of its three runs as they were uploaded. |
 
-A new transaction is built only after preflight explicitly fails, after a landed failure, or after the previous transaction expires, and only while the finalized ticket still needs it. A timeout or a lost reply repeats the saved transaction. From a finalized block at the deadline on, `refund_ecvrf` and then `claim_payment` are sent as separate transactions.
+A new transaction is built only after preflight explicitly fails, after a landed failure, or after the previous transaction expires, and only while the finalized ticket still needs it. A timeout or a lost reply repeats the saved transaction. From a finalized block at the deadline on, `refund_ecvrf` and then `claim_payment` are sent as separate transactions. A finished ticket is closed later in a transaction of its own or with up to six others, which can also hold the claim of a win.
 
 `maxRebuildsAfterLanding` bounds the fees of one ticket. With a limit of `n`, a base fee of 5,000 lamports and a priority fee of `p`, one ticket costs at most `3 × (n + 1) × (5,000 + p)` lamports before an operator resumes it.
 
