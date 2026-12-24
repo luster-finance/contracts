@@ -1,16 +1,18 @@
 import process from 'node:process';
 
 const checks = {
-  hookConfig: ['lefthook', 'validate'],
-  hookTests: ['bun', 'test', 'scripts/check-push.test.ts'],
-  types: ['bun', 'run', 'typecheck'],
-  generated: ['bun', 'scripts/emit-clients.ts', '--check'],
-  sdk: ['bun', 'test', 'tests/unit'],
-  indexer: ['bun', 'test', 'indexer'],
-  scripts: ['bun', 'test', 'scripts'],
-  settler: ['bun', 'test', 'settler'],
-  rust: ['cargo', 'test', '--workspace', '--locked'],
-  integration: ['cargo', 'fmt', '--manifest-path', 'tests/integration/Cargo.toml', '--check'],
+  install: 'bun install --frozen-lockfile --ignore-scripts',
+  hookConfig: 'lefthook validate',
+  hookTests: 'bun test scripts/check-push.test.ts',
+  types: 'bun run typecheck',
+  generated: 'bun scripts/emit-clients.ts --check',
+  sdk: 'bun test tests/unit',
+  indexer: 'bun test indexer',
+  scripts: 'bun test scripts',
+  settler: 'bun test settler',
+  rust: 'cargo test --workspace --locked',
+  // rustup reads the pinned toolchain from the working directory, not from --manifest-path.
+  integration: 'cd tests/integration && cargo fmt --check',
 };
 
 type Check = keyof typeof checks;
@@ -29,21 +31,24 @@ function checksForPath(path: string): Check[] | undefined {
   ) {
     return ['hookConfig', 'hookTests'];
   }
-  if (['package.json', 'bun.lock', 'tsconfig.json', '.node-version', '.oxfmtrc.json'].includes(path)) {
+  if (['package.json', 'bun.lock'].includes(path)) return ['install', 'types', 'generated', ...tsTests];
+  if (['tsconfig.json', '.node-version', '.oxfmtrc.json'].includes(path)) {
     return ['types', 'generated', ...tsTests];
   }
-  if (path.startsWith('programs/') || ['Cargo.toml', 'Cargo.lock', 'Anchor.toml'].includes(path)) {
-    return ['rust'];
-  }
+  // scripts/set-gacha-program.test.ts reads both files.
+  if (['Anchor.toml', 'programs/gacha/src/lib.rs'].includes(path)) return ['scripts', 'rust'];
+  if (path.startsWith('programs/') || ['Cargo.toml', 'Cargo.lock'].includes(path)) return ['rust'];
   if (path.startsWith('tests/integration/')) return ['integration'];
-  if (path.startsWith('tests/fixtures/')) {
-    return /\.(rs|toml|lock)$/.test(path) ? ['integration'] : tsTests;
-  }
+  // programs/gacha includes this file in its tests.
+  if (path === 'tests/fixtures/ecvrf-invalid-points.rs') return ['rust'];
+  // These workspaces have no quick local check.
+  if (/^tests\/fixtures\/(gacha-cpi|ecvrf-probe)\/.*\.(rs|toml|lock)$/.test(path)) return [];
+  if (path.startsWith('tests/fixtures/web/')) return ['types'];
+  if (/^tests\/fixtures\/.*\.json$/.test(path)) return tsTests;
   if (path.startsWith('client/')) return ['generated', ...tsTests];
   if (path === 'scripts/emit-clients.ts') return ['generated', 'scripts', 'settler'];
-  if (path.startsWith('scripts/')) return ['scripts', 'settler'];
-  if (path.startsWith('indexer/')) return ['indexer'];
-  if (path.startsWith('settler/')) return ['settler'];
+  if (path.startsWith('scripts/') || path.startsWith('settler/')) return ['scripts', 'settler'];
+  if (path.startsWith('indexer/')) return ['sdk', 'indexer'];
   if (path.startsWith('tests/unit/')) return ['sdk'];
   if (path.startsWith('tests/e2e/')) return ['types'];
 }
@@ -116,7 +121,7 @@ if (selected.has('scripts')) selected.delete('hookTests');
 const plan = allChecks.filter((check) => selected.has(check));
 
 if (plan.length === 0) console.log('No push checks.');
-for (const check of plan) console.log(checks[check].join(' '));
+for (const check of plan) console.log(checks[check]);
 if (!list) {
   if (malformed) process.exit(1);
   for (const target of targets) {
@@ -129,7 +134,7 @@ if (!list) {
     }
   }
   for (const check of plan) {
-    const result = Bun.spawnSync(checks[check], { stdout: 'inherit', stderr: 'inherit' });
+    const result = Bun.spawnSync(['sh', '-c', checks[check]], { stdout: 'inherit', stderr: 'inherit' });
     if (!result.success) process.exit(result.exitCode ?? 1);
   }
 }

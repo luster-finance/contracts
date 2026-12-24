@@ -24,7 +24,8 @@ function git(...args: string[]) {
 function commit(path: string) {
   const file = join(cwd, path);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, 'change\n');
+  // Bun reads package.json when it starts in this repository.
+  writeFileSync(file, path.endsWith('.json') ? '{}\n' : 'change\n');
   git('add', '--', path);
   git('commit', '-qm', `Change ${path}`);
   return git('rev-parse', 'HEAD');
@@ -77,12 +78,22 @@ test.each([
     ],
   ],
   ['scripts/example.ts', ['bun test scripts', 'bun test settler']],
-  ['indexer/example.ts', ['bun test indexer']],
-  ['settler/example.ts', ['bun test settler']],
+  ['indexer/example.ts', ['bun test tests/unit', 'bun test indexer']],
+  ['settler/example.ts', ['bun test scripts', 'bun test settler']],
   ['tests/unit/example.test.ts', ['bun test tests/unit']],
   ['tests/e2e/example.ts', ['bun run typecheck']],
   ['programs/gacha/src/example.rs', ['cargo test --workspace --locked']],
-  ['tests/integration/example.rs', ['cargo fmt --manifest-path tests/integration/Cargo.toml --check']],
+  ['programs/gacha/src/lib.rs', ['bun test scripts', 'cargo test --workspace --locked']],
+  ['Anchor.toml', ['bun test scripts', 'cargo test --workspace --locked']],
+  ['tests/integration/example.rs', ['cd tests/integration && cargo fmt --check']],
+  ['tests/fixtures/ecvrf-invalid-points.rs', ['cargo test --workspace --locked']],
+  ['tests/fixtures/gacha-cpi/src/lib.rs', ['No push checks.']],
+  ['tests/fixtures/ecvrf-probe/Cargo.lock', ['No push checks.']],
+  [
+    'tests/fixtures/ecvrf-probe/example.json',
+    ['bun test tests/unit', 'bun test indexer', 'bun test scripts', 'bun test settler'],
+  ],
+  ['tests/fixtures/web/example.ts', ['bun run typecheck']],
   [
     'client/idl/example.json',
     [
@@ -96,6 +107,19 @@ test.each([
   [
     'bun.lock',
     [
+      'bun install --frozen-lockfile --ignore-scripts',
+      'bun run typecheck',
+      'bun scripts/emit-clients.ts --check',
+      'bun test tests/unit',
+      'bun test indexer',
+      'bun test scripts',
+      'bun test settler',
+    ],
+  ],
+  [
+    'package.json',
+    [
+      'bun install --frozen-lockfile --ignore-scripts',
       'bun run typecheck',
       'bun scripts/emit-clients.ts --check',
       'bun test tests/unit',
@@ -122,12 +146,12 @@ test('first push without an upstream uses the common ancestor of main', () => {
 });
 
 test('force push includes removed files and combines several ref updates', () => {
-  const old = commit('indexer/removed.ts');
+  const old = commit('tests/unit/removed.ts');
   git('switch', '-qc', 'replacement', main);
   const replacement = commit('docs/replacement.md');
   const rust = commit('programs/gacha/added.rs');
   expect(hook(update(replacement, old) + update(rust, replacement, 'rust')).checks).toEqual([
-    'bun test indexer',
+    'bun test tests/unit',
     'cargo test --workspace --locked',
   ]);
 });
