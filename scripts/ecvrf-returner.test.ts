@@ -16,7 +16,8 @@ import { newJob, type ClaimState, type SignatureView } from './ecvrf-settlement'
 import { BuildFailure, RpcFailure, type SendResult } from './ecvrf-settler';
 
 const SECOND = 1_000;
-const HOUR = 3_600 * SECOND;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const purchaseOf = (ticket: string, acceptedSlot = 100) => ({
   ticket,
@@ -243,6 +244,38 @@ test('a close that stays too early waits longer from the third time on, and star
   w.chain.get('t0')!.closeError = undefined;
   await run((waits[13] + 1) * SECOND);
   expect(closed()).toEqual(['t0']);
+});
+
+test('a shared close that is too early stays shared, and costs one more try and not one for each ticket', async () => {
+  const { w, add, run, closed, codes } = world();
+  const seven = names(7);
+  for (const ticket of seven) await add(ticket, { closeError: 'CloseNotReady' });
+  await run(10 * SECOND);
+  for (const ticket of seven) w.chain.get(ticket)!.closeError = undefined;
+  await run(30 * SECOND);
+  expect(w.built.map(({ length }) => length)).toEqual([7, 7]);
+  expect(closed()).toEqual(seven);
+  expect(codes().filter((code) => code !== 'returned')).toEqual([]);
+  const [requests] = w.requests.values();
+  expect(requests).toBeLessThanOrEqual(2 * REQUESTS_PER_RETURN);
+});
+
+test('one ticket that stays too early holds the others of its transaction back for two short waits only', async () => {
+  const { w, add, run, closed, codes } = world();
+  const seven = names(7);
+  for (const ticket of seven)
+    await add(ticket, { closeError: ticket === 't3' ? 'CloseNotReady' : undefined });
+  await run(2 * MINUTE);
+  expect(w.built.slice(0, 10).map(({ length }) => length)).toEqual([7, 7, 7, 1, 1, 1, 1, 1, 1, 1]);
+  expect(closed()).toEqual(seven.filter((ticket) => ticket !== 't3'));
+  expect(codes().filter((code) => code === 'return-split')).toHaveLength(1);
+  // It goes on by itself, so new tickets do not wait for it.
+  await add('new');
+  await run(30 * SECOND);
+  expect(closed()).toContain('new');
+  w.chain.get('t3')!.closeError = undefined;
+  await run(6 * HOUR);
+  expect(closed()).toContain('t3');
 });
 
 test('a ticket that stays too early for a day leaves the requests of the day to the others', async () => {
@@ -553,11 +586,11 @@ test('an RPC that does not answer is no missing history', async () => {
   expect(store.dueProofs(w.now)).toMatchObject([{ ticket: 't0', purchase: 'bought t0' }]);
 });
 
-test('a search that reached its limit goes on the next UTC day without what it ruled out', async () => {
+test('a search that reached its limit goes on the next UTC day from where it paused', async () => {
   const { w, store, add, returner, codes } = world();
   await add('t0', {}, { proof: false });
   w.readProof = () => {
-    throw new HistorySearchPaused(['noise']);
+    throw new HistorySearchPaused({ before: 'noise', settlement: 'settled' });
   };
   await returner.prove();
   expect(codes()).toEqual([]);
@@ -567,8 +600,33 @@ test('a search that reached its limit goes on the next UTC day without what it r
   expect(w.proofs).toHaveLength(1);
   w.now = tomorrow;
   await returner.prove();
-  expect(w.proofs[1].skip).toEqual(['noise']);
+  expect(w.proofs[1].search).toEqual({ before: 'noise', settlement: 'settled' });
   expect(w.events).toEqual([{ code: 'history-search-paused', ticket: 't0', days: 2 }]);
+});
+
+test('after a search without a result, the next one reads the whole history again', async () => {
+  const { w, add, returner } = world();
+  await add('t0', {}, { proof: false });
+  const paused = { before: 'older', settlement: 'settled' };
+  const answers = [new HistorySearchPaused(paused), new RpcFailure('transport'), new RpcFailure('history')];
+  w.readProof = () => {
+    throw answers.shift()!;
+  };
+  await returner.prove();
+  w.now += DAY;
+  // A failed request says nothing about the history, so the search goes on where it was.
+  await expect(returner.prove()).rejects.toBeInstanceOf(RpcFailure);
+  w.now += DAY;
+  await returner.prove();
+  w.now += DAY;
+  w.readProof = null;
+  await returner.prove();
+  expect(w.proofs).toEqual([
+    { closed: false, search: {} },
+    { closed: false, search: paused },
+    { closed: false, search: paused },
+    { closed: true, search: {} },
+  ]);
 });
 
 test('lost storage: claimed tickets that are still open are saved once', async () => {

@@ -1,5 +1,6 @@
 // Every read of a finished draw goes through this file, so a change of the SDK's readers stays in one place.
 import { PublicKey, type Connection, type VersionedTransactionResponse } from '@solana/web3.js';
+import bs58 from 'bs58';
 import {
   EcvrfReadError,
   gachaProgram,
@@ -10,6 +11,7 @@ import {
   type EcvrfProof,
   type FixedEcvrfDraw,
 } from '../client/gacha.mjs';
+import idl from '../client/idl/gacha.json' with { type: 'json' };
 
 /** A verified proof with the exact bytes of its public file. */
 export type SavedProof = {
@@ -26,12 +28,18 @@ export type KnownSignatures = { purchase?: string; settlement?: string; refund?:
 /** Requests of one search for the transactions of an old draw. Anyone can add transactions to a ticket. */
 export const HISTORY_REQUESTS = 20;
 
-/** The search used up its requests. The next one skips `skip`, so it gets further. */
+/**
+ * How far the searches of a history have come, from the newest transaction to older ones. `before` is the last
+ * one that was read, and the others are the draw's own transactions among those already passed.
+ */
+export type HistorySearch = KnownSignatures & { close?: string; before?: string };
+
+/** The search used up its requests. The next one goes on from `search`. */
 export class HistorySearchPaused extends Error {
-  readonly skip: string[];
-  constructor(skip: string[]) {
+  readonly search: HistorySearch;
+  constructor(search: HistorySearch) {
     super('The search for the history reached its limit');
-    this.skip = skip;
+    this.search = search;
   }
 }
 
@@ -54,10 +62,69 @@ function sorted(value: unknown): unknown {
 /** The same draw always gives the same bytes, however it was read. A restored proof can then be compared. */
 export const proofBody = (proof: EcvrfProof) => JSON.stringify(sorted(proof));
 
+/** Every instruction of a transaction, also those that programs called. */
+export function instructionsOf({ transaction: { message }, meta }: VersionedTransactionResponse) {
+  const keys = message.getAccountKeys({ accountKeysFromLookups: meta?.loadedAddresses });
+  return [
+    ...message.compiledInstructions.map(({ programIdIndex, accountKeyIndexes, data }) => ({
+      program: keys.get(programIdIndex),
+      accounts: accountKeyIndexes.map((index) => keys.get(index)),
+      data: Buffer.from(data),
+    })),
+    ...(meta?.innerInstructions ?? []).flatMap(({ instructions }) =>
+      instructions.map(({ programIdIndex, accounts, data }) => ({
+        program: keys.get(programIdIndex),
+        accounts: accounts.map((index) => keys.get(index)),
+        data: Buffer.from(bs58.decode(data)),
+      })),
+    ),
+  ];
+}
+
+const ownInstruction = (name: string) => {
+  const { discriminator, accounts } = idl.instructions.find((instruction) => instruction.name === name)!;
+  return { tag: Buffer.from(discriminator), ticketAt: accounts.findIndex(({ name }) => name === 'receipt') };
+};
+/** Each of them succeeds once for a ticket, so nobody can add another one. */
+const ownInstructions = {
+  purchase: ownInstruction('request_ecvrf'),
+  settlement: ownInstruction('settle_ecvrf'),
+  refund: ownInstruction('refund_ecvrf'),
+  close: ownInstruction('close_ecvrf_ticket'),
+};
+
+/** What a successful transaction did to the ticket. One can do several things. */
+function ownKinds(transaction: VersionedTransactionResponse, ticket: string) {
+  let calls: ReturnType<typeof instructionsOf>;
+  try {
+    calls = instructionsOf(transaction);
+  } catch {
+    // The SDK passes over a transaction that it cannot decode, too.
+    return [];
+  }
+  const kinds = Object.keys(ownInstructions) as (keyof typeof ownInstructions)[];
+  return kinds.filter((kind) => {
+    const { tag, ticketAt } = ownInstructions[kind];
+    return calls.some(
+      ({ program, accounts, data }) =>
+        program?.equals(gachaProgram) &&
+        data.subarray(0, tag.length).equals(tag) &&
+        accounts[ticketAt]?.toBase58() === ticket,
+    );
+  });
+}
+
 /** Remember the transactions that a read fetches, so the check after it needs no request. */
-function recorder(connection: Connection, { limit = Infinity, skip = [] as readonly string[] } = {}) {
+function recorder(
+  connection: Connection,
+  ticket: string,
+  { limit = Infinity, search = {} as HistorySearch } = {},
+) {
   const transactions = new Map<string, VersionedTransactionResponse | null>();
-  const skipped = new Set(skip);
+  const { before: start, ...given } = search;
+  // The SDK reads these by their signature, not on its way through the history.
+  const direct = new Set(Object.values(given));
+  const reached: HistorySearch = { ...search };
   let slot = 0;
   let requests = 0;
   function count() {
@@ -67,22 +134,29 @@ function recorder(connection: Connection, { limit = Infinity, skip = [] as reado
     getTransaction: {
       async value(signature: string, options: Parameters<Connection['getTransaction']>[1]) {
         count();
+        // The SDK reads the listed transactions in order, and each of them once.
+        if (!direct.has(signature)) reached.before = signature;
         const transaction = (await connection.getTransaction(
           signature,
           options as never,
         )) as VersionedTransactionResponse | null;
         transactions.set(signature, transaction);
-        // No program can call Gacha without its address, so this transaction is no part of the draw.
-        if (transaction && !namesGacha(transaction)) skipped.add(signature);
+        if (transaction?.meta?.err === null)
+          for (const kind of ownKinds(transaction, ticket)) reached[kind] = signature;
         return transaction;
       },
     },
     getSignaturesForAddress: {
-      async value(...options: Parameters<Connection['getSignaturesForAddress']>) {
+      async value(...[address, options, commitment]: Parameters<Connection['getSignaturesForAddress']>) {
+        // The SDK asks for older ones only behind everything it has listed. The last ones can have failed.
+        const before = options?.before;
+        if (before) reached.before = before;
         count();
-        const page = await connection.getSignaturesForAddress(...options);
-        // The SDK reads no failed transaction. The entry stays, because the page's length ends the search.
-        return page.map((entry) => (skipped.has(entry.signature) ? { ...entry, err: 'skipped' } : entry));
+        return connection.getSignaturesForAddress(
+          address,
+          { ...options, before: before ?? start },
+          commitment,
+        );
       },
     },
     getSlot: {
@@ -99,7 +173,7 @@ function recorder(connection: Connection, { limit = Infinity, skip = [] as reado
    */
   async function save(
     proof: EcvrfProof,
-    { ticket, purchase = proof.admission.signature }: { ticket: string; purchase?: string },
+    purchase = proof.admission.signature,
     seenAt = slot,
   ): Promise<SavedProof> {
     const replayed = {
@@ -116,15 +190,8 @@ function recorder(connection: Connection, { limit = Infinity, skip = [] as reado
       throw new EcvrfReadError('historyUnavailable', 'The history does not support the proof');
     return { purchase, body, slot: seenAt };
   }
-  return { recorded, save, paused: () => (requests > limit ? new HistorySearchPaused([...skipped]) : null) };
+  return { recorded, save, paused: () => (requests > limit ? new HistorySearchPaused(reached) : null) };
 }
-
-const namesGacha = ({ transaction: { message }, meta }: VersionedTransactionResponse) =>
-  [
-    ...message.staticAccountKeys,
-    ...(meta?.loadedAddresses?.readonly ?? []),
-    ...(meta?.loadedAddresses?.writable ?? []),
-  ].some((key) => new PublicKey(key).equals(gachaProgram));
 
 function proofOf({ status, signature, updatedSlot: slot, ecvrf }: FixedEcvrfDraw): EcvrfProof | null {
   const { admission, candidates, settlement } = ecvrf;
@@ -138,40 +205,46 @@ export const readDraw = async (connection: Connection, ticket: string) =>
 
 /** One read of the draw, with the proof made from the same answers. Without a proof the draw still counts. */
 export async function readDrawWithProof(connection: Connection, ticket: string, purchase?: string) {
-  const { recorded, save } = recorder(connection);
+  const { recorded, save } = recorder(connection, ticket);
   const { finalized, data } = await readEcvrfDraw(recorded, { ticket: new PublicKey(ticket) });
   const proof = proofOf(data);
   return {
     data,
-    proof: proof && (await save(proof, { ticket, purchase }, finalized.slot).catch(() => null)),
+    proof: proof && (await save(proof, purchase, finalized.slot).catch(() => null)),
   };
 }
 
 export type ReadProofOptions = {
   /** Read the terms from the close instead of the logs. */
   closed: boolean;
-  /** Transactions that an earlier search has ruled out. */
-  skip: readonly string[];
+  /** Where the earlier searches paused. */
+  search: HistorySearch;
 };
 
 /** Make the proof of an earlier draw within `HISTORY_REQUESTS`, or throw `HistorySearchPaused`. */
 export async function readProof(
   connection: Connection,
   ticket: string,
-  { purchase, settlement, refund }: KnownSignatures,
-  { closed, skip }: ReadProofOptions,
+  known: KnownSignatures,
+  { closed, search }: ReadProofOptions,
 ): Promise<SavedProof> {
-  const { recorded, save, paused } = recorder(connection, { limit: HISTORY_REQUESTS, skip });
+  const saved = Object.fromEntries(Object.entries(known).filter(([, signature]) => signature));
+  const from: HistorySearch = { ...search, ...saved };
+  const { recorded, save, paused } = recorder(connection, ticket, {
+    limit: HISTORY_REQUESTS,
+    search: from,
+  });
   const read = closed ? restoreEcvrfProof : readEcvrfProof;
   try {
     return await save(
       await read(recorded, {
         ticket: new PublicKey(ticket),
-        purchaseSignature: purchase,
-        settlementSignature: settlement,
-        refundSignature: refund,
+        purchaseSignature: from.purchase,
+        settlementSignature: from.settlement,
+        refundSignature: from.refund,
+        closeSignature: from.close,
       }),
-      { ticket, purchase },
+      known.purchase,
     );
   } catch (error) {
     throw paused() ?? error;

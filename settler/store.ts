@@ -1,5 +1,5 @@
 import type { CheckStore, SlotHashReading } from '../scripts/ecvrf-check';
-import type { SavedProof } from '../scripts/ecvrf-proofs';
+import type { HistorySearch, SavedProof } from '../scripts/ecvrf-proofs';
 import {
   RETURNS_PER_TRANSACTION,
   waitToClose,
@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS stops (
 CREATE TABLE IF NOT EXISTS returns (
   ticket TEXT PRIMARY KEY, purchase TEXT, proof_state TEXT NOT NULL DEFAULT 'missing', proof TEXT,
   proof_at INTEGER NOT NULL DEFAULT 0, proof_failures INTEGER NOT NULL DEFAULT 0, proof_failing_since INTEGER,
-  proof_reads INTEGER NOT NULL DEFAULT 0, proof_pauses INTEGER NOT NULL DEFAULT 0, proof_skip TEXT,
+  proof_reads INTEGER NOT NULL DEFAULT 0, proof_pauses INTEGER NOT NULL DEFAULT 0, proof_search TEXT,
   unpublished_since INTEGER, due_at INTEGER, close_at INTEGER NOT NULL DEFAULT 0, close_failures INTEGER NOT NULL DEFAULT 0,
   close_losses INTEGER NOT NULL DEFAULT 0, alone INTEGER NOT NULL DEFAULT 0, claim_alone INTEGER NOT NULL DEFAULT 0, attempt TEXT,
   closed INTEGER NOT NULL DEFAULT 0
@@ -355,8 +355,8 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
     },
 
     missingProof(now) {
-      const [row] = all<{ ticket: string; job: string; proof_reads: number; proof_skip: string | null }>(
-        `SELECT ticket, job, proof_reads, proof_skip FROM returns JOIN jobs USING (ticket)
+      const [row] = all<{ ticket: string; job: string; proof_reads: number; proof_search: string | null }>(
+        `SELECT ticket, job, proof_reads, proof_search FROM returns JOIN jobs USING (ticket)
          WHERE ${unproven} AND proof_at <= ?
          ORDER BY proof_failures, accepted_slot LIMIT 1`,
         now,
@@ -369,7 +369,7 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
         ticket: row.ticket,
         known: { purchase: admission?.signature, settlement: landed('settle'), refund: landed('refund') },
         reads: row.proof_reads,
-        skip: JSON.parse(row.proof_skip ?? '[]') as string[],
+        search: JSON.parse(row.proof_search ?? '{}') as HistorySearch,
       };
     },
     async saveProof(ticket, { purchase, body, slot }: SavedProof, now) {
@@ -383,7 +383,7 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
         `INSERT INTO returns (ticket, purchase, proof_state, proof, close_at, due_at)
          VALUES (?, ?, 'saved', ?, ?, ?)
          ON CONFLICT (ticket) DO UPDATE SET purchase = excluded.purchase, proof_state = 'saved',
-           proof = excluded.proof, proof_skip = NULL, proof_at = 0, proof_failures = 0, close_at = excluded.close_at,
+           proof = excluded.proof, proof_search = NULL, proof_at = 0, proof_failures = 0, close_at = excluded.close_at,
            due_at = excluded.due_at
          WHERE proof_state = 'missing'`,
         ticket,
@@ -396,21 +396,23 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
     },
     countProofFailure(ticket, now, { missing, first, longest }) {
       const [{ n, reads }] = all<{ n: number; reads: number }>(
-        `UPDATE returns SET proof_failures = proof_failures + 1, proof_reads = proof_reads + ?
+        `UPDATE returns SET proof_failures = proof_failures + 1, proof_reads = proof_reads + ?,
+           proof_search = iif(?, NULL, proof_search)
          WHERE ticket = ? RETURNING proof_failures AS n, proof_reads AS reads`,
+        Number(missing),
         Number(missing),
         ticket,
       );
       all('UPDATE returns SET proof_at = ? WHERE ticket = ?', now + backOff(n - 1, first, longest), ticket);
       return reads;
     },
-    pauseProof: (ticket, at, skip) =>
+    pauseProof: (ticket, at, search) =>
       // Its win is claimed by itself from now on, as after a failure.
       all<{ n: number }>(
         `UPDATE returns SET proof_failures = max(proof_failures, 1), proof_pauses = proof_pauses + 1,
-           proof_at = ?, proof_skip = ? WHERE ticket = ? RETURNING proof_pauses AS n`,
+           proof_at = ?, proof_search = ? WHERE ticket = ? RETURNING proof_pauses AS n`,
         at,
-        JSON.stringify(skip),
+        JSON.stringify(search),
         ticket,
       )[0].n,
     loseHistory: (ticket) => void all("UPDATE returns SET proof_state = 'lost' WHERE ticket = ?", ticket),

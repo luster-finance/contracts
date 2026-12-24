@@ -557,11 +557,14 @@ export async function createFakeChain(genesisHash: string) {
             return { slot: found.slot, confirmations: 0, err: found.err, status: { Ok: null } };
           }),
         };
-      case 'getSignaturesForAddress':
-        return [...landed]
+      case 'getSignaturesForAddress': {
+        const { before } = options as { before?: string };
+        const entries = [...landed]
           .filter(([signature, { accounts }]) => visible(signature) && accounts.includes(params[0] as string))
           .toReversed()
           .map(([signature, { slot, err }]) => ({ signature, slot, err, memo: null }));
+        return entries.slice(entries.findIndex(({ signature }) => signature === before) + 1).slice(0, 1_000);
+      }
       case 'getTransaction': {
         const found = visible(params[0] as string);
         if (!found) return null;
@@ -597,18 +600,18 @@ export async function createFakeChain(genesisHash: string) {
     setBalance: (lamports: number) => void (balance = lamports),
     /** Let `getProgramAccounts` find the ticket. */
     index: () => void (indexed = true),
-    /** Transactions of others that name the ticket, after everything that happened so far. */
-    spam(count: number) {
-      const name = { pubkey: ticket, isSigner: false, isWritable: false };
+    /** Transactions of others that name the ticket and `named`, after everything that happened so far. */
+    spam(count: number, { named = [] as PublicKey[], err = null as object | null } = {}) {
+      const keys = [ticket, ...named].map((pubkey) => ({ pubkey, isSigner: false, isWritable: false }));
       for (let i = 0; i < count; i++) {
         const transaction = new Transaction({
           feePayer: stranger.publicKey,
           blockhash: PublicKey.default.toBase58(),
           lastValidBlockHeight: 1,
-        }).add({ programId: wrapper, keys: [name], data: Buffer.from([i]) });
+        }).add({ programId: wrapper, keys, data: Buffer.from([i]) });
         const message = encodeMessage(transaction);
         const signature = bs58.encode(createHash('sha512').update(`spam ${landed.size}`).digest());
-        landed.set(signature, { slot: slot(), err: null, message, accounts: message.accountKeys });
+        landed.set(signature, { slot: slot(), err, message, accounts: message.accountKeys });
       }
     },
     /** Remove the history since the purchase, as an RPC does after a while. */

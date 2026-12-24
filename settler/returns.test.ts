@@ -1,6 +1,7 @@
 // Returns of storage deposits, through the worker's own Durable Object. See pool-host.ts.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Transaction } from '@solana/web3.js';
+import { gachaProgram } from '../client/gacha.mjs';
 import { HISTORY_REQUESTS } from '../scripts/ecvrf-proofs';
 import { recordedPurchase } from './fake-chain';
 import { REQUESTS_PER_RETURN, RETURN_REQUESTS_PER_DAY } from './guard';
@@ -622,24 +623,30 @@ test('lost storage: a claimed ticket that nobody closed is found again', async (
   expect(world.byMethod('return')).toEqual({ ...scan, ...oneReturn, ...search, getMultipleAccounts: 3 });
 });
 
-test('a history that others filled is searched over several days, and the operator hears about it', async () => {
-  world = await openPool({}, EVENING);
-  world.chain.index();
-  await buy();
-  await world.run(5 * MINUTE);
-  world.chain.spam(40);
-  await world.run(5_000);
-  for (const table of ['jobs', 'returns', 'numbers']) world.host.sql.exec(`DELETE FROM ${table}`);
-  world.published.clear();
-  await world.restart(all);
-  await world.run(2 * 60 * MINUTE);
-  // The search, and the scan with the read of the ticket that it found.
-  expect(world.count('return')).toBe(HISTORY_REQUESTS + 2);
-  expect(world.row()).toMatchObject({ proof_state: 'missing' });
-  expect(codes()).not.toContain('history-search-paused');
-  await world.run(24 * 60 * MINUTE);
-  expect(world.logs).toContainEqual(expect.objectContaining({ code: 'history-search-paused', days: 2 }));
-  expect(codes()).not.toContain('history-unavailable');
-  expect(await world.run(48 * 60 * MINUTE, closed)).toBe(true);
-  expect(sent()).toEqual(['settle', 'claim', 'close']);
-});
+test.each([
+  ['the ticket', []],
+  ['the ticket and Gacha', [gachaProgram]],
+])(
+  'a history that others filled with %s is searched over several days, and the operator hears about it',
+  async (_, named) => {
+    world = await openPool({}, EVENING);
+    world.chain.index();
+    await buy();
+    await world.run(5 * MINUTE);
+    world.chain.spam(40, { named });
+    await world.run(5_000);
+    for (const table of ['jobs', 'returns', 'numbers']) world.host.sql.exec(`DELETE FROM ${table}`);
+    world.published.clear();
+    await world.restart(all);
+    await world.run(2 * 60 * MINUTE);
+    // The search, and the scan with the read of the ticket that it found.
+    expect(world.count('return')).toBe(HISTORY_REQUESTS + 2);
+    expect(world.row()).toMatchObject({ proof_state: 'missing' });
+    expect(codes()).not.toContain('history-search-paused');
+    await world.run(24 * 60 * MINUTE);
+    expect(world.logs).toContainEqual(expect.objectContaining({ code: 'history-search-paused', days: 2 }));
+    expect(codes()).not.toContain('history-unavailable');
+    expect(await world.run(48 * 60 * MINUTE, closed)).toBe(true);
+    expect(sent()).toEqual(['settle', 'claim', 'close']);
+  },
+);

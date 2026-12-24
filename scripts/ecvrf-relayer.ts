@@ -37,6 +37,7 @@ import type { CheckChain, DrawOutcome, ProgramChange } from './ecvrf-check';
 import { proveEcvrfAdmission } from './ecvrf-prover';
 import {
   HistorySearchPaused,
+  instructionsOf,
   isMissingHistory,
   ProofMismatch,
   readDraw,
@@ -253,26 +254,10 @@ async function programChanges(
       connection.getTransaction(signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 }),
     );
     if (!tx?.meta) return null;
-    const { message } = tx.transaction;
-    const keys = message.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses });
-    const calls = [
-      ...message.compiledInstructions.map(({ programIdIndex, accountKeyIndexes, data }) => ({
-        programIdIndex,
-        accounts: accountKeyIndexes,
-        data: Buffer.from(data),
-      })),
-      ...(tx.meta.innerInstructions ?? []).flatMap(({ instructions }) =>
-        instructions.map(({ programIdIndex, accounts, data }) => ({
-          programIdIndex,
-          accounts,
-          data: Buffer.from(bs58.decode(data)),
-        })),
-      ),
-    ];
-    for (const { programIdIndex, accounts, data } of calls) {
+    for (const { program: called, accounts, data } of instructionsOf(tx)) {
       // A transaction can also name the account without changing it.
-      if (!keys.get(programIdIndex)?.equals(loader) || data.length < 4) continue;
-      if (!accounts.some((index) => keys.get(index)?.equals(address))) continue;
+      if (!called?.equals(loader) || data.length < 4) continue;
+      if (!accounts.some((account) => account?.equals(address))) continue;
       changes.push({
         program,
         signature,

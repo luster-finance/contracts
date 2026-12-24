@@ -1,17 +1,32 @@
 import { expect, test } from 'bun:test';
 import { Connection, Keypair } from '@solana/web3.js';
 import { createFakeChain, recordedPurchase, type Call } from '../settler/fake-chain';
-import { readDrawWithProof, readProof } from './ecvrf-proofs';
+import { gachaProgram } from '../client/gacha.mjs';
+import {
+  HISTORY_REQUESTS,
+  HistorySearchPaused,
+  readDrawWithProof,
+  readProof,
+  type HistorySearch,
+  type ReadProofOptions,
+} from './ecvrf-proofs';
 
-const { ticket, accepted } = recordedPurchase;
+const { ticket, accepted, deadline } = recordedPurchase;
+
+type Chain = Awaited<ReturnType<typeof createFakeChain>>;
 
 /** The recorded purchase after its settlement, read over HTTP. */
-async function settled<T>(read: (connection: Connection) => Promise<T>) {
+async function settled<T>(
+  read: (connection: Connection, chain: Chain) => Promise<T>,
+  { pending, after }: { pending?: (chain: Chain) => void; after?: (chain: Chain) => unknown } = {},
+) {
   const chain = await createFakeChain('genesis');
   chain.purchase();
+  pending?.(chain);
   chain.moveTo(accepted + 10);
   await chain.byStranger(['settle']);
-  chain.moveTo(accepted + 100);
+  await after?.(chain);
+  chain.moveTo(deadline + 400);
   const server = Bun.serve({
     port: 0,
     async fetch(request) {
@@ -20,7 +35,7 @@ async function settled<T>(read: (connection: Connection) => Promise<T>) {
     },
   });
   try {
-    return await read(new Connection(server.url.href));
+    return await read(new Connection(server.url.href), chain);
   } finally {
     await server.stop(true);
   }
@@ -36,7 +51,7 @@ test('a proof is checked against the ticket and the saved purchase, not against 
     const without = await readDrawWithProof(connection, ticket, other);
     expect(without.data.status).toBe('settled');
     expect(without.proof).toBeNull();
-    const options = { closed: false, skip: [] };
+    const options = { closed: false, search: {} };
     expect(await readProof(connection, ticket, { purchase: proof!.purchase }, options)).toEqual(proof!);
     await expect(readProof(connection, ticket, { purchase: other }, options)).rejects.toThrow();
     await expect(
@@ -44,3 +59,67 @@ test('a proof is checked against the ticket and the saved purchase, not against 
     ).rejects.toThrow();
   });
 });
+
+/** Search on until the proof is made. Each search uses all its requests. */
+async function search(connection: Connection, options: Omit<ReadProofOptions, 'search'>) {
+  const searches: HistorySearch[] = [{}];
+  while (searches.length < 20) {
+    try {
+      const proof = await readProof(connection, ticket, {}, { ...options, search: searches.at(-1)! });
+      return { proof, searches };
+    } catch (error) {
+      if (!(error instanceof HistorySearchPaused)) throw error;
+      searches.push(error.search);
+    }
+  }
+  throw new Error('The search never ends');
+}
+
+const named = [gachaProgram];
+const close = async (chain: Chain) => {
+  chain.moveTo(deadline + 257);
+  await chain.byStranger(['claim', 'close']);
+};
+test.each([
+  ['after the settlement', false, undefined, (chain: Chain) => chain.spam(45, { named })],
+  ['before the settlement', false, (chain: Chain) => chain.spam(45, { named }), undefined],
+  [
+    'around the settlement and the close',
+    true,
+    (chain: Chain) => chain.spam(45, { named }),
+    async (chain: Chain) => {
+      chain.spam(45, { named });
+      await close(chain);
+      chain.spam(45, { named });
+    },
+  ],
+])('a search gets behind transactions of others %s', async (_, closed, pending, after) => {
+  await settled(
+    async (connection, chain) => {
+      const { proof, searches } = await search(connection, { closed });
+      // Without the others, one search finds the same proof.
+      const clean = await settled((connection) => search(connection, { closed }), {
+        after: closed ? close : undefined,
+      });
+      expect(clean.searches).toHaveLength(1);
+      expect(proof.body).toBe(clean.proof.body);
+      // Each search reads new ones, except for a few requests for what the earlier ones found.
+      const others = 45 * (Number(!!pending) + (after ? (closed ? 2 : 1) : 0));
+      expect(searches.length).toBeLessThanOrEqual(Math.ceil((others + 5) / (HISTORY_REQUESTS - 5)) + 1);
+      expect(new Set(searches.map(({ before }) => before)).size).toBe(searches.length);
+      expect(chain.state()).toMatchObject({ closed });
+    },
+    { pending, after },
+  );
+});
+
+test('a search gets behind more failed transactions than it can list', async () => {
+  await settled(
+    async (connection) => {
+      const { proof, searches } = await search(connection, { closed: false });
+      expect(searches).toHaveLength(2);
+      expect(JSON.parse(proof.body).admission.ticket).toBe(ticket);
+    },
+    { after: (chain) => chain.spam(1_000 * HISTORY_REQUESTS, { err: { InstructionError: [0, 'Custom'] } }) },
+  );
+}, 20_000);

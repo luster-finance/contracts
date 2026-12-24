@@ -1,5 +1,6 @@
 import {
   HistorySearchPaused,
+  type HistorySearch,
   type KnownSignatures,
   type ReadProofOptions,
   type SavedProof,
@@ -101,16 +102,19 @@ export interface ReturnStore {
   /** A finished draw without a proof that is due, or undefined. `reads` counts those without its history. */
   missingProof(
     now: number,
-  ): { ticket: string; known: KnownSignatures; reads: number; skip: string[] } | undefined;
+  ): { ticket: string; known: KnownSignatures; reads: number; search: HistorySearch } | undefined;
   saveProof(ticket: string, proof: SavedProof, now: number): Promise<void>;
-  /** Wait twice as long after each failure. Returns how many reads found the history `missing`. */
+  /**
+   * Wait twice as long after each failure. Returns how many reads found the history `missing`. The next read
+   * then searches all of it again.
+   */
   countProofFailure(
     ticket: string,
     now: number,
     options: { missing: boolean; first: number; longest: number },
   ): number;
-  /** Go on at `at` without the transactions in `skip`. Returns how often this ticket has paused. */
-  pauseProof(ticket: string, at: number, skip: string[]): number;
+  /** Go on at `at` from `search`. Returns how often this ticket has paused. */
+  pauseProof(ticket: string, at: number, search: HistorySearch): number;
   /** No proof can be made, so this ticket is never closed. */
   loseHistory(ticket: string): void;
   knows(ticket: string): boolean;
@@ -166,24 +170,29 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
   type Flight = NonNullable<ReturnType<ReturnStore['inFlight']>>;
 
   /** A shared transaction fails as a whole, so its tickets are tried one by one. */
-  function fail({ attempt, deposits }: Flight, reason: string) {
+  function fail(flight: Flight, reason: string) {
+    const { attempt, deposits } = flight;
     const { signature, claims } = attempt;
+    if (reason === 'CloseNotReady' && tooEarly(flight)) return;
     if (deposits.length > 1) {
       report({ code: 'return-split', tickets: deposits.length, reason, signature });
       return store.dropAttempt(clock.now(), { alone: true });
     }
     const [{ purchase }] = deposits;
-    if (reason === 'CloseNotReady') return tooEarly(purchase.ticket, attempt);
     failOne(purchase.ticket, reason, signature, claims.length > 0);
   }
 
   /**
-   * It says only that the look at the chain was early. One ticket for which that lasts must not use up the
-   * requests of the day, so from the third time on it waits like a lost send.
+   * It says only that the look at the chain was early, so the same tickets are sent again soon. The third time
+   * in a row, shared ones are split, because one of them can hold back the others. One ticket for which it
+   * lasts must not use up the requests of the day, so it then waits like a lost send. False means split.
    */
-  function tooEarly(ticket: string, { sentAt }: ReturnAttempt) {
-    const longer = store.countLoss(ticket) - EARLY_CLOSES;
-    store.dropAttempt(longer > 0 ? waitForDay(longer, sentAt) : clock.now() + CONFIRM_MS);
+  function tooEarly({ attempt, deposits }: Flight) {
+    const losses = deposits.map(({ purchase }) => store.countLoss(purchase.ticket));
+    const longer = Math.max(...losses) - EARLY_CLOSES;
+    if (longer > 0 && deposits.length > 1) return false;
+    store.dropAttempt(longer > 0 ? waitForDay(longer, attempt.sentAt) : clock.now() + CONFIRM_MS);
+    return true;
   }
 
   function failOne(ticket: string, reason: string, signature: string | null, claiming: boolean) {
@@ -291,14 +300,14 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
   async function prove() {
     const missing = store.missingProof(clock.now());
     if (!missing) return false;
-    const { ticket, known, reads, skip } = missing;
+    const { ticket, known, reads, search } = missing;
     try {
       // The logs of an open ticket and the close of a closed one hold the same terms.
-      const proof = await chain.readProof(ticket, known, { closed: reads % 2 === 1, skip });
+      const proof = await chain.readProof(ticket, known, { closed: reads % 2 === 1, search });
       await store.saveProof(ticket, proof, clock.now());
     } catch (error) {
       if (error instanceof HistorySearchPaused) {
-        const days = store.pauseProof(ticket, nextDay(clock.now()), error.skip);
+        const days = store.pauseProof(ticket, nextDay(clock.now()), error.search);
         if (days > 1) report({ code: 'history-search-paused', ticket, days });
         return true;
       }

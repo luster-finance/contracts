@@ -42,7 +42,7 @@ export async function checkOldProofs(connection: Connection, settler: string, pr
   for (const ticket of tickets) {
     const payer = await payerOf(connection, ticket).catch(() => null);
     const searched = payer !== settler;
-    const proof = await readProof(connection, ticket, {}, { closed: false, skip: [] }).then(
+    const proof = await readProof(connection, ticket, {}, { closed: false, search: {} }).then(
       () => 'yes',
       (error) => (error instanceof HistorySearchPaused ? 'over the limit' : 'no'),
     );
