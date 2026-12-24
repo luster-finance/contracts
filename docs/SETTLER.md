@@ -210,7 +210,7 @@ Each purchase leaves two accounts, the ticket and the proof record. `close_ecvrf
 
 The program closes a ticket more than 256 slots after its deadline and after the expiry in its ID. Tickets from before the program update of LUS-162 have a random ID, which is no time. The worker then waits for the slots only.
 
-**Requests of the day.** Returns have 400 requests a UTC day of their own, on top of the 10,000 of `RPC_DAILY_REQUESTS`. While `CLOSE_TICKETS` is `off`, their share is 0 and the total stays 10,000. Neither side can use the requests of the other. After the 400, `return-limit` appears once, purchases, settlements and refunds continue as before, and the returns go on after midnight UTC with the oldest ticket. The value is `RETURN_REQUESTS_PER_DAY` in [settler/guard.ts](../settler/guard.ts).
+**Requests of the day.** Returns have 400 requests a UTC day of their own, on top of the 10,000 of `RPC_DAILY_REQUESTS`. While `CLOSE_TICKETS` is `off`, their share is 0 and the total stays 10,000. Neither side can use the requests of the other. A return only makes the worker read the balance again before and after its send, for the next `status` or reservation. Those reads, at most two for each return, count among the 10,000: up to 96 a day with 48 returns. After the 400, `return-limit` appears once, purchases, settlements and refunds continue as before, and the returns go on after midnight UTC with the oldest ticket. The value is `RETURN_REQUESTS_PER_DAY` in [settler/guard.ts](../settler/guard.ts).
 
 | Return | Requests |
 | --- | --- |
@@ -223,9 +223,9 @@ The program closes a ticket more than 256 slots after its deadline and after the
 | A draw without a saved proof or signature | 5 more, and up to 20 for each day of the search |
 | Scan for claimed tickets that no saved state knows | 1 a day |
 
-[returns.test.ts](../settler/returns.test.ts) counts them against a chain without the real program. `bash scripts/measure-returns.sh` counts the first, second and fourth row, and a refund, with the real program on a local validator. The 24-hour model in [reservation-budget.test.ts](../settler/reservation-budget.test.ts) accepts the same purchases with and without returns. With 48 purchases and 11 old tickets, it uses 340 requests on an evenly spread day and 293 when the purchases come within an hour.
+[returns.test.ts](../settler/returns.test.ts) counts them against a chain without the real program. `bash scripts/measure-returns.sh` counts the first, second and fourth row, and a refund, with the real program on a local validator. The 24-hour model in [reservation-budget.test.ts](../settler/reservation-budget.test.ts) accepts the same purchases with and without returns. With 48 purchases and 11 old tickets, the returns use 340 requests on an evenly spread day and 293 when the purchases come within an hour.
 
-At 30 credits for each request, 10,400 requests a day are 9.4 million of the 10 million credits in 30 days, by calculation. Web shares the rest.
+At 30 credits for each request, 10,400 requests a day are 9.4 million of the 10 million credits in 30 days, by calculation. That includes the balance reads above. Web shares the rest.
 
 **Balance.** The fee of a return is paid only if [the required balance](#what-reservations-hold-back) for the present reservations and unfinished tickets remains, with the fees of sent claims. It is compared again right before the send. With too little, the worker looks again after an hour. A return that also claims costs 5,000 lamports, as much as the claim that it replaces. The return of a refund costs 5,000 more.
 
@@ -235,13 +235,14 @@ At 30 credits for each request, 10,400 requests a day are 9.4 million of the 10 
 
 | What happens | What the worker does |
 | --- | --- |
-| The proof is not stored, not readable or different | `proof-unavailable` with the `reason` `store`, `read` or `different`. It tries again after 15 seconds, and later after up to five minutes. Nothing is closed, and the proceeds of a win go out by themselves. After ten minutes, `proofs-overdue` appears once. A restart does not start the ten minutes again. |
+| The proof is not stored, not readable or different | `proof-unavailable` with the `reason` `store`, `read` or `different`. It tries again after 15 seconds, and later after up to five minutes. Nothing is closed, and the proceeds of a win go out by themselves. After ten minutes, `proofs-overdue` with `count`, `oldestAt` and the oldest `ticket` appears once. A restart does not start the ten minutes again. |
+| The record in `ecvrf-checks/` is not published, or not even written | `check-unavailable` with the reason. The return waits for the record. After ten minutes, `proofs-overdue` appears in the same way, and the proceeds of a win go out by themselves. |
 | A shared transaction fails | `return-split`. Each ticket is then sent by itself. |
 | A return fails | `return-failed` with the ticket and the reason. It is repeated after one minute, then after twice the time, up to six hours. |
-| A return that also claims fails twice | `return-claims-alone`. The winners' claims take over the claim, and the return follows as a close. |
+| A return that also claims fails twice | `return-claims-alone`. Lost transactions do not count here. The winners' claims take over the claim, and the return follows as a close. |
 | The transaction is lost | It expires, and another one follows after one minute, then after twice the time, up to six hours, but not later than the next midnight UTC. A new day thus starts with the oldest tickets. |
 | `CloseNotReady` | The look at the chain was early. It is no failure, and the return is repeated after 15 seconds. |
-| Somebody else claims or closes first | The accounts show it. The return ends or becomes a close. |
+| Somebody else claims or closes first | The accounts show it. The return ends or becomes a close. `returned` appears for every closed ticket. Its `sent` is the transaction that the worker sent, or null. If somebody else was faster by a moment, the ticket was closed by their transaction and not by `sent`. Look at the ticket in the explorer to know. |
 | The history of a draw is gone | After four reads, `history-unavailable` with the ticket. No proof can be made, so the worker never closes this ticket. If it is closed already, its work ends. |
 | The history of a draw is too long | Others can add transactions to a ticket. After 20 requests the search pauses until the next UTC day and continues behind what it has read. From the second day on, `history-search-paused` with `days` appears. This never counts as a missing history. |
 | A ticket could be closed for more than a day | `returns-overdue` with `count`, `oldestAt` and the oldest `ticket`, once a UTC day. |
@@ -436,12 +437,12 @@ The total of the day stays 10,000 requests, and nothing is closed.
 **2. `allowlist`, after the program update.** Do this in the same release as the update.
 
 1. Set `CLOSE_TICKETS` to `allowlist` and `CLOSE_TICKET_PURCHASES` to the signatures of the test purchases, and run `D`. The log shows no `invalid-setting`. From now on, up to 10,400 requests a day are possible.
-2. For each named purchase, the log shows `returned` with the ticket and the signature. Compare that transaction in the explorer: both accounts are closed, and the buyer received the lamports of both.
+2. For each named purchase, the log shows `returned` with the ticket and, as `sent`, the transaction. Compare that transaction in the explorer: both accounts are closed, and the buyer received the lamports of both.
 3. Check that the proof of each closed ticket still opens, and that every other ticket is still open.
 
 **3. `all`.** Set `CLOSE_TICKETS` to `all`, empty `CLOSE_TICKET_PURCHASES` and run `D`. The oldest tickets go first, up to seven in one transaction. After a day, the log shows no `returns-overdue`.
 
-**To stop the returns,** set `CLOSE_TICKETS` to `off` and run `D`. A transaction that was already sent can still land. The worker follows it to its end, sends nothing again, and the winners' claims take over the wins. A closed ticket stays closed.
+**To stop the returns,** set `CLOSE_TICKETS` to `off` and run `D`. A transaction that was already sent can still land. The worker follows it to its end with a few requests of the returns' own share, so on that day the total can be slightly above 10,000. It sends nothing again, and the winners' claims take over the wins. A version that starts with `off` and nothing sent uses none of that share. A closed ticket stays closed.
 
 #### Check the feed
 
