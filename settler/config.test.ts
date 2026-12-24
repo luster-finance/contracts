@@ -292,6 +292,12 @@ test('the returns are off without a setting, and each stage needs the public add
   ).toEqual({ closing: { mode: 'allowlist', purchases }, proofUrl: PROOF_PUBLIC_URL, issues: [] });
 });
 
+test('the settings that are deployed publish the proofs on the site of web', async () => {
+  const file = Bun.file(new URL('wrangler.jsonc', import.meta.url));
+  const { vars } = Bun.JSONC.parse(await file.text()) as { vars: Settings };
+  expect(readClosing(vars)).toMatchObject({ proofUrl: 'https://testnet.luster.finance/', issues: [] });
+});
+
 test.each<[Settings, string]>([
   [{ CLOSE_TICKETS: 'all' }, 'CLOSE_TICKETS'],
   [{ CLOSE_TICKETS: 'ALL', PROOF_PUBLIC_URL }, 'CLOSE_TICKETS'],

@@ -42,7 +42,7 @@
     "MANUAL_STOP": "",
     "REFUND_DRILL": "",
     "PROVER_CHECK": "",
-    "PROOF_PUBLIC_URL": "",
+    "PROOF_PUBLIC_URL": "https://testnet.luster.finance/",
     "CLOSE_TICKETS": "off",
     "CLOSE_TICKET_PURCHASES": "",
   },

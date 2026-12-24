@@ -22,6 +22,7 @@ const vars = {
   SETTLER_FEE_PAYER_ADDRESS: feePayer.publicKey.toBase58(),
   CHECK_RPC_URLS: 'https://check.example/',
   RPC_NAMES: 'settle check',
+  PROOF_PUBLIC_URL: '',
 };
 
 /** Return a response to replace the chain's answer. */
