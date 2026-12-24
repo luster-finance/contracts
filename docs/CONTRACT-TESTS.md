@@ -49,7 +49,8 @@ Before scoped checks, pre-push ran `just verify` for every row. Pre-commit runs 
 
 | Pushed changes | Local checks | Reason |
 | --- | --- | --- |
-| Documentation | None | No program or client files changed. |
+| `docs/TECHNOLOGY.md` | Script tests | `set-gacha-program.test.ts` uses the Gacha program ID table as a fixture. |
+| Other documentation | None | No program or client files changed. |
 | SDK, IDLs or generated clients | Generated client comparison and offline TypeScript suites for the SDK, indexer, scripts and settler | Catch changes in serialized quotes, account layouts and consumers of the IDLs. CI compares the IDLs with the Anchor build. |
 | Scripts or settler | Script and settler tests for scripts; settler tests for Worker code | Catch regressions in settlement, refunds and claims in the offline tests. The client generator also checks generated clients. |
 | Indexer, TypeScript tests and fixtures | Indexer tests, SDK unit tests, end-to-end test type checking, or offline TypeScript suites for shared fixtures | Check projections, SDK behavior and calls in localnet tests using the affected code. CI starts the validator. |

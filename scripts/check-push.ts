@@ -21,6 +21,7 @@ const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const zero = /^0+$/;
 
 function checksForPath(path: string): Check[] | undefined {
+  if (path === 'docs/TECHNOLOGY.md') return ['scripts'];
   if (path.endsWith('.md') || path.startsWith('docs/')) return [];
   if (
     path.startsWith('.github/') ||

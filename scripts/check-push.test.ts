@@ -65,6 +65,7 @@ afterAll(() => rmSync(cwd, { recursive: true, force: true }));
 
 test.each([
   ['docs/guide with spaces.md', ['No push checks.']],
+  ['docs/TECHNOLOGY.md', ['bun test scripts']],
   [
     'client/example.mts',
     [
