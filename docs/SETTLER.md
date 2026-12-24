@@ -223,7 +223,7 @@ The program closes a ticket more than 256 slots after its deadline and after the
 | A draw without a saved proof or signature | 5 more, and up to 20 for each day of the search |
 | Scan for claimed tickets that no saved state knows | 1 a day |
 
-[returns.test.ts](../settler/returns.test.ts) counts them against a chain without the real program. The 24-hour model in [reservation-budget.test.ts](../settler/reservation-budget.test.ts) accepts the same purchases with and without returns. With 48 purchases and 11 old tickets, it uses 340 requests on an evenly spread day and 293 when the purchases come within an hour.
+[returns.test.ts](../settler/returns.test.ts) counts them against a chain without the real program. `bash scripts/measure-returns.sh` counts the first, second and fourth row, and a refund, with the real program on a local validator. The 24-hour model in [reservation-budget.test.ts](../settler/reservation-budget.test.ts) accepts the same purchases with and without returns. With 48 purchases and 11 old tickets, it uses 340 requests on an evenly spread day and 293 when the purchases come within an hour.
 
 At 30 credits for each request, 10,400 requests a day are 9.4 million of the 10 million credits in 30 days, by calculation. Web shares the rest.
 

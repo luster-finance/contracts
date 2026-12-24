@@ -45,6 +45,7 @@ These modules carry a fixed purchase paid in SOL to its delivery, or to its refu
 | [build-sbf.sh](../scripts/build-sbf.sh) | Fail a program build that reports a function over the SBF stack frame limit. `cargo build-sbf` only prints it. |
 | [require-agave.sh](../scripts/require-agave.sh), [wait-programs.ts](../scripts/wait-programs.ts) | Stop a localnet run early on a wrong validator version or a program that cannot be called. |
 | [measure-settlement.ts](../scripts/measure-settlement.ts) | Slots from purchase to settlement under faults on a local validator. |
+| [measure-returns.ts](../scripts/measure-returns.ts), [local-pool.ts](../scripts/local-pool.ts) | RPC requests of a return with the real program on a local validator, and the pool that both measurements use. |
 | [send-fresh.ts](../scripts/send-fresh.ts), [core-usage.ts](../scripts/core-usage.ts), [warm-up.ts](../scripts/warm-up.ts) | Purchases of that measurement with a blockhash of their own, how busy each core was, and the time before the first purchase under load. |
 | [settlement-slots/](settlement-slots/archive.json) | Results of its three runs as they were uploaded. |
 
