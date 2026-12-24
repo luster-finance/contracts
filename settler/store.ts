@@ -355,8 +355,14 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
     },
 
     missingProof(now) {
-      const [row] = all<{ ticket: string; job: string; proof_reads: number; proof_search: string | null }>(
-        `SELECT ticket, job, proof_reads, proof_search FROM returns JOIN jobs USING (ticket)
+      const [row] = all<{
+        ticket: string;
+        job: string;
+        proof_reads: number;
+        proof_failures: number;
+        proof_search: string | null;
+      }>(
+        `SELECT ticket, job, proof_reads, proof_failures, proof_search FROM returns JOIN jobs USING (ticket)
          WHERE ${unproven} AND proof_at <= ?
          ORDER BY proof_failures, accepted_slot LIMIT 1`,
         now,
@@ -369,6 +375,7 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
         ticket: row.ticket,
         known: { purchase: admission?.signature, settlement: landed('settle'), refund: landed('refund') },
         reads: row.proof_reads,
+        failures: row.proof_failures,
         search: JSON.parse(row.proof_search ?? '{}') as HistorySearch,
       };
     },
@@ -394,18 +401,19 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
       );
       await storage.sync();
     },
-    countProofFailure(ticket, now, { missing, first, longest }) {
-      const [{ n, reads }] = all<{ n: number; reads: number }>(
-        `UPDATE returns SET proof_failures = proof_failures + 1, proof_reads = proof_reads + ?,
-           proof_search = iif(?, NULL, proof_search)
-         WHERE ticket = ? RETURNING proof_failures AS n, proof_reads AS reads`,
-        Number(missing),
-        Number(missing),
+    delayProof: (ticket, at) =>
+      void all(
+        'UPDATE returns SET proof_failures = proof_failures + 1, proof_at = ? WHERE ticket = ?',
+        at,
         ticket,
-      );
-      all('UPDATE returns SET proof_at = ? WHERE ticket = ?', now + backOff(n - 1, first, longest), ticket);
-      return reads;
-    },
+      ),
+    countMissingHistory: (ticket, at) =>
+      all<{ reads: number }>(
+        `UPDATE returns SET proof_failures = proof_failures + 1, proof_reads = proof_reads + 1, proof_at = ?,
+           proof_search = NULL WHERE ticket = ? RETURNING proof_reads AS reads`,
+        at,
+        ticket,
+      )[0].reads,
     pauseProof: (ticket, at, search) =>
       // Its win is claimed by itself from now on, as after a failure.
       all<{ n: number }>(

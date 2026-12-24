@@ -553,22 +553,31 @@ test('the wait counts slots and the time in the ID, by the clock of the chain', 
   expect(wait(453, -(2n ** 63n))).toBe(0);
 });
 
-test('a missing history ends after four reads, half of them through the close', async () => {
-  const { w, store, add, run, returner, codes } = world();
-  await add('t0', {}, { proof: false });
-  w.readProof = () => {
-    throw new RpcFailure('history');
-  };
-  for (let i = 0; i < 6; i++) {
-    await returner.prove();
-    w.now += HOUR;
-  }
-  expect(w.proofs.map(({ closed }) => closed)).toEqual([false, true, false, true]);
-  expect(codes()).toEqual(['history-unavailable']);
-  await run(HOUR);
-  expect(w.built).toEqual([]);
-  expect(store.missingProofAt()).toBeNull();
-});
+test.each([
+  ['at noon UTC', 12, [0, MINUTE, 12 * HOUR, 36 * HOUR]],
+  // Midnight is too close to be another day.
+  ['shortly before midnight UTC', 23, [0, MINUTE, 6 * HOUR + MINUTE, 25 * HOUR]],
+])(
+  'a missing history ends after four reads on three days, half of them through the close, %s',
+  async (_, hour, times) => {
+    const { w, store, add, run, returner, codes } = world();
+    w.now = Math.ceil(w.now / DAY) * DAY + hour * HOUR;
+    const start = w.now;
+    await add('t0', {}, { proof: false });
+    const reads: number[] = [];
+    w.readProof = () => {
+      reads.push(w.now - start);
+      throw new RpcFailure('history');
+    };
+    for (; w.now < start + 4 * DAY; w.now += MINUTE) await returner.prove();
+    expect(reads).toEqual(times);
+    expect(w.proofs.map(({ closed }) => closed)).toEqual([false, true, false, true]);
+    expect(codes()).toEqual(['history-unavailable']);
+    await run(HOUR);
+    expect(w.built).toEqual([]);
+    expect(store.missingProofAt()).toBeNull();
+  },
+);
 
 test('an RPC that does not answer is no missing history', async () => {
   const { w, store, add, returner, codes } = world();

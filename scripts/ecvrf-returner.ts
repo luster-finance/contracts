@@ -100,19 +100,20 @@ export interface ReturnStore {
   finish(ticket: string): void;
 
   /** A finished draw without a proof that is due, or undefined. `reads` counts those without its history. */
-  missingProof(
-    now: number,
-  ): { ticket: string; known: KnownSignatures; reads: number; search: HistorySearch } | undefined;
+  missingProof(now: number):
+    | {
+        ticket: string;
+        known: KnownSignatures;
+        reads: number;
+        failures: number;
+        search: HistorySearch;
+      }
+    | undefined;
   saveProof(ticket: string, proof: SavedProof, now: number): Promise<void>;
-  /**
-   * Wait twice as long after each failure. Returns how many reads found the history `missing`. The next read
-   * then searches all of it again.
-   */
-  countProofFailure(
-    ticket: string,
-    now: number,
-    options: { missing: boolean; first: number; longest: number },
-  ): number;
+  /** Count a read that got no answer. The next one goes on at `at` where this one began. */
+  delayProof(ticket: string, at: number): void;
+  /** Count a read without the history. The next one searches all of it at `at`. Returns how many there were. */
+  countMissingHistory(ticket: string, at: number): number;
   /** Go on at `at` from `search`. Returns how often this ticket has paused. */
   pauseProof(ticket: string, at: number, search: HistorySearch): number;
   /** No proof can be made, so this ticket is never closed. */
@@ -166,6 +167,9 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
     clock.now() + Math.min(RETRY_MS * 2 ** (failures - 1), LONGEST_RETRY_MS);
   /** For what is no fault of the tickets, so each day starts with the oldest ones again. */
   const waitForDay = (times: number, sentAt: number) => Math.min(backOff(times), nextDay(sentAt));
+
+  /** The next midnight UTC, or later if that is less than six hours away. */
+  const muchLater = () => Math.max(nextDay(clock.now()), clock.now() + LONGEST_RETRY_MS);
 
   type Flight = NonNullable<ReturnType<ReturnStore['inFlight']>>;
 
@@ -300,7 +304,7 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
   async function prove() {
     const missing = store.missingProof(clock.now());
     if (!missing) return false;
-    const { ticket, known, reads, search } = missing;
+    const { ticket, known, reads, failures, search } = missing;
     try {
       // The logs of an open ticket and the close of a closed one hold the same terms.
       const proof = await chain.readProof(ticket, known, { closed: reads % 2 === 1, search });
@@ -314,9 +318,12 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
       const { reason } = error as { reason?: string };
       // A limit of the search says nothing about the history, but these answers do.
       const missing = reason === 'history' || reason === 'format';
-      const wait = { missing, first: RETRY_MS, longest: LONGEST_RETRY_MS };
-      const missed = store.countProofFailure(ticket, clock.now(), wait);
-      if (!missing) throw error;
+      if (!missing) {
+        store.delayProof(ticket, backOff(failures + 1));
+        throw error;
+      }
+      // One outage must not answer all of these reads, so only the second one follows soon.
+      const missed = store.countMissingHistory(ticket, reads ? muchLater() : backOff(1));
       if (missed < HISTORY_READS) return true;
       store.loseHistory(ticket);
       report({ code: 'history-unavailable', ticket });

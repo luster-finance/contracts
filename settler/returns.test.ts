@@ -1,11 +1,13 @@
 // Returns of storage deposits, through the worker's own Durable Object. See pool-host.ts.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { Transaction } from '@solana/web3.js';
-import { gachaProgram } from '../client/gacha.mjs';
+import { Keypair, Transaction } from '@solana/web3.js';
+import { gachaProgram, poolAddress } from '../client/gacha.mjs';
 import { HISTORY_REQUESTS } from '../scripts/ecvrf-proofs';
-import { recordedPurchase } from './fake-chain';
+import { newJob } from '../scripts/ecvrf-settlement';
+import { recordedPurchase, type Call } from './fake-chain';
 import { REQUESTS_PER_RETURN, RETURN_REQUESTS_PER_DAY } from './guard';
 import { openPool } from './pool-host';
+import { createPoolStore } from './store';
 
 const { buyer, treasury, amount, deadline } = recordedPurchase;
 const MINUTE = 60_000;
@@ -622,6 +624,60 @@ test('lost storage: a claimed ticket that nobody closed is found again', async (
   const search = { getSlot: 1, getSignaturesForAddress: 1, getTransaction: 3 };
   expect(world.byMethod('return')).toEqual({ ...scan, ...oneReturn, ...search, getMultipleAccounts: 3 });
 });
+
+const noTransactions = ({ id, method }: Call) =>
+  method === 'getTransaction' ? json(JSON.stringify({ jsonrpc: '2.0', id, result: null })) : undefined;
+
+test.each([
+  ['in the evening', EVENING],
+  ['around midnight UTC', Date.UTC(2026, 11, 24, 23, 45)],
+])('an RPC without transactions for 30 minutes %s does not end an open ticket', async (_, startedAt) => {
+  world = await openPool({ PROOF_PUBLIC_URL: '' }, startedAt);
+  await buy();
+  await world.run(5 * MINUTE);
+  // The version before this one saved no proofs.
+  world.host.sql.exec('DELETE FROM returns');
+  world.faults.rpc = noTransactions;
+  await world.restart(all);
+  await world.run(30 * MINUTE);
+  expect(world.row()).toMatchObject({ proof_state: 'missing', closed: 0 });
+  world.faults.rpc = null;
+  // By the end of the next UTC day.
+  const end = (Math.floor(startedAt / DAY) + 2) * DAY;
+  expect(await world.run(end - Date.now(), closed)).toBe(true);
+  expect(codes()).not.toContain('history-unavailable');
+  expect(world.published.size).toBe(1);
+});
+
+test.each([
+  ['a win', {}, ['settle', 'claim+close']],
+  ['a refund', { REFUND_DRILL: `1:${buyer}` }, ['refund', 'claim', 'close']],
+])(
+  'while a ticket waits for its history, %s is accepted, finished and returned',
+  async (_, drill, purposes) => {
+    world = await openPool({ ...all, ...drill });
+    const old = Keypair.generate().publicKey.toBase58();
+    const purchase = { ticket: old, pool: poolAddress.toBase58(), buyer, acceptedSlot: 1, deadlineSlot: 97 };
+    const { settlement } = createPoolStore(world.host, { mode: 'all' });
+    await settlement.save(
+      { ...newJob(purchase), outcome: 'settled', finished: true, claimState: 'done' },
+      { recovered: true },
+    );
+    await world.restart();
+    const waiting = () =>
+      world.host.sql.exec('SELECT proof_reads, proof_state FROM returns WHERE ticket = ?', old).toArray()[0];
+    await buy();
+    expect(await world.run(5 * MINUTE, closed)).toBe(true);
+    expect(sent()).toEqual(purposes);
+    // Still waiting. Without any history, the worker gives it up on the third UTC day.
+    expect(waiting()).toEqual({ proof_reads: 2, proof_state: 'missing' });
+    await world.run(DAY);
+    expect(waiting()).toEqual({ proof_reads: 3, proof_state: 'missing' });
+    await world.run(DAY);
+    expect(waiting()).toEqual({ proof_reads: 4, proof_state: 'lost' });
+    expect(world.logs.filter(({ code }) => code === 'history-unavailable')).toMatchObject([{ ticket: old }]);
+  },
+);
 
 test('a search over several days that missed the settlement starts again, and never gives up an open ticket', async () => {
   world = await openPool({}, EVENING);
