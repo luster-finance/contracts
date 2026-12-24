@@ -1510,6 +1510,10 @@ pub fn upgrade_rehearsal(net: &Localnet) {
     );
     net.success(&configured.signature, "finalized");
     upgrade("recover-partial");
+    // Stop an upload, fail to recover with the wrong key, recover, and write again. The second upload is
+    // stopped too, and stage-normal finishes it with the same command.
+    upgrade("interrupt-normal");
+    upgrade("recover-normal");
     upgrade("interrupt-normal");
     upgrade("stage-normal");
 

@@ -14,7 +14,7 @@ After the upgrade, do not install the previous Gacha build again (SHA-256 `d4996
 ## Rehearse locally
 
 1. In a separate checkout of deployment source commit `5f2c8e35a773c09220bad0a7f049ccc28956f321`, run `just --no-dotenv build`. Preserve the 555,576-byte Gacha build with the SHA-256 above for the starting program. The validator checks the hash before starting. See the [deployment record](LUS-97-devnet-deployment.md).
-2. In the LUS-162 checkout, run `just --no-dotenv test-gacha-upgrade /path/to/previous/gacha.so`. The recipe builds both release artifacts. On one validator it recovers a buffer, interrupts an upload and resumes it, upgrades the program and installs the recovery build. Preserve stdout as evidence. It records binary hashes and sizes, transaction signatures, balance changes, fees, rent, spill and phase durations.
+2. In the LUS-162 checkout, run `just --no-dotenv test-gacha-upgrade /path/to/previous/gacha.so`. The recipe builds both release artifacts. On one validator it interrupts an upload, fails to recover it with the wrong key, recovers it, writes it again with another interruption, upgrades the program and installs the recovery build. Preserve stdout as evidence. It records binary hashes and sizes, transaction signatures, balance changes, fees, rent, spill and phase durations.
 3. Compare the baseline and current `target/deploy/payments.so` with `cmp`. `just verify` checks the generated IDLs against the checked-in IDLs and drivers. To isolate the ABI diff, run `bun test tests/unit/gacha-abi.test.ts`.
 
 The rehearsal measures purchase intake stop, expiry wait, program upgrade, test purchase, refund, closure and resumption. Intake stop is represented by stopping quote issuance in the rehearsal. Deployment timing for Web and the settlement worker is measured separately. The remaining-stock estimate of 91 prizes already includes the winning test purchase.
@@ -64,18 +64,36 @@ done
 
 `GACHA_BUFFER` selects the key that a command uses. Set it before each stage as shown below, and compare the line `Buffer address` of every command with the recorded address.
 
-### 2. Write the update into its buffer
+### 2. Calculate the cost
+
+These values are the input of every later calculation. All are in lamports:
+
+```sh
+recorded_spend=1700853043
+recorded_balance=13296046983
+other_spend=0
+spent=$(bun scripts/deploy-gacha.ts upgrade-spend "$((recorded_spend + other_spend))" "$recorded_balance")
+echo "$spent"
+bun scripts/deploy-gacha.ts upgrade-costs "$spent"
+```
+
+- `recorded_spend` is the cumulative spend at finalized slot 536174280, and `recorded_balance` is what the admin held at that slot.
+- `other_spend` is what other wallets have paid since that slot from money that did not come from the admin, such as the purchases of LUS-190 and LUS-197. Use the actual amounts and add SOL that the admin received from outside. Do not add payments of the admin, because the balance already shows them.
+
+When an amount changes, set the variable and repeat the last three commands. `upgrade-spend` prints one number: the record plus what has left the admin wallet since. It never prints less than 1,713,553,043, which includes the full 12,700,000 lamports of the LUS-190 trial, and the upgrade commands refuse a smaller value. The lamports in the buffer that `GACHA_BUFFER` selects are left out, because the budget adds the whole buffer.
+
+`upgrade-costs` reads the sizes of both local builds, the size of the finalized program and the current rent. It needs no key and sends nothing. `upgrade.peak` is the highest spend during the update, `recovery.peak` during an immediate change to the recovery build, and `left` is what remains below 3,300,000,000. The command fails when a peak exceeds that limit.
+
+### 3. Write the update into its buffer
 
 Purchases stay open during this step. Read the cumulative spend directly before each command that takes it:
 
 ```sh
 export GACHA_BUFFER="$normal_buffer"
-spent=$(bun scripts/deploy-gacha.ts upgrade-spend)
+spent=$(bun scripts/deploy-gacha.ts upgrade-spend "$((recorded_spend + other_spend))" "$recorded_balance")
 echo "$spent"
 bun scripts/deploy-gacha.ts write-upgrade-buffer "$new_sha" "$prior_sha" "$spent" normal "$recovery_sha"
 ```
-
-`upgrade-spend` prints one number in lamports. It starts from the recorded 1,700,853,043 lamports at an admin balance of 13,296,046,983 (finalized slot 536174280) and adds what has left the wallet since. It never prints less than 1,713,553,043, which includes the full 12,700,000 lamports of the LUS-190 trial, and the upgrade commands refuse a smaller value. The lamports in the selected buffer are left out, because the budget adds the whole buffer. If another wallet paid for something, or if the admin received SOL from outside after that slot, add that amount to `spent`.
 
 The command prints `Upgrade cost estimates` and stops before sending if a peak exceeds 3,300,000,000 lamports. The peak covers the update and an immediate change to the recovery build.
 
@@ -94,7 +112,7 @@ echo "$new_sha"
 
 `authority` must be the admin address and the two hashes must be equal.
 
-### 3. Stop purchases and wait
+### 4. Stop purchases and wait
 
 Stop the quotes of the Web app and set `MANUAL_STOP` in the settlement worker. Continue only when both are confirmed. The worker accepts no quote that expires more than 120 seconds ahead, so this is an upper bound for the newest one:
 
@@ -111,10 +129,10 @@ until bun scripts/check-upgrade-ready.ts "$last_expiry"; do sleep 10; done
 
 If a pending ticket or a refund stays, interrupt the loop and find the cause. Do not upgrade.
 
-### 4. Upgrade and verify
+### 5. Upgrade and verify
 
 ```sh
-spent=$(bun scripts/deploy-gacha.ts upgrade-spend)
+spent=$(bun scripts/deploy-gacha.ts upgrade-spend "$((recorded_spend + other_spend))" "$recorded_balance")
 echo "$spent"
 bun scripts/deploy-gacha.ts upgrade "$new_sha" "$prior_sha" "$spent" normal "$recovery_sha"
 verified=$(bun scripts/deploy-gacha.ts verify "$new_sha" normal)
@@ -127,7 +145,7 @@ echo "$upgrade_slot"
 
 If the upgrade cannot be completed, [recover the buffer](#recover-an-unfinished-buffer).
 
-### 5. Test, close and count
+### 6. Test, close and count
 
 Resume purchases for the tester only. Confirm a win, a refund and the removal of both tickets. Then count the finalized closures since the upgrade. Use an RPC with the full history. Its URL can contain a key, so it is not shown while you enter it:
 
@@ -168,15 +186,15 @@ This stops closures and keeps purchases, settlement and refunds. First stop auto
 
 ```sh
 export GACHA_BUFFER="$recovery_buffer"
-spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend)
+spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend "$((recorded_spend + other_spend))" "$recorded_balance")
 echo "$spent_after_upgrade"
 bun scripts/deploy-gacha.ts write-upgrade-buffer "$recovery_sha" "$new_sha" "$spent_after_upgrade" recovery
 ```
 
-The rules of steps 2 and 3 apply here too: repeat the block after an interruption, and stop purchases and wait before the upgrade. Then install and verify it:
+The rules of steps 3 and 4 apply here too: repeat the block after an interruption, and stop purchases and wait before the upgrade. Then install and verify it:
 
 ```sh
-spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend)
+spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend "$((recorded_spend + other_spend))" "$recorded_balance")
 echo "$spent_after_upgrade"
 bun scripts/deploy-gacha.ts upgrade "$recovery_sha" "$new_sha" "$spent_after_upgrade" recovery
 bun scripts/deploy-gacha.ts verify "$recovery_sha" recovery

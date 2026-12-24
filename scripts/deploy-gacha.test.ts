@@ -171,12 +171,17 @@ test.each([
 });
 
 test('the cumulative spend follows the admin balance and leaves out the open buffer', () => {
-  const recorded = 13_296_046_983;
+  const recorded = { spent: 1_700_853_043, balance: 13_296_046_983 };
   const buffer = 1_467_671_675;
-  expect(cumulativeSpend(recorded, 0)).toBe(MIN_UPGRADE_SPEND);
-  expect(cumulativeSpend(recorded - 12_700_000, 0)).toBe(1_713_553_043);
-  expect(cumulativeSpend(recorded - 12_700_000 - buffer - 6_600_000, buffer)).toBe(1_720_153_043);
-  expect(cumulativeSpend(recorded - 12_700_000 - buffer, 0)).toBe(1_713_553_043 + buffer);
+  const spend = (paid: number, open = 0) => cumulativeSpend(recorded, recorded.balance - paid - open, open);
+  expect(spend(0)).toBe(MIN_UPGRADE_SPEND);
+  expect(spend(12_700_000)).toBe(1_713_553_043);
+  expect(spend(19_300_000, buffer)).toBe(1_720_153_043);
+  // A buffer that is not selected counts as spent.
+  expect(spend(12_700_000 + buffer)).toBe(1_713_553_043 + buffer);
+  // Purchases of another wallet are added to the record.
+  const other = { ...recorded, spent: recorded.spent + 5_000_000 };
+  expect(cumulativeSpend(other, recorded.balance - 12_700_000, 0)).toBe(1_718_553_043);
 });
 
 const scratch = mkdtempSync(join(tmpdir(), 'deploy-gacha-'));

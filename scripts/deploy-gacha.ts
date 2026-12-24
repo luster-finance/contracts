@@ -31,10 +31,8 @@ export const MAX_PROGRAM_COST = 2_400_000_000 - MAX_POOL_COST - STAGE_2_COST;
 export const MAX_UPGRADE_TOTAL = 3_300_000_000;
 /** The build before LUS-162. It would let a closed ticket be created again, so it cannot be installed any more. */
 const RETIRED_SHA256 = 'd499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407';
-/** What Devnet had cost when the admin held `balance`, at finalized slot 536174280. */
-const RECORDED_SPEND = { spent: 1_700_853_043, balance: 13_296_046_983 };
-/** The recorded spend with the whole funding of the LUS-190 trial. */
-export const MIN_UPGRADE_SPEND = RECORDED_SPEND.spent + 12_700_000;
+/** The Devnet spend at finalized slot 536174280 with the whole funding of the LUS-190 trial. */
+export const MIN_UPGRADE_SPEND = 1_700_853_043 + 12_700_000;
 const UPGRADE_OPERATIONS = 150_000;
 const RECOVERY_TRIAL_RESERVE = 6_000_000;
 const PRIORITY_FEE = '20000';
@@ -366,31 +364,42 @@ function checkUpgradeRequest({ sha256: approved, recovery, spent }: UpgradeTarge
 }
 
 /**
- * The cumulative Devnet spend. The balance of the buffer is not part of it, because the budget of an upgrade
- * already contains the whole buffer.
+ * The cumulative Devnet spend: a recorded spend and what has left the admin wallet since that record. The
+ * balance of the buffer is not part of it, because the budget of an upgrade already contains the whole buffer.
  */
-export function cumulativeSpend(adminBalance: number, bufferBalance: number) {
-  const { spent, balance } = RECORDED_SPEND;
-  return Math.max(MIN_UPGRADE_SPEND, spent + balance - adminBalance - bufferBalance);
-}
-
-async function readCumulativeSpend(target: GachaDeployment, bufferKey: string) {
-  const connection = new Connection(target.rpc, 'finalized');
-  assert.equal(await connection.getGenesisHash(), target.genesisHash, 'The RPC serves another cluster');
-  const addresses = [target.admin, readKey(bufferKey).publicKey];
-  const [admin, buffer] = await connection.getMultipleAccountsInfo(addresses, 'finalized');
-  assert.ok(admin, 'The admin wallet does not exist');
-  return cumulativeSpend(admin.lamports, buffer?.lamports ?? 0);
-}
-
-async function checkUpgradeBudget(
-  target: UpgradeTarget,
-  connection: Connection,
-  before: number,
-  size: number,
+export function cumulativeSpend(
+  recorded: { spent: number; balance: number },
+  adminBalance: number,
   bufferBalance: number,
 ) {
-  const recovery = target.recovery && approvedBinary(target.recovery.binary, target.recovery.sha256).length;
+  return Math.max(MIN_UPGRADE_SPEND, recorded.spent + recorded.balance - adminBalance - bufferBalance);
+}
+
+async function readOnly(target: GachaDeployment) {
+  const connection = new Connection(target.rpc, 'finalized');
+  assert.equal(await connection.getGenesisHash(), target.genesisHash, 'The RPC serves another cluster');
+  return connection;
+}
+
+async function readCumulativeSpend(
+  target: GachaDeployment,
+  recorded: { spent: number; balance: number },
+  bufferKey?: string,
+) {
+  const connection = await readOnly(target);
+  const addresses = [target.admin, ...(bufferKey ? [readKey(bufferKey).publicKey] : [])];
+  const [admin, buffer] = await connection.getMultipleAccountsInfo(addresses, 'finalized');
+  assert.ok(admin, 'The admin wallet does not exist');
+  return cumulativeSpend(recorded, admin.lamports, buffer?.lamports ?? 0);
+}
+
+async function readUpgradeCosts(
+  connection: Connection,
+  spent: number,
+  before: number,
+  size: number,
+  recovery?: number,
+) {
   const lengths = new Set([before + PROGRAM_DATA_HEADER, size + PROGRAM_DATA_HEADER, size + BUFFER_HEADER]);
   if (recovery !== undefined) {
     lengths.add(recovery + BUFFER_HEADER);
@@ -404,9 +413,36 @@ async function checkUpgradeBudget(
   const rent = (n: number) => bySize.get(n)!;
   const costs =
     recovery === undefined
-      ? { upgrade: upgradeCosts(target.spent, before, size, rent) }
-      : upgradePeakCosts(target.spent, before, size, recovery, rent);
-  const peak = Math.max(...Object.values(costs).map((row) => row.peak));
+      ? { upgrade: upgradeCosts(spent, before, size, rent) }
+      : upgradePeakCosts(spent, before, size, recovery, rent);
+  return { costs, peak: Math.max(...Object.values(costs).map((row) => row.peak)) };
+}
+
+/** Calculate the update and an immediate recovery from the local builds. It needs no key and sends nothing. */
+async function printUpgradeCosts(target: GachaDeployment, spent: number) {
+  const connection = await readOnly(target);
+  const deployed = await readProgram(connection, target.program);
+  assert.ok(deployed, 'The program is not deployed');
+  const { costs, peak } = await readUpgradeCosts(
+    connection,
+    spent,
+    deployed.binary.length,
+    statSync(releaseBinaries.normal).size,
+    statSync(releaseBinaries.recovery).size,
+  );
+  console.log(JSON.stringify({ spent, ...costs, peak, left: MAX_UPGRADE_TOTAL - peak }, null, 2));
+  assert.ok(peak <= MAX_UPGRADE_TOTAL, `The cumulative peak would exceed ${sol(MAX_UPGRADE_TOTAL)}`);
+}
+
+async function checkUpgradeBudget(
+  target: UpgradeTarget,
+  connection: Connection,
+  before: number,
+  size: number,
+  bufferBalance: number,
+) {
+  const recovery = target.recovery && approvedBinary(target.recovery.binary, target.recovery.sha256).length;
+  const { costs, peak } = await readUpgradeCosts(connection, target.spent, before, size, recovery);
   assert.ok(
     target.totalLimit === undefined || new URL(target.rpc).hostname === '127.0.0.1',
     'Only the local validator uses a separate budget',
@@ -758,8 +794,15 @@ if (import.meta.main) {
     assert.ok(authorityKey && bufferKey, 'Set DEMO_PAYER and GACHA_BUFFER to the approved keypair files');
     await recoverUpgradeBuffer({ ...devnetGacha(), authorityKey, bufferKey });
   } else if (command === 'upgrade-spend') {
-    assert.ok(args.length === 0 && process.env.GACHA_BUFFER, 'Use upgrade-spend and set GACHA_BUFFER');
-    console.log(await readCumulativeSpend(devnetGacha(), process.env.GACHA_BUFFER));
+    assert.ok(
+      args.length === 2 && args.every((value) => /^\d+$/.test(value)),
+      'Use upgrade-spend <recorded spend> <admin balance at that record>, both in lamports',
+    );
+    const [spent, balance] = args.map(Number);
+    console.log(await readCumulativeSpend(devnetGacha(), { spent, balance }, process.env.GACHA_BUFFER));
+  } else if (command === 'upgrade-costs') {
+    assert.ok(args.length === 1 && /^\d+$/.test(args[0]), 'Use upgrade-costs <cumulative lamports>');
+    await printUpgradeCosts(devnetGacha(), Number(args[0]));
   } else if (command === 'write-upgrade-buffer' || command === 'upgrade') {
     const [previousSha256, spent, kind, recoverySha256, ...extra] = rest;
     assert.ok(

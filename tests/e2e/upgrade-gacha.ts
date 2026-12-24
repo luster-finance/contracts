@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   Connection,
@@ -44,7 +44,7 @@ const bufferKey = join(
   recoveryStage ? 'recovery.json' : stage === 'recover-partial' ? 'partial.json' : 'normal.json',
 );
 let buffer: Keypair;
-if (['recover-partial', 'interrupt-normal', 'stage-recovery'].includes(stage)) {
+if (['recover-partial', 'interrupt-normal', 'stage-recovery'].includes(stage) && !existsSync(bufferKey)) {
   buffer = Keypair.generate();
   writeFileSync(bufferKey, JSON.stringify(Array.from(buffer.secretKey)), { mode: 0o600, flag: 'wx' });
 } else {
@@ -146,18 +146,9 @@ if (stage === 'recover-partial') {
   const rebuilt = { ...target, binary: recovery, sha256: hashes[2] };
   assert.notEqual(recoveryBytes.length, partial.binary.length);
   await recoverUpgradeBuffer(rebuilt);
-  // A second recovery finds nothing and must not look like a success.
-  const again = await recoverUpgradeBuffer(rebuilt).then(
-    () => 'no error',
-    (error: Error) => error.message,
-  );
   const after = await payerBalance();
   const [closed] = await connection.getSignaturesForAddress(buffer.publicKey, { limit: 1 }, 'finalized');
   assert(closed && closed.err === null && closed.signature !== createSignature);
-  assert.equal(
-    again,
-    `Buffer ${buffer.publicKey} does not exist. Its latest transaction is ${closed.signature}. Nothing was recovered`,
-  );
   const landed = await connection.getTransaction(closed.signature, { commitment: 'finalized' });
   assert(landed?.meta);
   assert.equal(after - funded, lamports - landed.meta.fee);
@@ -216,10 +207,12 @@ if (stage === 'recover-partial') {
   );
 } else if (stage === 'interrupt-normal') {
   // Ctrl-C during the upload. The operator then repeats the command, which is the stage-normal stage.
+  // After a recovery the same key is used again, so its earlier transactions are not counted.
+  const earlier = (await transactions()).length;
   const interrupt = async () => {
     for (;;) {
-      const sent = await connection.getSignaturesForAddress(buffer.publicKey, { limit: 50 }, 'confirmed');
-      if (sent.length === 50) return process.kill(process.pid, 'SIGINT');
+      const sent = await connection.getSignaturesForAddress(buffer.publicKey, {}, 'confirmed');
+      if (sent.length >= earlier + 50) return process.kill(process.pid, 'SIGINT');
       await Bun.sleep(50);
     }
   };
@@ -247,7 +240,41 @@ if (stage === 'recover-partial') {
     actualFees: before - after - partial.lamports,
     writtenChunks: written,
     chunks: found.length,
-    transactions: (await transactions()).length,
+    transactions: (await transactions()).length - earlier,
+  });
+} else if (stage === 'recover-normal') {
+  const partial = await readBuffer(connection, buffer.publicKey, admin.publicKey);
+  assert(partial && !partial.binary.equals(normalBytes), 'The upload was not interrupted');
+  // The wrong key selects a buffer that does not exist. This must fail and leave the real one.
+  const wrong = Keypair.generate();
+  const wrongKey = join(scratch, 'wrong.json');
+  writeFileSync(wrongKey, JSON.stringify(Array.from(wrong.secretKey)), { mode: 0o600, flag: 'wx' });
+  const missing = await recoverUpgradeBuffer({ ...target, bufferKey: wrongKey }).then(
+    () => 'no error',
+    (error: Error) => error.message,
+  );
+  assert.equal(
+    missing,
+    `Buffer ${wrong.publicKey} does not exist. It has no transaction. Nothing was recovered`,
+  );
+  assert.equal(await payerBalance(), before);
+  assert.equal((await readBuffer(connection, buffer.publicKey))?.lamports, partial.lamports);
+  report({ step: 'recovery with the wrong key', missing, before, after: before, buffer: partial.lamports });
+
+  await recoverUpgradeBuffer(target);
+  assert.equal(await readBuffer(connection, buffer.publicKey), null);
+  const after = await payerBalance();
+  const [closed] = await transactions();
+  const landed = await connection.getTransaction(closed.signature, { commitment: 'finalized' });
+  assert(landed?.meta && landed.meta.err === null);
+  assert.equal(after - before, partial.lamports - landed.meta.fee);
+  report({
+    step: 'recovery with the right key',
+    signature: closed.signature,
+    before,
+    after,
+    returned: partial.lamports,
+    fee: landed.meta.fee,
   });
 } else if (stage === 'stage-normal' || stage === 'stage-recovery') {
   const partial = await readBuffer(connection, buffer.publicKey);
