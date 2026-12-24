@@ -173,8 +173,9 @@ test('the previous version could start again on the new storage', async () => {
   await service.reserve(request('b'.repeat(32)));
   await service.wake();
   const oldTables = tablesOf(previous());
+  const newTables = new Map(tablesOf(host));
   expect(
-    tablesOf(host).map(([name, columns], i) => [name, columns.slice(0, oldTables[i][1].length)] as const),
+    oldTables.map(([name, columns]) => [name, newTables.get(name)?.slice(0, columns.length)] as const),
   ).toEqual(oldTables);
   // The previous Worker saves with an explicit column list. It can still insert and update jobs.
   host.sql.exec(
@@ -265,6 +266,7 @@ test('a restart resumes only unpaid claims from old saves and a finalized scan',
     async readAdmission() {
       throw new Error('no settlement expected');
     },
+    readOutcome: async () => ({ outcome: { status: 'settled' } }),
     async readTicket({ ticket: id }) {
       return { slot, state: 'settled', claimed: paidTickets.has(id) };
     },
@@ -340,4 +342,90 @@ test('a restart resumes only unpaid claims from old saves and a finalized scan',
     ticket: winner,
   });
   expect(await final.settlement.load(ticket)).toEqual(job);
+});
+
+/** Finished tickets of the previous version: `settled` ones with a landed settlement, and a refund. */
+function finishedHost() {
+  const host = previous();
+  for (const [id, outcome] of [
+    ['old-win', 'settled'],
+    ['old-refund', 'refunded'],
+  ]) {
+    const saved = {
+      ...job,
+      ticket: id,
+      purchase: { ...job.purchase, ticket: id },
+      outcome,
+      finished: true,
+      attempt: null,
+    };
+    host.sql.exec(
+      'INSERT INTO jobs VALUES (?, 4, 1, ?, 0, 1, 1, 1000, NULL, ?)',
+      id,
+      outcome,
+      JSON.stringify(saved),
+    );
+  }
+  return host;
+}
+const everything = { mode: 'all' } as const;
+const proof = { purchase: 'bought', body: '{}', slot: 2_000 };
+const proofs = (host: ReturnType<typeof previous>) =>
+  host.sql.exec('SELECT ticket, proof_state, closed FROM returns ORDER BY ticket').toArray();
+
+test('finished tickets of the previous version get a proof first, and are returned only after it', async () => {
+  const host = finishedHost();
+  const store = createPoolStore(host, everything);
+  // The purchase that is still open is no part of it.
+  expect(proofs(host)).toEqual([
+    { ticket: 'old-refund', proof_state: 'missing', closed: 0 },
+    { ticket: 'old-win', proof_state: 'missing', closed: 0 },
+  ]);
+  const at = now * 1_000;
+  expect(store.returns.due(at)).toEqual([]);
+  expect(store.missingProofAt()).toBe(0);
+  await store.returns.saveProof('old-win', proof, at);
+  expect(store.returns.due(at)).toEqual([]);
+  store.markProofPublished('old-win');
+  expect(store.returns.due(at).map(({ purchase }) => purchase.ticket)).toEqual(['old-win']);
+});
+
+test('the migration to the returns can stop anywhere and run again, and the second start changes nothing', async () => {
+  const host = finishedHost();
+  const interrupted = (statement: string) => () =>
+    createPoolStore({
+      ...host,
+      sql: {
+        exec(query, ...bindings) {
+          if (query.trim().startsWith(statement)) throw new Error('interrupted');
+          return host.sql.exec(query, ...bindings);
+        },
+      },
+    });
+  expect(interrupted('CREATE TABLE IF NOT EXISTS returns')).toThrow('interrupted');
+  expect(interrupted('INSERT OR IGNORE INTO returns')).toThrow('interrupted');
+  const store = createPoolStore(host, everything);
+  await store.returns.saveProof('old-win', proof, now * 1_000);
+  const before = proofs(host);
+  createPoolStore(host, everything);
+  expect(proofs(host)).toEqual(before);
+});
+
+test('the previous version continues after returns were prepared, and what it finishes meanwhile gets a proof', async () => {
+  const host = finishedHost();
+  const store = createPoolStore(host);
+  await store.returns.saveProof('old-win', proof, now * 1_000);
+  store.markProofPublished('old-win');
+  // The previous version reads and writes only its own columns. It settles and publishes the open purchase.
+  const read = host.sql.exec('SELECT finished, outcome, published FROM jobs ORDER BY ticket').toArray();
+  expect(read).toHaveLength(3);
+  host.sql.exec(
+    "UPDATE jobs SET revision = 5, finished = 1, outcome = 'settled', judged = 1, published = 1, job = ? WHERE ticket = ?",
+    JSON.stringify({ ...job, revision: 5, outcome: 'settled', finished: true, attempt: null }),
+    ticket,
+  );
+  const again = createPoolStore(host, everything);
+  expect(proofs(host)).toContainEqual({ ticket, proof_state: 'missing', closed: 0 });
+  expect(proofs(host)).toContainEqual({ ticket: 'old-win', proof_state: 'published', closed: 0 });
+  expect(again.nextDueClaim(now * 1_000, 'pending')).not.toBe('old-win');
 });

@@ -301,7 +301,7 @@ async function measure(name: ConditionName, upstream: string, output: string) {
     async send(attempt, options) {
       const seen = observe(current);
       seen.sends++;
-      if (attempt.purpose === 'settle') seen.firstSend ??= slots.now();
+      if ('purpose' in attempt && attempt.purpose === 'settle') seen.firstSend ??= slots.now();
       const sent = await chain.send(attempt, options);
       if (seen.sends === 1) restart();
       return sent;

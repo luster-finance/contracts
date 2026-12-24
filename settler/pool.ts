@@ -1,15 +1,24 @@
 import { DurableObject } from 'cloudflare:workers';
 import { gachaProgram, poolAddress } from '../client/gacha.mjs';
 import { createEcvrfChecker } from '../scripts/ecvrf-check';
+import { proofKey } from '../scripts/ecvrf-proofs';
 import { connectEcvrfChain, connectRpc } from '../scripts/ecvrf-relayer';
+import { createEcvrfReturner } from '../scripts/ecvrf-returner';
 import { createEcvrfSettler, failureReason } from '../scripts/ecvrf-settler';
 import type { ReserveInput, SettlerApi } from './api';
-import { recordPublisher, stateKey, stateWriter } from './checks';
-import { ConfigError, readConfig, readProverCheck, readProverSeed, type Settings } from './config';
+import { proofPublisher, recordPublisher, stateKey, stateWriter } from './checks';
+import {
+  ConfigError,
+  readClosing,
+  readConfig,
+  readProverCheck,
+  readProverSeed,
+  type Settings,
+} from './config';
 import { createPoolFeed } from './feed';
 import { connectFeedSocket } from './feed-socket';
 import { createProverCheck } from './prover-check';
-import { createPoolService, drillOf, utcDay, type WinnerRun } from './service';
+import { createPoolService, drillOf, utcDay, type ReturnRun, type WinnerRun } from './service';
 import { BASE_TRANSACTION_FEE } from './guard';
 import { createPoolStore } from './store';
 
@@ -35,7 +44,8 @@ const log = (event: object) => console.log(JSON.stringify(event));
 
 /** Settles one fixed pool. A single instance owns its reservations, tickets and stops. */
 export class PoolSettler extends DurableObject<Env> implements SettlerApi {
-  #store = createPoolStore(this.ctx.storage);
+  #closing = readClosing(this.env as unknown as Settings);
+  #store = createPoolStore(this.ctx.storage, this.#closing.closing);
   #service: ReturnType<typeof createPoolService> | null = null;
 
   /** Built on first use. It throws only without a fee payer, a settling RPC or a genesis hash. */
@@ -43,7 +53,8 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
     if (this.#service) return this.#service;
     const store = this.#store;
     const config = readConfig(this.env as unknown as Settings);
-    for (const setting of config.issues) log({ code: 'invalid-setting', setting });
+    const { closing, proofUrl, issues } = this.#closing;
+    for (const setting of [...config.issues, ...issues]) log({ code: 'invalid-setting', setting });
     const clock = { now: () => Date.now() };
     const sources = config.sources.map(({ name, ...endpoint }) => {
       const options = {
@@ -73,18 +84,23 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
     const chain = connectEcvrfChain(chainOptions);
     let winnerRun: WinnerRun | null = null;
     const primary = sources[0];
-    const winnerRpc = connectRpc(primary.endpoint, {
-      timeoutMs: RPC_TIMEOUT_MS,
-      onRequest() {
-        if (!winnerRun) throw new Error('No winner RPC budget');
-        winnerRun.request();
-      },
-    });
-    const winnerChain = connectEcvrfChain({
-      ...chainOptions,
-      sources: [{ name: primary.name, connection: winnerRpc.connection }],
-      // Protect the daily priority-fee reserve for critical transactions.
-      priorityFee: { ...priorityFee, unitPrice: 0 },
+    /** A chain whose requests all count for one budget. `request` throws when the budget is used up. */
+    const budgeted = (request: () => void) =>
+      connectEcvrfChain({
+        ...chainOptions,
+        sources: [
+          {
+            name: primary.name,
+            connection: connectRpc(primary.endpoint, { timeoutMs: RPC_TIMEOUT_MS, onRequest: request })
+              .connection,
+          },
+        ],
+        // Protect the daily priority-fee reserve for critical transactions.
+        priorityFee: { ...priorityFee, unitPrice: 0 },
+      });
+    const winnerChain = budgeted(() => {
+      if (!winnerRun) throw new Error('No winner RPC budget');
+      winnerRun.request();
     });
     const sendWinner = winnerChain.send;
     winnerChain.send = async (attempt, options) => {
@@ -106,6 +122,30 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
         winnerRun = null;
       }
     }
+    let returnRun: ReturnRun | null = null;
+    const returnPorts = {
+      store: store.returns,
+      clock,
+      maySpend: (balance: number) => returnRun?.maySpend(balance) ?? false,
+      onSpend: () => returnRun?.invalidateBalance(),
+      report: log,
+    };
+    const returner = createEcvrfReturner({
+      ...returnPorts,
+      chain: budgeted(() => {
+        if (!returnRun) throw new Error('No return RPC budget');
+        returnRun.request();
+      }),
+    });
+    async function withReturnBudget(run: ReturnRun, action: () => Promise<void>) {
+      returnRun = run;
+      try {
+        await action();
+      } finally {
+        returnRun = null;
+      }
+    }
+    const { prove } = createEcvrfReturner({ ...returnPorts, chain: winnerChain });
     const settler = createEcvrfSettler({
       store: store.settlement,
       chain,
@@ -117,9 +157,14 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
       winnerChain,
     });
     const publish = recordPublisher(this.env.ECVRF_CHECKS);
+    const publishProof = proofPublisher(this.env.ECVRF_PROOFS, proofUrl ?? '');
     const checker = createEcvrfChecker({
       genesisHash,
-      store: { ...store.checks, publish },
+      store: {
+        ...store.checks,
+        publish,
+        saveProof: (ticket, proof) => store.returns.saveProof(ticket, proof, clock.now()),
+      },
       chain,
       clock,
       report: log,
@@ -139,8 +184,18 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
         advance: (ticket, run) => withWinnerBudget(run, () => settler.advanceClaim(ticket)),
         advanceRefund: settler.advanceClaim,
         recover: (run) => withWinnerBudget(run, () => settler.recoverWins(winnerChain.unclaimedWins)),
+        prove: (run) => withWinnerBudget(run, prove),
         feeLamports: BASE_TRANSACTION_FEE,
       },
+      returns: {
+        enabled: closing.mode !== 'off',
+        advance: (run) => withReturnBudget(run, returner.advance),
+        recover: (run) => withReturnBudget(run, returner.recover),
+      },
+      ...(proofUrl && {
+        publishProof: (ticket: string, purchase: string, body: string) =>
+          publishProof(proofKey(genesisHash, ticket, purchase), body),
+      }),
       checkAll: checker.checkAll,
       chain,
       feed: createPoolFeed({

@@ -1,0 +1,469 @@
+// Batches, failures and waits of the returns, with the real store and a chain of many tickets.
+import { expect, test } from 'bun:test';
+import { openSqliteHost } from '../settler/sqlite-host';
+import { createPoolStore, type Closing } from '../settler/store';
+import { HistorySearchPaused, type ReadProofOptions } from './ecvrf-proofs';
+import {
+  createEcvrfReturner,
+  RETURNS_PER_TRANSACTION,
+  waitToClose,
+  type DepositView,
+  type ReturnChain,
+  type ReturnEvent,
+} from './ecvrf-returner';
+import { newJob, type ClaimState, type SignatureView } from './ecvrf-settlement';
+import { BuildFailure, RpcFailure, type SendResult } from './ecvrf-settler';
+
+const SECOND = 1_000;
+const HOUR = 3_600 * SECOND;
+const purchaseOf = (ticket: string, acceptedSlot = 100) => ({
+  ticket,
+  pool: 'pool',
+  buyer: `buyer of ${ticket}`,
+  acceptedSlot,
+  deadlineSlot: acceptedSlot + 96,
+});
+type OnChain = {
+  claimed: boolean;
+  closed: boolean;
+  /** Error names of the program, while they apply. */
+  claimError?: string;
+  closeError?: string;
+  expiry: bigint;
+};
+
+function world(closing: Closing = { mode: 'all' }) {
+  const w = {
+    now: 1_790_000_000_000,
+    slot: 10_000,
+    balance: 10_000_000,
+    chain: new Map<string, OnChain>(),
+    events: [] as ReturnEvent[],
+    built: [] as string[][],
+    /** Replaces the result of a send. Null loses the transaction. */
+    onSend: null as null | ((items: string[]) => SendResult | null | undefined),
+    statuses: new Map<string, SignatureView>(),
+    proofs: [] as ReadProofOptions[],
+    readProof: null as null | (() => never),
+    spends: 0,
+    /** Tickets for which a transaction has room. */
+    fits: Infinity,
+  };
+  const store = createPoolStore(openSqliteHost(), closing);
+  const items = new Map<string, { ticket: string; claim: boolean }[]>();
+  function execute(signature: string) {
+    const changed = new Map<string, OnChain>();
+    let error: string | null = null;
+    for (const { ticket, claim } of items.get(signature)!) {
+      const state = { ...w.chain.get(ticket)! };
+      if (claim) {
+        error ??= state.closed
+          ? 'AccountNotInitialized'
+          : state.claimed
+            ? 'InvalidState'
+            : (state.claimError ?? null);
+        state.claimed = true;
+      }
+      error ??= state.closed
+        ? 'AccountNotInitialized'
+        : !state.claimed
+          ? 'InvalidState'
+          : (state.closeError ?? null);
+      changed.set(ticket, { ...state, closed: true });
+    }
+    if (!error) for (const [ticket, state] of changed) w.chain.set(ticket, state);
+    return error;
+  }
+  const chain: ReturnChain = {
+    async readDeposits(tickets) {
+      return {
+        slot: w.slot,
+        clock: { slot: w.slot, time: Math.floor(w.now / SECOND) },
+        deposits: tickets.map(({ ticket, deadlineSlot }): DepositView => {
+          const { claimed, closed, expiry } = w.chain.get(ticket)!;
+          if (closed) return { state: 'closed' };
+          return { state: 'open', claimed, recipient: 'treasury', closableAfter: deadlineSlot + 256, expiry };
+        }),
+      };
+    },
+    feePayerBalance: async () => w.balance,
+    async buildReturn(asked) {
+      if (asked.length > w.fits) throw new BuildFailure('TransactionTooLarge');
+      const signature = `tx${w.built.length}`;
+      items.set(
+        signature,
+        asked.map(({ purchase, claimTo }) => ({ ticket: purchase.ticket, claim: !!claimTo })),
+      );
+      w.built.push(
+        asked.map(({ purchase, claimTo }) => `${claimTo ? 'claim+close' : 'close'} ${purchase.ticket}`),
+      );
+      return {
+        signature,
+        transaction: signature,
+        lastValidBlockHeight: w.slot + 150,
+        minContextSlot: w.slot,
+      };
+    },
+    async send({ signature }) {
+      const replaced = w.onSend?.(w.built.at(-1)!);
+      if (replaced === null) return { status: 'unknown', reason: 'transport' };
+      if (replaced) return replaced;
+      const error = execute(signature);
+      return error ? { status: 'rejected', reason: error } : { status: 'accepted' };
+    },
+    finalizedBlockHeight: async () => w.slot,
+    readStatuses: async (ids) =>
+      new Map(ids.flatMap((id) => (w.statuses.has(id) ? [[id, w.statuses.get(id)!]] : []))),
+    async readProof(ticket, _, options) {
+      w.proofs.push(options);
+      w.readProof?.();
+      return { purchase: `bought ${ticket}`, body: '{}', slot: w.slot };
+    },
+    readPurchase: async (ticket) => ({ state: 'settled', purchase: purchaseOf(ticket) }),
+    unreturned: async () =>
+      [...w.chain].flatMap(([id, { claimed, closed }]) => (claimed && !closed ? [id] : [])),
+  };
+  const returner = createEcvrfReturner({
+    chain,
+    store: store.returns,
+    clock: { now: () => w.now },
+    maySpend: (balance) => balance >= 1_000_000,
+    onSpend: () => void w.spends++,
+    report: (event) => w.events.push(event),
+  });
+  return {
+    w,
+    store,
+    returner,
+    /** A finished ticket with a public proof. */
+    async add(
+      ticket: string,
+      state: Partial<OnChain> = {},
+      { claimState = 'done' as ClaimState, acceptedSlot = 100, proof = true } = {},
+    ) {
+      const purchase = purchaseOf(ticket, acceptedSlot);
+      const outcome = claimState === 'deferred_zero_balance' ? 'refunded' : 'settled';
+      const finished = claimState !== 'deferred_zero_balance';
+      await store.settlement.save(
+        { ...newJob(purchase), outcome, finished, claimState },
+        { recovered: true },
+      );
+      w.chain.set(ticket, { claimed: claimState === 'done', closed: false, expiry: -1n, ...state });
+      if (!proof) return;
+      await store.returns.saveProof(
+        ticket,
+        { purchase: `bought ${ticket}`, body: '{}', slot: w.slot },
+        w.now,
+      );
+      store.markProofPublished(ticket);
+    },
+    /** Run every due step for `ms`, one a second. */
+    async run(ms: number) {
+      for (const end = w.now + ms; w.now < end; w.now += SECOND) {
+        w.slot += 4;
+        if ((store.returnWakeAt(w.now) ?? Infinity) <= w.now) await returner.advance();
+      }
+    },
+    closed: () => [...w.chain].flatMap(([ticket, { closed }]) => (closed ? [ticket] : [])),
+    codes: () => w.events.map(({ code }) => code),
+  };
+}
+const names = (count: number) => Array.from({ length: count }, (_, i) => `t${i}`);
+
+test('one transaction returns seven deposits, and the next one the rest, the oldest first', async () => {
+  const { w, add, run, closed } = world();
+  for (const [i, ticket] of names(9).entries()) await add(ticket, {}, { acceptedSlot: 200 - i });
+  await run(60 * SECOND);
+  expect(w.built.map(({ length }) => length)).toEqual([RETURNS_PER_TRANSACTION, 2]);
+  expect(w.built[0][0]).toBe('close t8');
+  expect(closed()).toHaveLength(9);
+});
+
+test('when one of seven cannot be closed, the other six return one by one', async () => {
+  const { w, store, add, run, closed, codes } = world();
+  for (const ticket of names(7)) await add(ticket);
+  w.chain.get('t3')!.closeError = 'WrongProof';
+  await run(300 * SECOND);
+  expect(w.built.slice(0, 8).map(({ length }) => length)).toEqual([7, 1, 1, 1, 1, 1, 1, 1]);
+  expect(closed()).toEqual(['t0', 't1', 't2', 't4', 't5', 't6']);
+  expect(codes().filter((code) => code === 'return-split')).toHaveLength(1);
+  // The failing one waits twice as long after each try, and never blocks a new one.
+  await add('new');
+  await run(60 * SECOND);
+  expect(closed()).toContain('new');
+  w.chain.get('t3')!.closeError = undefined;
+  await run(6 * HOUR);
+  expect(closed()).toContain('t3');
+  expect(store.returnWakeAt(w.now)).toBeNull();
+});
+
+test('a close that is too early is tried again and is no failure', async () => {
+  const { w, add, run, closed, codes } = world();
+  await add('t0', { closeError: 'CloseNotReady' });
+  await run(120 * SECOND);
+  expect(codes()).toEqual([]);
+  w.chain.get('t0')!.closeError = undefined;
+  await run(20 * SECOND);
+  expect(closed()).toEqual(['t0']);
+});
+
+test('after two failures the claim is sent by itself, and the return then only closes', async () => {
+  const { w, store, add, run, closed, codes } = world();
+  await add('t0', { claimError: 'InvalidPayment' }, { claimState: 'pending' });
+  // The return claims it, so the winners' claims leave it alone.
+  expect(store.claimQueue(w.now, 'pending').n).toBe(0);
+  await run(600 * SECOND);
+  expect(codes()).toEqual(['return-failed', 'return-failed', 'return-claims-alone']);
+  expect(store.claimQueue(w.now, 'pending').n).toBe(1);
+  expect(store.nextDueClaim(w.now, 'pending')).toBe('t0');
+  const sent = w.built.length;
+  await run(HOUR);
+  expect(w.built).toHaveLength(sent);
+  // The single claim lands.
+  w.chain.get('t0')!.claimed = true;
+  const job = (await store.settlement.load('t0'))!;
+  await store.settlement.save({ ...job, revision: job.revision + 1, claimState: 'done' });
+  await run(HOUR);
+  expect(w.built.at(-1)).toEqual(['close t0']);
+  expect(closed()).toEqual(['t0']);
+});
+
+test('a claim of somebody else is seen before the next try, which only closes', async () => {
+  const { w, add, run, closed } = world();
+  await add('t0', {}, { claimState: 'pending' });
+  w.onSend = () => {
+    w.chain.get('t0')!.claimed = true;
+    w.onSend = null;
+    return undefined;
+  };
+  await run(180 * SECOND);
+  expect(w.built).toEqual([['claim+close t0'], ['close t0']]);
+  expect(closed()).toEqual(['t0']);
+});
+
+test('no two lanes claim the same ticket, and an unfinal single claim is waited for', async () => {
+  const { w, store, add, run } = world();
+  await add('t0', {}, { claimState: 'pending' });
+  await add('t1', {}, { claimState: 'pending' });
+  const job = (await store.settlement.load('t1'))!;
+  const attempt = {
+    purpose: 'claim' as const,
+    signature: 'single',
+    transaction: 'single',
+    lastValidBlockHeight: w.slot + 150,
+    minContextSlot: w.slot,
+    preflightPassed: true,
+  };
+  await store.settlement.save({ ...job, revision: job.revision + 1, attempt: attempt as never });
+  store.reserveWinnerFee('t1', 'single');
+  store.delayClaim('t1', w.now + 15 * SECOND);
+  w.onSend = () => null;
+  await run(2 * SECOND);
+  expect(w.built).toEqual([['claim+close t0']]);
+  // A sent single claim is followed by its own lane, and the ticket in the return's transaction by the return.
+  expect(store.claimQueue(w.now, 'pending').n).toBe(1);
+  expect(store.nextDueClaim(w.now + 60 * SECOND, 'pending')).toBe('t1');
+});
+
+test('tickets that others closed end without a transaction', async () => {
+  const { w, store, add, run, codes } = world();
+  await add('t0', { closed: true, claimed: true }, { claimState: 'pending' });
+  await add('t1');
+  await run(30 * SECOND);
+  expect(w.built).toEqual([['close t1']]);
+  expect(codes()).toEqual(['returned', 'returned']);
+  expect(await store.settlement.load('t0')).toMatchObject({ claimState: 'done', finished: true });
+});
+
+test('a refund that its buyer could not receive goes before older wins', async () => {
+  const { w, store, add, run } = world();
+  for (const ticket of names(7)) await add(ticket, {}, { claimState: 'pending' });
+  await add('refund', {}, { claimState: 'deferred_zero_balance', acceptedSlot: 900 });
+  await run(5 * SECOND);
+  expect(w.built[0]).toHaveLength(7);
+  expect(w.built[0][0]).toBe('claim+close refund');
+  await run(60 * SECOND);
+  expect(await store.settlement.load('refund')).toMatchObject({ claimState: 'done', finished: true });
+  expect(store.countDeferredRefunds()).toBe(0);
+});
+
+test('a transaction that never lands expires, and another one replaces it', async () => {
+  const { w, add, run, closed } = world();
+  await add('t0');
+  w.onSend = () => null;
+  await run(20 * SECOND);
+  expect(w.built).toHaveLength(1);
+  w.onSend = null;
+  w.slot += 200;
+  await run(180 * SECOND);
+  expect(w.built).toHaveLength(2);
+  expect(closed()).toEqual(['t0']);
+});
+
+test('a landed failure ends the attempt', async () => {
+  const { w, add, run, codes } = world();
+  await add('t0');
+  w.onSend = () => null;
+  w.statuses.set('tx0', { slot: w.slot, error: 'InvalidPayment' });
+  await run(20 * SECOND);
+  expect(codes()).toEqual(['return-failed']);
+});
+
+test('without the balance nothing is built, and a refused last check sends nothing', async () => {
+  const { w, store, add, run } = world();
+  await add('t0');
+  w.balance = 999_999;
+  await run(5 * SECOND);
+  expect(w.built).toEqual([]);
+  expect(store.returnInFlight()).toBe(false);
+  // Every send marks the saved balance as old, before and after it.
+  w.balance = 1_000_000;
+  await run(5 * SECOND);
+  expect(w.spends).toBe(2);
+});
+
+test('tickets that do not fit into one transaction are sent in smaller ones, without a failure', async () => {
+  const { w, add, run, closed, codes } = world();
+  w.fits = 3;
+  for (const ticket of names(7)) await add(ticket);
+  await run(120 * SECOND);
+  expect(w.built.map(({ length }) => length)).toEqual([2, 3, 2]);
+  expect(closed()).toHaveLength(7);
+  expect(codes().every((code) => code === 'returned')).toBe(true);
+});
+
+test('a transaction that cannot be built counts as a failure of its tickets', async () => {
+  const { w, store, add, returner, codes } = world();
+  await add('t0');
+  const failing = createEcvrfReturner({
+    chain: {
+      ...({} as ReturnChain),
+      readDeposits: async () => ({
+        slot: w.slot,
+        clock: { slot: w.slot, time: 0 },
+        deposits: [{ state: 'open', claimed: true, recipient: '', closableAfter: 0, expiry: -1n }],
+      }),
+      feePayerBalance: async () => 1_000_000,
+      buildReturn: async () => {
+        throw new BuildFailure('WrongCluster');
+      },
+    },
+    store: store.returns,
+    clock: { now: () => w.now },
+    maySpend: () => true,
+    onSpend() {},
+    report: (event) => w.events.push(event),
+  });
+  await failing.advance();
+  expect(codes()).toEqual(['return-failed']);
+  expect(store.returnWakeAt(w.now)).toBe(w.now + 60 * SECOND);
+  void returner;
+});
+
+test('an allowlist covers its purchases and the refunds that wait, and the older tickets do not move', async () => {
+  const { w, add, run, closed } = world({ mode: 'allowlist', purchases: ['bought win', 'bought back'] });
+  for (const ticket of names(11)) await add(ticket, {}, { claimState: ticket < 't5' ? 'pending' : 'done' });
+  await add('win', {}, { claimState: 'pending', acceptedSlot: 900 });
+  await add('back', {}, { acceptedSlot: 901 });
+  await run(HOUR);
+  expect(closed()).toEqual(['win', 'back']);
+  expect(w.built).toEqual([['claim+close win', 'close back']]);
+});
+
+test('turned off, a transaction that was sent is still followed, and nothing else happens', async () => {
+  const host = openSqliteHost();
+  const on = createPoolStore(host, { mode: 'all' });
+  const off = createPoolStore(host);
+  await on.settlement.save(
+    { ...newJob(purchaseOf('t0')), outcome: 'settled', finished: true, claimState: 'done' },
+    { recovered: true },
+  );
+  await on.returns.saveProof('t0', { purchase: 'p', body: '{}', slot: 10_000 }, 0);
+  on.markProofPublished('t0');
+  expect(on.returnWakeAt(5)).not.toBeNull();
+  expect(off.returnWakeAt(5)).toBeNull();
+  const signed = { signature: 's', transaction: 's', lastValidBlockHeight: 1, minContextSlot: 1 };
+  expect(await on.returns.saveAttempt(['t0'], { ...signed, claims: [], sentAt: 0 }, 100)).toBe(true);
+  expect(await on.returns.saveAttempt(['t0'], { ...signed, claims: [], sentAt: 0 }, 100)).toBe(false);
+  expect(off.returnWakeAt(5)).toBe(100);
+});
+
+test('the wait counts slots and the time in the ID, by the clock of the chain', () => {
+  const now = 1_800_000_000;
+  const wait = (slot: number, expiry: bigint) =>
+    waitToClose({ slot, time: now }, { closableAfter: 452, expiry });
+  const past = BigInt(now) - 1n;
+  expect(wait(453, past)).toBe(0);
+  expect(wait(452, past)).toBe(260);
+  expect(wait(100, past)).toBe(353 * 260);
+  // The program needs a later second than the one in the ID.
+  expect(wait(453, BigInt(now))).toBe(SECOND);
+  expect(wait(453, BigInt(now) + 90n)).toBe(91 * SECOND);
+  // Random IDs of the first purchases: over a century ahead the program closes at once, and before that it
+  // does not. An alarm never gets such a time.
+  expect(wait(453, BigInt(now) + 3_153_600_001n)).toBe(0);
+  expect(wait(453, BigInt(now) + 3_153_600_000n)).toBe(24 * HOUR);
+  expect(wait(453, 2n ** 63n - 1n)).toBe(0);
+  expect(wait(453, -(2n ** 63n))).toBe(0);
+});
+
+test('a missing history ends after four reads, half of them through the close', async () => {
+  const { w, store, add, run, returner, codes } = world();
+  await add('t0', {}, { proof: false });
+  w.readProof = () => {
+    throw new RpcFailure('history');
+  };
+  for (let i = 0; i < 6; i++) {
+    await returner.prove();
+    w.now += HOUR;
+  }
+  expect(w.proofs.map(({ closed }) => closed)).toEqual([false, true, false, true]);
+  expect(codes()).toEqual(['history-unavailable']);
+  await run(HOUR);
+  expect(w.built).toEqual([]);
+  expect(store.missingProofAt()).toBeNull();
+});
+
+test('an RPC that does not answer is no missing history', async () => {
+  const { w, store, add, returner, codes } = world();
+  await add('t0', {}, { proof: false });
+  w.readProof = () => {
+    throw new RpcFailure('transport');
+  };
+  for (let i = 0; i < 9; i++) {
+    await expect(returner.prove()).rejects.toBeInstanceOf(RpcFailure);
+    w.now += 6 * HOUR;
+  }
+  expect(codes()).toEqual([]);
+  w.readProof = null;
+  await returner.prove();
+  expect(store.dueProofs(w.now)).toMatchObject([{ ticket: 't0', purchase: 'bought t0' }]);
+});
+
+test('a search that reached its limit goes on the next UTC day without what it ruled out', async () => {
+  const { w, store, add, returner, codes } = world();
+  await add('t0', {}, { proof: false });
+  w.readProof = () => {
+    throw new HistorySearchPaused(['noise']);
+  };
+  await returner.prove();
+  expect(codes()).toEqual([]);
+  const tomorrow = Math.ceil(w.now / (24 * HOUR)) * 24 * HOUR;
+  expect(store.missingProofAt()).toBe(tomorrow);
+  await returner.prove();
+  expect(w.proofs).toHaveLength(1);
+  w.now = tomorrow;
+  await returner.prove();
+  expect(w.proofs[1].skip).toEqual(['noise']);
+  expect(w.events).toEqual([{ code: 'history-search-paused', ticket: 't0', days: 2 }]);
+});
+
+test('lost storage: claimed tickets that are still open are saved once', async () => {
+  const { w, store, returner } = world();
+  w.chain.set('found', { claimed: true, closed: false, expiry: -1n });
+  await returner.recover();
+  await returner.recover();
+  expect(await store.settlement.load('found')).toMatchObject({ outcome: 'settled', claimState: 'done' });
+  expect(store.unjudged()).toEqual([]);
+  expect(store.returns.missingProof(w.now)?.ticket).toBe('found');
+});

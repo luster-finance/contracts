@@ -7,8 +7,11 @@ import {
   Connection,
   Ed25519Program,
   Keypair,
+  PACKET_DATA_SIZE,
   PublicKey,
   SendTransactionError,
+  SystemProgram,
+  SYSVAR_CLOCK_PUBKEY,
   SYSVAR_INSTRUCTIONS_PUBKEY,
   SYSVAR_SLOT_HASHES_PUBKEY,
   Transaction,
@@ -24,7 +27,8 @@ import {
 } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json';
 import fixtures from '../tests/fixtures/ecvrf-contract.json';
-import type { Attempt, Purchase } from './ecvrf-settlement';
+import { RETURNS_PER_TRANSACTION } from './ecvrf-returner';
+import type { Attempt, Purchase, TicketView } from './ecvrf-settlement';
 import { BuildFailure, RpcFailure } from './ecvrf-settler';
 import {
   classifySendError,
@@ -472,7 +476,8 @@ test('weighted, SPL and recordless tickets are unsupported', async () => {
     unsupported: 'not-fixed-ecvrf',
   });
   accounts.delete(fixed.ticket);
-  await expect(connect([connection]).readPurchase(fixed.ticket)).rejects.toBeInstanceOf(RpcFailure);
+  // The caller decides whether the slot of the read rules out an RPC that is behind.
+  expect(await connect([connection]).readPurchase(fixed.ticket)).toMatchObject({ state: 'closed' });
 });
 
 test('foreign and altered purchases are withheld from settlement', async () => {
@@ -568,7 +573,7 @@ test('ticket, status and queue reads follow the finalized accounts', async () =>
 test('a winner claim uses its finalized treasury without reading the ticket again', async () => {
   const { connection } = await rpc('http://127.0.0.1:1', { state: 'Won' });
   const chain = connect([connection]);
-  const winner = await chain.readTicket(purchased);
+  const winner = (await chain.readTicket(purchased)) as TicketView;
   const signed = (await chain.build('claim', purchased, {
     fromSlot: winner.slot,
     alternate: 0,
@@ -579,6 +584,134 @@ test('a winner claim uses its finalized treasury without reading the ticket agai
   expect(tx.instructions[0].keys[3].pubkey.toBase58()).toBe(fixed.proceeds);
   expect(connection.getAccountInfoAndContext).toHaveBeenCalledTimes(1);
   expect(connection.getAccountInfo).not.toHaveBeenCalled();
+});
+
+/** The clock account with this slot and time. */
+function clockAccount(slot: number, time: number) {
+  const data = Buffer.alloc(40);
+  data.writeBigUInt64LE(BigInt(slot));
+  data.writeBigInt64LE(BigInt(time), 32);
+  return account(data, SystemProgram.programId);
+}
+const closable = deadline + 257;
+
+test.each([
+  ['Won', fixed.proceeds],
+  ['Refunded', fixed.buyer],
+] as const)('a return of a %s ticket reads both accounts and the clock once', async (state, recipient) => {
+  const { connection, accounts } = await rpc('http://127.0.0.1:1', { state, slot: closable });
+  accounts.set(SYSVAR_CLOCK_PUBKEY.toBase58(), clockAccount(closable, 1_790_000_000));
+  const request = Buffer.alloc(16);
+  request.writeBigInt64LE(1_790_000_123n);
+  accounts.set(fixed.ticket, account(await encodeTicket(state, true, { request_id: [...request] })));
+  expect(await connect([connection]).readDeposits([purchased])).toEqual({
+    slot: closable,
+    clock: { slot: closable, time: 1_790_000_000 },
+    deposits: [
+      { state: 'open', claimed: true, recipient, closableAfter: closable - 1, expiry: 1_790_000_123n },
+    ],
+  });
+  expect(connection.getMultipleAccountsInfoAndContext).toHaveBeenCalledTimes(1);
+});
+
+test('a ticket counts as closed only when both accounts are gone in a slot that allows it', async () => {
+  const read = async (slot: number, change: (accounts: Map<string, AccountInfo<Buffer>>) => void) => {
+    const { connection, accounts } = await rpc('http://127.0.0.1:1', { state: 'Won', slot });
+    accounts.set(SYSVAR_CLOCK_PUBKEY.toBase58(), clockAccount(slot, 1));
+    change(accounts);
+    return (await connect([connection]).readDeposits([purchased])).deposits[0].state;
+  };
+  const gone = (accounts: Map<string, AccountInfo<Buffer>>) => {
+    accounts.delete(fixed.ticket);
+    accounts.delete(recordAddress.toBase58());
+  };
+  expect(await read(closable, gone)).toBe('closed');
+  // Anyone can send lamports to the address of a closed ticket.
+  const refilled = account(Buffer.alloc(0), SystemProgram.programId);
+  expect(
+    await read(closable, (accounts) => {
+      accounts.set(fixed.ticket, refilled);
+      accounts.set(recordAddress.toBase58(), refilled);
+    }),
+  ).toBe('closed');
+  // An RPC that is behind can miss a new ticket, but no ticket is closed this early.
+  await expect(read(closable - 1, gone)).rejects.toBeInstanceOf(RpcFailure);
+  await expect(read(closable, (accounts) => accounts.delete(fixed.ticket))).rejects.toBeInstanceOf(
+    RpcFailure,
+  );
+});
+
+test('a purchase with other terms than the saved one is not returned', async () => {
+  const { connection, accounts } = await rpc('http://127.0.0.1:1', { state: 'Won', slot: closable });
+  accounts.set(SYSVAR_CLOCK_PUBKEY.toBase58(), clockAccount(closable, 1));
+  for (const changes of [{ buyer: feePayer.publicKey.toBase58() }, { deadlineSlot: deadline + 1 }])
+    await expect(connect([connection]).readDeposits([{ ...purchased, ...changes }])).rejects.toBeInstanceOf(
+      RpcFailure,
+    );
+});
+
+test('a claim goes right before the close of its ticket, with the saved treasury', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1', { state: 'Won' });
+  const chain = connect([connection], { priorityFee: { unitPrice: 0, unitLimit: 200_000, maxLamports: 0 } });
+  const items = [
+    { purchase: purchased, claimTo: fixed.proceeds },
+    { purchase: { ...purchased, ticket: feePayer.publicKey.toBase58() }, claimTo: null },
+  ];
+  const { transaction } = await chain.buildReturn(items, accepted + 3);
+  const { instructions, feePayer: payer } = decode(transaction);
+  expect(instructions.map(({ data }) => data)).toEqual(
+    ['claim_payment', 'close_ecvrf_ticket', 'close_ecvrf_ticket'].map(tag),
+  );
+  expect(instructions[0].keys[3].pubkey.toBase58()).toBe(fixed.proceeds);
+  // The rent can go to nobody but the buyer.
+  for (const { keys } of instructions.slice(1)) expect(keys[2].pubkey.toBase58()).toBe(fixed.buyer);
+  expect(payer).toEqual(feePayer.publicKey);
+  // The claim reads no account. The saved terms are enough.
+  expect(connection.getAccountInfo).not.toHaveBeenCalled();
+});
+
+test('claims and closes of seven tickets with different buyers fit into a transaction, also with two treasuries', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1', { state: 'Won' });
+  const chain = connect([connection]);
+  const key = () => Keypair.generate().publicKey.toBase58();
+  const size = async (treasuries: string[]) => {
+    const items = Array.from({ length: RETURNS_PER_TRANSACTION }, (_, i) => ({
+      purchase: { ...purchased, ticket: key(), buyer: key() },
+      claimTo: treasuries[i % treasuries.length],
+    }));
+    const { transaction } = await chain.buildReturn(items, accepted + 3);
+    return Buffer.from(transaction, 'base64').length;
+  };
+  expect(await size([fixed.proceeds])).toBe(1_179);
+  expect(await size([fixed.proceeds, key()])).toBeLessThanOrEqual(PACKET_DATA_SIZE);
+  // The treasury of a ticket is the one of its purchase, so there can be more. The returner then sends fewer.
+  await expect(size([key(), key(), key()])).rejects.toMatchObject({ reason: 'TransactionTooLarge' });
+});
+
+test('the scan for returns selects claimed fixed-pool SOL tickets of both outcomes', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1');
+  const other = new PublicKey(fixed.buyer);
+  const tickets = await Promise.all([
+    encodeTicket('Won', true),
+    encodeTicket('Refunded', true),
+    encodeTicket('Won'),
+    encodeTicket('Pending'),
+    encodeTicket('Won', true, { payment_mint: other }),
+    encodeTicket('Won', true, { pool: other }),
+  ]);
+  const scan = spyOn(connection, 'getProgramAccounts').mockResolvedValue([] as never);
+  await connect([connection]).unreturned();
+  const { filters } = scan.mock.calls[0][1] as unknown as {
+    filters: { memcmp: { offset: number; bytes: string } }[];
+  };
+  const { default: bs58 } = await import('bs58');
+  const matches = tickets.map((data) =>
+    filters.every(({ memcmp: { offset, bytes } }) => {
+      const expected = Buffer.from(bs58.decode(bytes));
+      return data.subarray(offset, offset + expected.length).equals(expected);
+    }),
+  );
+  expect(matches).toEqual([true, true, false, false, false, false]);
 });
 
 test('the scan filter selects refunded tickets with an unclaimed payment', async () => {

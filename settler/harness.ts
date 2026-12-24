@@ -8,6 +8,8 @@ import { createFakeChain, recordedPurchase, recordedSeed, type Call } from './fa
 
 export const pool = poolAddress.toBase58();
 export const genesisHash = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+/** Web's address of the public proofs. */
+export const proofUrl = 'https://proofs.example/';
 const feePayer = Keypair.fromSeed(Buffer.alloc(32, 9));
 export const secrets = {
   SETTLER_FEE_PAYER_KEY: bs58.encode(feePayer.secretKey),
@@ -30,6 +32,7 @@ export async function startHarness(changes: Record<string, string> = {}) {
   const chain = await createFakeChain(genesisHash);
   const calls: { host: string; method: string }[] = [];
   let intercept: Intercept = () => {};
+  let webFails: (() => Response) | null = null;
   let upgrade: (request: Request) => Response = () => new Response('', { status: 404 });
   const realFetch = globalThis.fetch;
   // The worker's outbound requests arrive at the global `fetch` of this process.
@@ -38,6 +41,8 @@ export async function startHarness(changes: Record<string, string> = {}) {
     const { hostname } = new URL(request.url);
     if (hostname === '127.0.0.1' || hostname === 'localhost') return realFetch(input, init);
     if (request.headers.get('upgrade') === 'websocket') return upgrade(request);
+    if (request.url.startsWith(proofUrl))
+      return webFails?.() ?? serveProof(request.url.slice(proofUrl.length));
     const call = (await request.clone().json()) as Call;
     calls.push({ host: hostname, method: call.method });
     const replaced = await intercept(request, call);
@@ -68,6 +73,14 @@ export async function startHarness(changes: Record<string, string> = {}) {
   const server = createTestHarness(options(changes));
   const settler = () => server.getWorker('luster-settler');
   const instance = { name: pool };
+  const env = async () =>
+    (await settler().getEnv()) as unknown as Record<'ECVRF_CHECKS' | 'ECVRF_PROOFS', R2Like>;
+  /** What web's route answers. */
+  async function serveProof(key: string) {
+    const object = await (await env()).ECVRF_PROOFS.get(key);
+    if (!object) return new Response(null, { status: 404 });
+    return new Response(await object.text(), { headers: { 'content-type': 'application/json' } });
+  }
 
   return {
     server,
@@ -93,9 +106,10 @@ export async function startHarness(changes: Record<string, string> = {}) {
     storage: () => settler().getDurableObjectStorage('PoolSettler', instance),
     logged: () => JSON.stringify(server.getLogs()),
     events: () => server.getLogs().map(({ message }) => String(message)),
-    async bucket() {
-      return ((await settler().getEnv()) as unknown as { ECVRF_CHECKS: R2Like }).ECVRF_CHECKS;
-    },
+    bucket: async () => (await env()).ECVRF_CHECKS,
+    proofs: async () => (await env()).ECVRF_PROOFS,
+    /** Replace the answer of web's route, or end that with null. */
+    failWeb: (answer: typeof webFails) => void (webFails = answer),
     /** A public JSON file, or null. */
     async file(kind: 'ecvrf-checks' | 'settler-state', name: string) {
       const key = `${kind}/${genesisHash}/${gachaProgram.toBase58()}/${name}.json`;

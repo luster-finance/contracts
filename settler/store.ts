@@ -1,5 +1,13 @@
 import type { CheckStore, SlotHashReading } from '../scripts/ecvrf-check';
-import type { ClaimState, SettlementJob } from '../scripts/ecvrf-settlement';
+import type { SavedProof } from '../scripts/ecvrf-proofs';
+import {
+  RETURNS_PER_TRANSACTION,
+  waitToClose,
+  type Deposit,
+  type ReturnAttempt,
+  type ReturnStore,
+} from '../scripts/ecvrf-returner';
+import { endClosed, newJob, type ClaimState, type SettlementJob } from '../scripts/ecvrf-settlement';
 import type { SettlementStore } from '../scripts/ecvrf-settler';
 import type { StopReason } from './api';
 import { RESERVATION_GRACE } from './guard';
@@ -39,9 +47,22 @@ CREATE TABLE IF NOT EXISTS stops (
   number INTEGER PRIMARY KEY, reason TEXT NOT NULL, since INTEGER NOT NULL, ticket TEXT NOT NULL,
   slots INTEGER, resumed_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS returns (
+  ticket TEXT PRIMARY KEY, purchase TEXT, proof_state TEXT NOT NULL DEFAULT 'missing', proof TEXT,
+  proof_at INTEGER NOT NULL DEFAULT 0, proof_failures INTEGER NOT NULL DEFAULT 0, proof_failing_since INTEGER,
+  proof_reads INTEGER NOT NULL DEFAULT 0, proof_pauses INTEGER NOT NULL DEFAULT 0, proof_skip TEXT,  due_at INTEGER, close_at INTEGER NOT NULL DEFAULT 0, close_failures INTEGER NOT NULL DEFAULT 0,
+  alone INTEGER NOT NULL DEFAULT 0, claim_alone INTEGER NOT NULL DEFAULT 0, attempt TEXT,
+  closed INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS drills (number INTEGER PRIMARY KEY, since_slot INTEGER NOT NULL, ticket TEXT);
 CREATE TABLE IF NOT EXISTS numbers (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 `;
+
+/** Whose tickets the worker closes. `purchases` are signatures. */
+export type Closing = { mode: 'off' } | { mode: 'allowlist'; purchases: readonly string[] } | { mode: 'all' };
+
+/** Until then an unfinal transaction of a claim can still land. Its blockhash has expired after this. */
+const CLAIM_EXPIRY_MS = 120_000;
 
 type Named =
   | 'watchUntil'
@@ -68,9 +89,14 @@ type Named =
   | 'settlementWakeAt'
   | 'settlementWakeFor'
   | 'claimScheduleReady'
+  | 'returnRetryAt'
+  | 'returnScannedAt'
+  | 'returnLimitDay'
+  | 'returnBacklogDay'
+  | 'proofReportedSince'
   | `proverCheck:${string}`;
 
-export function createPoolStore(storage: SqlStorageHost) {
+export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mode: 'off' }) {
   const all = <T>(query: string, ...bindings: (string | number | null)[]) =>
     storage.sql.exec(query, ...bindings).toArray() as T[];
   for (const statement of schema.split(';')) if (statement.trim()) all(statement);
@@ -86,6 +112,9 @@ export function createPoolStore(storage: SqlStorageHost) {
          WHERE finished = 1 AND outcome = 'settled' AND claim_state IS NULL`);
     all(`UPDATE jobs SET claim_state = 'done', claim_at = NULL
          WHERE finished = 1 AND outcome = 'refunded' AND claim_state IS NOT 'done'`);
+    // A record is made from the same read as its proof. Older records had none.
+    all(`INSERT OR IGNORE INTO returns (ticket)
+         SELECT ticket FROM jobs WHERE outcome IS NOT NULL AND published = 1`);
   });
 
   const read = (name: string) =>
@@ -113,6 +142,29 @@ export function createPoolStore(storage: SqlStorageHost) {
   const nextInLine = `(claim_state <> 'pending' OR claim_fee IS NOT NULL OR NOT EXISTS
     (SELECT 1 FROM jobs AS sent WHERE sent.claim_state = 'pending' AND sent.claim_fee IS NOT NULL
      AND sent.claim_failures = 0))`;
+  /** Tickets that the setting covers. The signature is in the job until the proof names it. */
+  const covered = {
+    off: 'FALSE',
+    all: 'TRUE',
+    allowlist: `(claim_state = 'deferred_zero_balance' OR
+      coalesce(returns.purchase, json_extract(job, '$.admission.signature')) IN (SELECT value FROM json_each(?)))`,
+  }[closing.mode];
+  const listed = closing.mode === 'allowlist' ? [JSON.stringify(closing.purchases)] : [];
+  /**
+   * The return also claims these wins, so the winners' claims leave them alone. A sent claim is still
+   * followed, and a claim does not wait for a proof that cannot be published or made.
+   */
+  const claimedByReturn = `(${covered} AND claim_state = 'pending' AND claim_fee IS NULL
+    AND coalesce(claim_alone, 0) = 0 AND coalesce(proof_failures, 0) = 0
+    AND coalesce(proof_state, 'missing') <> 'lost')`;
+  const claims = `jobs LEFT JOIN returns USING (ticket)`;
+  const claimable = `NOT coalesce(${claimedByReturn}, 0) AND returns.attempt IS NULL`;
+  const returnable = `closed = 0 AND (finished = 1 OR claim_state = 'deferred_zero_balance') AND proof_state = 'published' AND returns.attempt IS NULL
+    AND judged = 1 AND published = 1 AND ${covered}
+    AND (claim_state IN ('done', 'deferred_zero_balance') OR (claim_state = 'pending' AND claim_alone = 0))`;
+  /** A claim that may still land would only make one of the two transactions fail. */
+  const unclaimedYet = `(claim_state = 'done' OR json_extract(job, '$.attempt') IS NULL
+    OR claim_at + ${CLAIM_EXPIRY_MS} <= ?)`;
   const unfinished = "finished = 0 AND claim_state IS NOT 'deferred_zero_balance'";
 
   const settlement: SettlementStore = {
@@ -125,7 +177,7 @@ export function createPoolStore(storage: SqlStorageHost) {
       const job = JSON.parse(row.job) as SettlementJob;
       return row.claim_state ? { ...job, claimState: row.claim_state } : job;
     },
-    async save(next, { recoveredWin = false } = {}) {
+    async save(next, { recovered = false } = {}) {
       const saved = storage.transactionSync(() => {
         const [row] = all<{ revision: number; accepted_slot: number }>(
           'SELECT revision, accepted_slot FROM jobs WHERE ticket = ?',
@@ -150,6 +202,7 @@ export function createPoolStore(storage: SqlStorageHost) {
            ON CONFLICT (ticket) DO UPDATE SET revision = excluded.revision, finished = excluded.finished,
              outcome = excluded.outcome, halted = excluded.halted, job = excluded.job,
              claim_state = excluded.claim_state, claim_at = excluded.claim_at,
+             judged = max(judged, excluded.judged), published = max(published, excluded.published),
              claim_fee = CASE WHEN claim_fee = json_extract(excluded.job, '$.attempt.signature')
                               THEN claim_fee END`,
           next.ticket,
@@ -161,10 +214,12 @@ export function createPoolStore(storage: SqlStorageHost) {
           JSON.stringify(next),
           next.claimState ?? null,
           claimAt,
-          // Its settlement was judged and recorded before the storage was lost.
-          Number(recoveredWin),
-          Number(recoveredWin),
+          // Recovered: it was judged and recorded before the storage was lost. Without an outcome, neither
+          // is possible any more.
+          Number(recovered || (next.finished && !next.outcome)),
+          Number(recovered || (next.finished && !next.outcome)),
         );
+        if (recovered) all('INSERT OR IGNORE INTO returns (ticket) VALUES (?)', next.ticket);
         return true;
       });
       // The caller sends the transaction next, so it must already be on disk.
@@ -174,7 +229,7 @@ export function createPoolStore(storage: SqlStorageHost) {
     unfinished: async () => tickets(unfinished),
   };
 
-  const checks: Omit<CheckStore, 'publish'> = {
+  const checks: Omit<CheckStore, 'publish' | 'saveProof'> = {
     unpublished: async () => tickets('published = 0'),
     loadJob: settlement.load,
     readings: async (ticket) =>
@@ -195,7 +250,142 @@ export function createPoolStore(storage: SqlStorageHost) {
         // The public file holds both, and each is about 55 KB.
         all('UPDATE jobs SET published = 1, draft = NULL WHERE ticket = ?', ticket);
         all('DELETE FROM readings WHERE ticket = ?', ticket);
+        all('INSERT OR IGNORE INTO returns (ticket) VALUES (?)', ticket);
       });
+    },
+  };
+
+  type DepositRow = { ticket: string; job: string; alone: number; close_failures: number; attempt: string };
+  const depositOf = ({ job, alone, close_failures }: DepositRow): Deposit => ({
+    purchase: (JSON.parse(job) as SettlementJob).purchase,
+    alone: alone > 0,
+    failures: close_failures,
+  });
+  const backOff = (failures: number, first: number, longest: number) =>
+    Math.min(first * 2 ** Math.min(failures, 20), longest);
+
+  const returns: ReturnStore = {
+    inFlight() {
+      const rows = all<DepositRow>(
+        `SELECT ticket, job, alone, close_failures, returns.attempt AS attempt
+         FROM returns JOIN jobs USING (ticket) WHERE returns.attempt IS NOT NULL ORDER BY accepted_slot, jobs.rowid`,
+      );
+      if (!rows.length) return null;
+      return { attempt: JSON.parse(rows[0].attempt) as ReturnAttempt, deposits: rows.map(depositOf) };
+    },
+    due: (now) =>
+      all<DepositRow>(
+        `SELECT ticket, job, alone, close_failures FROM returns JOIN jobs USING (ticket)
+         WHERE ${returnable} AND close_at <= ? AND ${unclaimedYet}
+         ORDER BY alone, claim_state <> 'deferred_zero_balance', accepted_slot, jobs.rowid LIMIT ?`,
+        ...listed,
+        now,
+        now,
+        RETURNS_PER_TRANSACTION,
+      ).map(depositOf),
+    async saveAttempt(tickets, attempt, at) {
+      const saved = storage.transactionSync(() => {
+        if (returns.inFlight()) return false;
+        const body = JSON.stringify(attempt);
+        for (const ticket of tickets)
+          all('UPDATE returns SET attempt = ?, close_at = ? WHERE ticket = ?', body, at, ticket);
+        return true;
+      });
+      if (saved) await storage.sync();
+      return saved;
+    },
+    dropAttempt(at, { alone = false } = {}) {
+      all(
+        'UPDATE returns SET attempt = NULL, close_at = ?, alone = max(alone, ?) WHERE attempt IS NOT NULL',
+        at,
+        Number(alone),
+      );
+    },
+    postpone: (ticket, at) => void all('UPDATE returns SET close_at = ? WHERE ticket = ?', at, ticket),
+    countFailure: (ticket) =>
+      all<{ n: number }>(
+        `UPDATE returns SET close_failures = close_failures + 1 WHERE ticket = ?
+         RETURNING close_failures AS n`,
+        ticket,
+      )[0].n,
+    claimAlone: (ticket) => void all('UPDATE returns SET claim_alone = 1 WHERE ticket = ?', ticket),
+    finish(ticket) {
+      storage.transactionSync(() => {
+        all('UPDATE returns SET closed = 1, attempt = NULL WHERE ticket = ?', ticket);
+        const [row] = all<{ job: string }>('SELECT job FROM jobs WHERE ticket = ?', ticket);
+        const job = JSON.parse(row.job) as SettlementJob;
+        const ended = { ...endClosed(job, job.outcome), revision: job.revision + 1 };
+        all(
+          `UPDATE jobs SET revision = ?, job = ?, finished = 1, claim_state = 'done', claim_at = NULL,
+             claim_fee = NULL WHERE ticket = ?`,
+          ended.revision,
+          JSON.stringify(ended),
+          ticket,
+        );
+      });
+    },
+
+    missingProof(now) {
+      const [row] = all<{ ticket: string; job: string; proof_reads: number; proof_skip: string | null }>(
+        `SELECT ticket, job, proof_reads, proof_skip FROM returns JOIN jobs USING (ticket)
+         WHERE proof_state = 'missing' AND outcome IS NOT NULL AND proof_at <= ?
+         ORDER BY proof_failures, accepted_slot LIMIT 1`,
+        now,
+      );
+      if (!row) return undefined;
+      const { admission, past } = JSON.parse(row.job) as SettlementJob;
+      const landed = (purpose: string) =>
+        past.find((attempt) => attempt.purpose === purpose && attempt.end === 'landed')?.signature;
+      return {
+        ticket: row.ticket,
+        known: { purchase: admission?.signature, settlement: landed('settle'), refund: landed('refund') },
+        reads: row.proof_reads,
+        skip: JSON.parse(row.proof_skip ?? '[]') as string[],
+      };
+    },
+    async saveProof(ticket, { purchase, body, slot }: SavedProof, now) {
+      const { purchase: bought } = (await settlement.load(ticket))!;
+      // The ID's own time is read with the accounts, right before the close.
+      const wait = waitToClose({ slot, time: 0 }, { closableAfter: bought.deadlineSlot + 256, expiry: -1n });
+      all(
+        `INSERT INTO returns (ticket, purchase, proof_state, proof, close_at, due_at)
+         VALUES (?, ?, 'saved', ?, ?, ?)
+         ON CONFLICT (ticket) DO UPDATE SET purchase = excluded.purchase, proof_state = 'saved',
+           proof = excluded.proof, proof_skip = NULL, proof_at = 0, proof_failures = 0, close_at = excluded.close_at,
+           due_at = excluded.due_at
+         WHERE proof_state = 'missing'`,
+        ticket,
+        purchase,
+        body,
+        now + wait,
+        now + wait,
+      );
+      await storage.sync();
+    },
+    countProofFailure(ticket, now, { missing, first, longest }) {
+      const [{ n, reads }] = all<{ n: number; reads: number }>(
+        `UPDATE returns SET proof_failures = proof_failures + 1, proof_reads = proof_reads + ?
+         WHERE ticket = ? RETURNING proof_failures AS n, proof_reads AS reads`,
+        Number(missing),
+        ticket,
+      );
+      all('UPDATE returns SET proof_at = ? WHERE ticket = ?', now + backOff(n - 1, first, longest), ticket);
+      return reads;
+    },
+    pauseProof: (ticket, at, skip) =>
+      // Its win is claimed by itself from now on, as after a failure.
+      all<{ n: number }>(
+        `UPDATE returns SET proof_failures = max(proof_failures, 1), proof_pauses = proof_pauses + 1,
+           proof_at = ?, proof_skip = ? WHERE ticket = ? RETURNING proof_pauses AS n`,
+        at,
+        JSON.stringify(skip),
+        ticket,
+      )[0].n,
+    loseHistory: (ticket) => void all("UPDATE returns SET proof_state = 'lost' WHERE ticket = ?", ticket),
+    knows: (ticket) => all('SELECT 1 FROM jobs WHERE ticket = ?', ticket).length > 0,
+    async recover(purchase, outcome) {
+      const job = { ...newJob(purchase), outcome, finished: true, claimState: 'done' as const };
+      await settlement.save(job, { recovered: true });
     },
   };
 
@@ -208,6 +398,82 @@ export function createPoolStore(storage: SqlStorageHost) {
   return {
     settlement,
     checks,
+    returns,
+
+    /** When the lane of the returns has something to do, or null. */
+    returnWakeAt(now: number) {
+      const [flight] = all<{ at: number | null }>(
+        'SELECT min(close_at) AS at FROM returns WHERE attempt IS NOT NULL',
+      );
+      if (flight.at !== null) return flight.at;
+      return all<{ at: number | null }>(
+        `SELECT min(max(close_at, CASE WHEN ${unclaimedYet} THEN 0 ELSE claim_at + ${CLAIM_EXPIRY_MS} END)) AS at
+         FROM returns JOIN jobs USING (ticket) WHERE ${returnable}`,
+        now,
+        ...listed,
+      )[0].at;
+    },
+    /** When to read the next draw without a proof again, or null. */
+    missingProofAt: () =>
+      all<{ at: number | null }>(
+        `SELECT min(proof_at) AS at FROM returns JOIN jobs USING (ticket)
+         WHERE proof_state = 'missing' AND outcome IS NOT NULL`,
+      )[0].at,
+    /** Tickets that could be closed since `before`, for the alert about late returns. */
+    lateReturns: (before: number) =>
+      all<{ n: number; oldest: number | null; ticket: string | null }>(
+        // SQLite takes the other column from the row of the minimum.
+        `SELECT count(*) AS n, min(due_at) AS oldest, ticket FROM returns JOIN jobs USING (ticket)
+         WHERE closed = 0 AND proof_state <> 'lost' AND due_at <= ? AND ${covered}`,
+        before,
+        ...listed,
+      )[0],
+    /** When the oldest open ticket could be closed, or null. */
+    oldestReturn: () =>
+      all<{ at: number | null }>(
+        `SELECT min(due_at) AS at FROM returns JOIN jobs USING (ticket)
+         WHERE closed = 0 AND proof_state <> 'lost' AND ${covered}`,
+        ...listed,
+      )[0].at,
+    /** Whether the fee of a return may still be charged. */
+    returnInFlight: () => all('SELECT 1 FROM returns WHERE attempt IS NOT NULL LIMIT 1').length > 0,
+
+    /** Proofs whose public file has not been read back. */
+    dueProofs: (now: number) =>
+      all<{ ticket: string; purchase: string; body: string }>(
+        `SELECT ticket, purchase, proof AS body FROM returns WHERE proof_state = 'saved' AND proof_at <= ?
+         ORDER BY proof_at LIMIT 10`,
+        now,
+      ),
+    nextProofAt: () =>
+      all<{ at: number | null }>("SELECT min(proof_at) AS at FROM returns WHERE proof_state = 'saved'")[0].at,
+    markProofPublished(ticket: string) {
+      all(
+        `UPDATE returns SET proof_state = 'published', proof = NULL, proof_failures = 0,
+           proof_failing_since = NULL WHERE ticket = ?`,
+        ticket,
+      );
+    },
+    /** Wait twice as long after each failure. The time of the first one outlives a restart. */
+    failProof(ticket: string, now: number, { first, longest }: { first: number; longest: number }) {
+      const [{ proof_failures: n }] = all<{ proof_failures: number }>(
+        'SELECT proof_failures FROM returns WHERE ticket = ?',
+        ticket,
+      );
+      all(
+        `UPDATE returns SET proof_failures = proof_failures + 1, proof_at = ?,
+           proof_failing_since = coalesce(proof_failing_since, ?) WHERE ticket = ?`,
+        now + backOff(n, first, longest),
+        now,
+        ticket,
+      );
+    },
+    unpublishedProofs: () =>
+      all<{ n: number; oldest: number | null; ticket: string | null }>(
+        `SELECT count(*) AS n, min(proof_failing_since) AS oldest, ticket FROM returns
+         WHERE proof_state = 'saved' AND proof_failing_since IS NOT NULL`,
+      )[0],
+
     number: (name: Named) => read(name),
     setNumber: (name: Named, value: number) => write(name, value),
 
@@ -224,17 +490,19 @@ export function createPoolStore(storage: SqlStorageHost) {
       all('UPDATE jobs SET claim_since = ? WHERE claim_state = ? AND claim_since IS NULL', now, state);
       return all<{ n: number; next: number | null; oldest: number | null }>(
         `SELECT count(*) AS n, min(CASE WHEN ${nextInLine} THEN claim_at END) AS next,
-                min(claim_since) AS oldest FROM jobs WHERE claim_state = ?`,
+                min(claim_since) AS oldest FROM ${claims} WHERE claim_state = ? AND ${claimable}`,
         state,
+        ...listed,
       )[0];
     },
     /** The oldest first. A win whose last read failed goes after the others, so it cannot hold them back. */
     nextDueClaim(now: number, state: 'pending' | 'deferred_zero_balance') {
       return all<{ ticket: string }>(
-        `SELECT ticket FROM jobs WHERE claim_state = ? AND claim_at <= ? AND ${nextInLine}
-         ORDER BY claim_state = 'pending' AND claim_failures > 0, accepted_slot, rowid LIMIT 1`,
+        `SELECT ticket FROM ${claims} WHERE claim_state = ? AND claim_at <= ? AND ${nextInLine} AND ${claimable}
+         ORDER BY claim_state = 'pending' AND claim_failures > 0, accepted_slot, jobs.rowid LIMIT 1`,
         state,
         now,
+        ...listed,
       )[0]?.ticket;
     },
     delayClaim(ticket: string, at: number, { read = true } = {}) {
@@ -296,6 +564,8 @@ export function createPoolStore(storage: SqlStorageHost) {
 
     /** Pending tickets without a job, because they are unsupported or could not be read. */
     unsaved: () => all<{ ticket: string }>('SELECT ticket FROM unsaved').map(({ ticket }) => ticket),
+    unsavedSlot: (ticket: string) =>
+      all<{ slot: number }>('SELECT slot FROM unsaved WHERE ticket = ?', ticket)[0]?.slot ?? 0,
     addUnsaved(ticket: string, slot: number) {
       all('INSERT OR IGNORE INTO unsaved VALUES (?, ?)', ticket, slot);
     },
@@ -402,6 +672,9 @@ export function createPoolStore(storage: SqlStorageHost) {
         countToday('winnerRequests', day);
       });
     },
+    /** Requests of returns. They are not among those of `requests`, because they have their own limit. */
+    returnRequests: (day: number) => read(`returnRequests:${day}`),
+    countReturnRequest: (day: number) => countToday('returnRequests', day),
     /** Reads of the pool that only unused reservations caused. */
     countWatchRead: (day: number) => countToday('watchReads', day),
     watchReads: (day: number) => read(`watchReads:${day}`),

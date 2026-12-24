@@ -4,8 +4,8 @@ import { Keypair } from '@solana/web3.js';
 import bs58 from 'bs58';
 import clusters from '../client/clusters.json';
 import { ecvrfInput } from '../client/gacha.mjs';
-import { recordPublisher, stateKey, stateWriter, type PublicBucket } from './checks';
-import { ConfigError, readConfig, readProverCheck, type Settings } from './config';
+import { proofPublisher, recordPublisher, stateKey, stateWriter, type PublicBucket } from './checks';
+import { ConfigError, readClosing, readConfig, readProverCheck, type Settings } from './config';
 import { parseRpcEndpoint } from './rpc-endpoint';
 import { createProverCheck, proverCheckMessage, verifyProverCheck } from './prover-check';
 
@@ -269,4 +269,89 @@ test('a write that a bucket lock refuses is compared with the stored record', as
   expect(await recordPublisher(locked('1'))('a', '1')).toBe('same');
   expect(await recordPublisher(locked('2'))('a', '1')).toBe('different');
   await expect(recordPublisher(locked(null))('a', '1')).rejects.toThrow('ObjectLockedByBucketPolicy');
+});
+
+const signature = (byte: number) => bs58.encode(Buffer.alloc(64, byte));
+const PROOF_PUBLIC_URL = 'https://web.example/';
+
+test('the returns are off without a setting, and each stage needs the public address of the proofs', () => {
+  expect(readClosing({})).toEqual({ closing: { mode: 'off' }, proofUrl: null, issues: [] });
+  expect(readClosing({ PROOF_PUBLIC_URL: 'https://web.example' })).toEqual({
+    closing: { mode: 'off' },
+    proofUrl: PROOF_PUBLIC_URL,
+    issues: [],
+  });
+  expect(readClosing({ PROOF_PUBLIC_URL, CLOSE_TICKETS: 'all' }).closing).toEqual({ mode: 'all' });
+  const purchases = [signature(1), signature(2)];
+  expect(
+    readClosing({
+      PROOF_PUBLIC_URL,
+      CLOSE_TICKETS: 'allowlist',
+      CLOSE_TICKET_PURCHASES: purchases.join(', '),
+    }),
+  ).toEqual({ closing: { mode: 'allowlist', purchases }, proofUrl: PROOF_PUBLIC_URL, issues: [] });
+});
+
+test.each<[Settings, string]>([
+  [{ CLOSE_TICKETS: 'all' }, 'CLOSE_TICKETS'],
+  [{ CLOSE_TICKETS: 'ALL', PROOF_PUBLIC_URL }, 'CLOSE_TICKETS'],
+  [{ CLOSE_TICKETS: 'allowlist', PROOF_PUBLIC_URL }, 'CLOSE_TICKET_PURCHASES'],
+  [
+    { CLOSE_TICKETS: 'allowlist', PROOF_PUBLIC_URL, CLOSE_TICKET_PURCHASES: `${signature(1)} ${buyer}` },
+    'CLOSE_TICKET_PURCHASES',
+  ],
+  [{ PROOF_PUBLIC_URL: 'http://web.example/' }, 'PROOF_PUBLIC_URL'],
+  [{ PROOF_PUBLIC_URL: 'https://name:word@web.example/' }, 'PROOF_PUBLIC_URL'],
+  [{ PROOF_PUBLIC_URL: 'https://web.example/?key=1' }, 'PROOF_PUBLIC_URL'],
+])('a wrong setting of the returns %j turns them off and stops no purchase', (changes, setting) => {
+  const { closing, issues } = readClosing(changes);
+  expect([closing.mode, issues]).toEqual(['off', [setting]]);
+  expect(readConfig({ ...env, ...changes }).issues).toEqual([]);
+});
+
+const json = (body: string, type = 'application/json') =>
+  new Response(body, { headers: { 'content-type': type } });
+const moved = () => Response.redirect('https://other.example/', 302);
+
+test.each<[string, 'ok' | 'fails' | 'lost' | 'other', () => Response | Error, string | null]>([
+  ['the same file', 'ok', () => json('proof'), null],
+  ['the same file with a charset', 'ok', () => json('proof', 'application/json; charset=utf-8'), null],
+  ['the same file after a lost reply', 'lost', () => json('proof'), null],
+  ['an outage of the bucket', 'fails', () => new Response(null, { status: 404 }), 'store'],
+  ['no answer', 'ok', () => new Error('timeout'), 'read'],
+  ['a missing file', 'ok', () => new Response(null, { status: 404 }), 'read'],
+  ['an error with the same body', 'ok', () => new Response('proof', { status: 500 }), 'read'],
+  ['a page with status 200', 'ok', () => json('<!DOCTYPE html>', 'text/html'), 'read'],
+  ['a page that holds the same text', 'ok', () => json('proof', 'text/html'), 'read'],
+  ['a redirect', 'ok', moved, 'read'],
+  ['another public file', 'ok', () => json('changed'), 'different'],
+  ['another stored file', 'other', () => json('proof'), 'different'],
+])('publishing a proof with %s', async (_, write, answer, expected) => {
+  let stored: string | null = write === 'other' ? 'changed' : null;
+  const bucket: PublicBucket = {
+    async put(_key, body) {
+      if (write === 'fails') throw new Error('R2 is unavailable');
+      if (stored !== null) return null;
+      stored = body;
+      if (write === 'lost') throw new Error('No reply');
+      return {};
+    },
+    get: async () => (stored === null ? null : { text: async () => stored! }),
+  };
+  const asked: { url: string; init?: RequestInit }[] = [];
+  const get = (async (url: string, init?: RequestInit) => {
+    asked.push({ url, init });
+    const response = answer();
+    if (response instanceof Error) throw response;
+    return response;
+  }) as typeof fetch;
+  expect(await proofPublisher(bucket, PROOF_PUBLIC_URL, get)('ecvrf-proofs/a.json', 'proof')).toBe(
+    expected as never,
+  );
+  for (const { url, init } of asked) {
+    expect(url).toBe('https://web.example/ecvrf-proofs/a.json');
+    // As a buyer reads it: without credentials, not from a cache, and at this address only.
+    expect(init).toMatchObject({ redirect: 'error', cache: 'no-store' });
+    expect(init!.headers).toBeUndefined();
+  }
 });

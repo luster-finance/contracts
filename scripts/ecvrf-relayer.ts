@@ -3,32 +3,47 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   ComputeBudgetProgram,
   Connection,
+  PACKET_DATA_SIZE,
   PublicKey,
   SendTransactionError,
+  SystemProgram,
+  SYSVAR_CLOCK_PUBKEY,
   SYSVAR_SLOT_HASHES_PUBKEY,
   Transaction,
   type AccountInfo,
+  type TransactionInstruction,
 } from '@solana/web3.js';
 import { publicKeyFromSeed } from '@collectorcrypt/ecvrf';
 import bs58 from 'bs58';
 import {
   claimTicketInstruction,
+  closeEcvrfTicketInstruction,
   ecvrfConfigAddress,
   ecvrfRecordAddress,
   gachaProgram,
   poolAddress,
-  readEcvrfDraw,
   refundEcvrfInstruction,
   settleEcvrfInstruction,
   verifyEcvrfAdmission,
+  EcvrfReadError,
   type EcvrfAdmission,
+  type FixedEcvrfDraw,
 } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json';
 import paymentsIdl from '../client/idl/payments.json';
 import { nativeMint, programId as paymentsProgram, readPaidConfig } from '../client/payments.mjs';
 import type { Gacha } from '../client/types/gacha';
-import type { CheckChain, ProgramChange } from './ecvrf-check';
+import type { CheckChain, DrawOutcome, ProgramChange } from './ecvrf-check';
 import { proveEcvrfAdmission } from './ecvrf-prover';
+import {
+  HistorySearchPaused,
+  isMissingHistory,
+  ProofMismatch,
+  readDraw,
+  readDrawWithProof,
+  readProof,
+} from './ecvrf-proofs';
+import type { ReturnChain } from './ecvrf-returner';
 import type { Purchase, Purpose } from './ecvrf-settlement';
 import { BuildFailure, RpcFailure, type SendResult, type SettlementChain } from './ecvrf-settler';
 
@@ -144,6 +159,7 @@ function rpcReason(error: unknown): RpcFailure['reason'] {
   if (error instanceof RpcFailure) return error.reason;
   const { code, message, name } = (error ?? {}) as { code?: unknown; message?: unknown; name?: unknown };
   if (code === 429 || code === 'rateLimited' || String(message).startsWith('429 ')) return 'rateLimit';
+  if (isMissingHistory(error)) return 'history';
   return name === 'StructError' || code === 'invalidAccount' ? 'format' : 'transport';
 }
 
@@ -170,6 +186,19 @@ function buildFailure(error: unknown) {
 const ticketState = (state: object) =>
   'pending' in state ? 'pending' : 'refunded' in state ? 'refunded' : 'settled';
 
+/** `close_ecvrf_ticket` succeeds only in a later slot than this many after the deadline. */
+const CLOSE_GRACE_SLOTS = 256;
+
+/** Both accounts of a closed ticket are gone. Anyone can send lamports there, which leaves an empty account. */
+const isGone = (account: AccountInfo<Buffer> | null) =>
+  !account || (account.owner.equals(SystemProgram.programId) && account.data.length === 0);
+
+function outcomeOf({ status, signature, updatedSlot: slot, ecvrf }: FixedEcvrfDraw): DrawOutcome {
+  if (status === 'refunded') return { status, signature, slot };
+  if (status !== 'settled' || !ecvrf.settlement) throw new RpcFailure('format');
+  return { status, signature, slot, slotHash: ecvrf.settlement.slotHash };
+}
+
 const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
 const programData = [gachaProgram, paymentsProgram].map(
   (program) => PublicKey.findProgramAddressSync([program.toBuffer()], loader)[0],
@@ -185,8 +214,9 @@ function programState(account: AccountInfo<Buffer> | null) {
   };
 }
 
-export type RelayerChain = SettlementChain &
-  CheckChain & {
+export type RelayerChain = Omit<SettlementChain, 'readOutcome'> &
+  CheckChain &
+  ReturnChain & {
     /** Whether the settling RPC serves the configured cluster. */
     rightCluster(): Promise<boolean>;
     /** Whether the pool registered the configured deployment ID and the prover's public key. */
@@ -196,6 +226,7 @@ export type RelayerChain = SettlementChain &
     feePayerBalance(): Promise<number>;
     /** Finalized fixed-pool SOL wins whose proceeds are still in escrow. */
     unclaimedWins(): Promise<string[]>;
+    readOutcome(ticket: string): Promise<{ outcome: DrawOutcome }>;
   };
 
 /** Variants of the upgradeable loader's instruction, by their u32 tag. */
@@ -290,13 +321,54 @@ export function connectEcvrfChain(options: Options): RelayerChain {
     return settleEcvrfInstruction(reader, feePayer.publicKey, ticket, proof);
   }
 
-  async function unclaimed(state: 'Won' | 'Refunded') {
+  const claimSol = ({ ticket, pool, buyer }: Purchase, recipient: string) =>
+    program.methods
+      .claimPayment()
+      .accountsStrict({
+        pool: new PublicKey(pool),
+        receipt: new PublicKey(ticket),
+        buyer: new PublicKey(buyer),
+        recipient: new PublicKey(recipient),
+        paymentMint: null,
+        escrowToken: null,
+        recipientToken: null,
+        tokenProgram: null,
+      })
+      .instruction();
+
+  /** Sign with the newest finalized blockhash of a node that has reached `fromSlot`. */
+  async function sign(instructions: TransactionInstruction[], fromSlot: number) {
+    const { context, value } = await rpc(
+      connection.getLatestBlockhashAndContext({ commitment: 'finalized', minContextSlot: fromSlot }),
+    );
+    const transaction = new Transaction({ feePayer: feePayer.publicKey, ...value });
+    if (unitPrice && (priorityFee.spend?.(priorityLamports) ?? true))
+      transaction.add(
+        ComputeBudgetProgram.setComputeUnitLimit({ units: unitLimit }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: unitPrice }),
+      );
+    const message = transaction.add(...instructions).serializeMessage();
+    // One byte for the number of signatures, and the only one.
+    if (message.length + 65 > PACKET_DATA_SIZE) throw new BuildFailure('TransactionTooLarge');
+    const signed = await feePayer.signTransaction(transaction);
+    if (!signed.signature || !signed.serializeMessage().equals(message))
+      throw new BuildFailure('FeePayerRejected');
+    return {
+      signed,
+      signature: bs58.encode(signed.signature),
+      transaction: signed.serialize().toString('base64'),
+      lastValidBlockHeight: value.lastValidBlockHeight,
+      minContextSlot: context.slot,
+    };
+  }
+
+  /** `claimed`, and optionally the discriminant of the state that follows it. */
+  async function fixedTickets(claimed: number[], solOnly = true) {
     const filters = [
       { memcmp: { ...coder.memcmp('ticket', poolAddress.toBuffer()) } },
-      { memcmp: { offset: claimedOffset, bytes: bs58.encode([0, state === 'Won' ? 1 : 2]) } },
+      { memcmp: { offset: claimedOffset, bytes: bs58.encode(claimed) } },
     ];
-    if (state === 'Won')
-      filters.push({ memcmp: { offset: paymentMintOffset, bytes: nativeMint.toBase58() } });
+    if (solOnly) filters.push({ memcmp: { offset: paymentMintOffset, bytes: nativeMint.toBase58() } });
     const accounts = await rpc(
       connection.getProgramAccounts(gachaProgram, {
         commitment: 'finalized',
@@ -336,10 +408,12 @@ export function connectEcvrfChain(options: Options): RelayerChain {
     async readPurchase(address) {
       const ticketKey = new PublicKey(address);
       const {
+        context,
         value: [ticketAccount, recordAccount],
       } = await rpc(
         connection.getMultipleAccountsInfoAndContext([ticketKey, ecvrfRecordAddress(ticketKey)], 'finalized'),
       );
+      if (isGone(ticketAccount)) return { state: 'closed', slot: context.slot };
       if (!ticketAccount?.owner.equals(gachaProgram)) throw new RpcFailure('format');
       const ticket = coder.decode('ticket', ticketAccount.data);
       const state = ticketState(ticket.state);
@@ -361,8 +435,7 @@ export function connectEcvrfChain(options: Options): RelayerChain {
     },
 
     async readAdmission(ticket) {
-      const { data } = await rpc(readEcvrfDraw(connection, { ticket: new PublicKey(ticket) }));
-      const { admission } = data.ecvrf;
+      const { admission } = (await rpc(readDraw(connection, ticket))).ecvrf;
       if (admission.deployment !== deployment) return { admission, withheld: 'other-deployment' };
       try {
         verifyEcvrfAdmission(admission);
@@ -376,6 +449,11 @@ export function connectEcvrfChain(options: Options): RelayerChain {
       const { context, value } = await rpc(
         connection.getAccountInfoAndContext(new PublicKey(purchase.ticket), 'finalized'),
       );
+      if (isGone(value)) {
+        // An RPC that has not seen the purchase yet also returns nothing. Only this slot rules it out.
+        if (context.slot <= purchase.deadlineSlot + CLOSE_GRACE_SLOTS) throw new RpcFailure('format');
+        return { state: 'closed', slot: context.slot };
+      }
       if (!value?.owner.equals(gachaProgram)) throw new RpcFailure('format');
       const ticket = coder.decode('ticket', value.data);
       if (
@@ -422,27 +500,15 @@ export function connectEcvrfChain(options: Options): RelayerChain {
       return pool.queue[pool.settled]?.toBase58() ?? null;
     },
 
-    unclaimedWins: () => unclaimed('Won'),
-    unclaimedRefunds: () => unclaimed('Refunded'),
+    unclaimedWins: () => fixedTickets([0, 1]),
+    unclaimedRefunds: () => fixedTickets([0, 2], false),
 
     async build(purpose, purchase, { fromSlot, alternate, admission, winner }) {
       if (!(await rightCluster())) throw new BuildFailure('WrongCluster');
       let built;
       try {
         if (purpose === 'claim' && winner?.state === 'settled' && winner.treasury) {
-          built = await program.methods
-            .claimPayment()
-            .accountsStrict({
-              pool: new PublicKey(purchase.pool),
-              receipt: new PublicKey(purchase.ticket),
-              buyer: new PublicKey(purchase.buyer),
-              recipient: new PublicKey(winner.treasury),
-              paymentMint: null,
-              escrowToken: null,
-              recipientToken: null,
-              tokenProgram: null,
-            })
-            .instruction();
+          built = await claimSol(purchase, winner.treasury);
         } else {
           built = await instruction(purpose, purchase, admission, alternate);
         }
@@ -450,33 +516,77 @@ export function connectEcvrfChain(options: Options): RelayerChain {
         throw buildFailure(error);
       }
       if (!built) return null;
-      const { context, value } = await rpc(
-        connection.getLatestBlockhashAndContext({ commitment: 'finalized', minContextSlot: fromSlot }),
-      );
-      const transaction = new Transaction({ feePayer: feePayer.publicKey, ...value });
-      if (unitPrice && (priorityFee.spend?.(priorityLamports) ?? true))
-        transaction.add(
-          ComputeBudgetProgram.setComputeUnitLimit({ units: unitLimit }),
-          ComputeBudgetProgram.setComputeUnitPrice({ microLamports: unitPrice }),
-        );
-      const message = transaction.add(built).serializeMessage();
-      const signed = await feePayer.signTransaction(transaction);
-      if (!signed.signature || !signed.serializeMessage().equals(message))
-        throw new BuildFailure('FeePayerRejected');
+      const { signed, ...sent } = await sign([built], fromSlot);
       const buyerIndex =
         purpose === 'claim'
           ? signed.compileMessage().accountKeys.findIndex((key) => key.toBase58() === purchase.buyer)
           : -1;
       return {
-        signature: bs58.encode(signed.signature),
-        transaction: signed.serialize().toString('base64'),
-        lastValidBlockHeight: value.lastValidBlockHeight,
+        ...sent,
         // A node behind the slot after the admission cannot read the slot hash in preflight.
         minContextSlot:
-          purpose === 'settle' ? Math.max(context.slot, purchase.acceptedSlot + 1) : context.slot,
+          purpose === 'settle'
+            ? Math.max(sent.minContextSlot, purchase.acceptedSlot + 1)
+            : sent.minContextSlot,
         ...(buyerIndex > 0 && { buyerIndex }),
       };
     },
+
+    async readDeposits(tickets) {
+      const keys = tickets.flatMap(({ ticket }) => {
+        const key = new PublicKey(ticket);
+        return [key, ecvrfRecordAddress(key)];
+      });
+      const {
+        context: { slot },
+        value: [clockAccount, ...accounts],
+      } = await rpc(
+        connection.getMultipleAccountsInfoAndContext([SYSVAR_CLOCK_PUBKEY, ...keys], 'finalized'),
+      );
+      if (!clockAccount || clockAccount.data.length < 40) throw new RpcFailure('format');
+      const clock = {
+        slot: Number(clockAccount.data.readBigUInt64LE(0)),
+        time: Number(clockAccount.data.readBigInt64LE(32)),
+      };
+      const deposits = tickets.map(({ buyer, deadlineSlot }, i) => {
+        const [ticketAccount, recordAccount] = accounts.slice(2 * i, 2 * i + 2);
+        const closableAfter = deadlineSlot + CLOSE_GRACE_SLOTS;
+        if (isGone(ticketAccount) && isGone(recordAccount)) {
+          if (slot <= closableAfter) throw new RpcFailure('format');
+          return { state: 'closed' as const };
+        }
+        if (!ticketAccount?.owner.equals(gachaProgram) || !recordAccount?.owner.equals(gachaProgram))
+          throw new RpcFailure('format');
+        const ticket = coder.decode('ticket', ticketAccount.data);
+        if (ticket.buyer.toBase58() !== buyer || ticket.deadlineSlot.toNumber() !== deadlineSlot)
+          throw new RpcFailure('format');
+        return {
+          state: 'open' as const,
+          claimed: ticket.claimed,
+          recipient: ('refunded' in ticket.state ? ticket.buyer : ticket.treasury).toBase58(),
+          closableAfter,
+          expiry: Buffer.from(ticket.requestId).readBigInt64LE(0),
+        };
+      });
+      return { slot, clock, deposits };
+    },
+
+    async buildReturn(items, fromSlot) {
+      if (!(await rightCluster())) throw new BuildFailure('WrongCluster');
+      const instructions = await Promise.all(
+        items.flatMap(({ purchase, claimTo }) => {
+          const receipt = new PublicKey(purchase.ticket);
+          const buyer = new PublicKey(purchase.buyer);
+          const close = closeEcvrfTicketInstruction(connection, receipt, buyer);
+          return claimTo ? [claimSol(purchase, claimTo), close] : [close];
+        }),
+      );
+      const { signed: _, ...sent } = await sign(instructions, fromSlot);
+      return sent;
+    },
+
+    /** Fixed SOL tickets that were paid out and still hold their deposit. */
+    unreturned: () => fixedTickets([1]),
 
     async send({ signature, transaction, minContextSlot }, { skipPreflight }) {
       try {
@@ -505,14 +615,23 @@ export function connectEcvrfChain(options: Options): RelayerChain {
       },
     })),
 
-    async readOutcome(ticket) {
-      const { data } = await rpc(readEcvrfDraw(connection, { ticket: new PublicKey(ticket) }));
-      const { status, signature, updatedSlot: slot } = data;
-      const { admission } = data.ecvrf;
-      if (status === 'refunded') return { admission, outcome: { status, signature, slot } };
-      if (status !== 'settled' || !data.ecvrf.settlement) throw new RpcFailure('format');
-      const { slotHash } = data.ecvrf.settlement;
-      return { admission, outcome: { status, signature, slot, slotHash } };
+    readOutcome: async (ticket) => ({ outcome: outcomeOf(await rpc(readDraw(connection, ticket))) }),
+
+    async readRecord(ticket) {
+      const { data, proof } = await rpc(readDrawWithProof(connection, ticket));
+      return { admission: data.ecvrf.admission, outcome: outcomeOf(data), proof };
+    },
+
+    async readProof(ticket, known, options) {
+      try {
+        return await readProof(connection, ticket, known, options);
+      } catch (error) {
+        if (error instanceof HistorySearchPaused) throw error;
+        const reason = error instanceof ProofMismatch ? 'format' : rpcReason(error);
+        // The outcome was finalized earlier, so any other answer about its transactions is missing history.
+        const answered = error instanceof EcvrfReadError && !['rpcError', 'rateLimited'].includes(error.code);
+        throw new RpcFailure(answered ? 'history' : reason);
+      }
     },
 
     async readAdmissionBlock(slot) {

@@ -93,6 +93,7 @@ async function run(slotMs: number, fates: Fate[], balance: number) {
   const chain: SettlementChain = {
     readPurchase: async (ticket) => ({ state: at(ticket, finalized()).state, purchase: purchaseOf(ticket) }),
     readAdmission: async (ticket) => ({ admission: { ticket } as EcvrfAdmission, withheld: null }),
+    readOutcome: async () => ({ outcome: { status: 'settled' } }),
     readTicket: async ({ ticket }) => {
       const { state, claimed } = at(ticket, finalized());
       return { slot: finalized(), state, claimed };

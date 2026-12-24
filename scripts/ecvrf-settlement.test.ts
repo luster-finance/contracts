@@ -119,6 +119,12 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
       up();
       return { admission: admissionOf(ticket), withheld: null };
     },
+    async readOutcome(ticket) {
+      up();
+      const { state } = w.read(ticket);
+      if (w.forgetful || state === 'pending') throw new RpcFailure('history');
+      return { outcome: { status: state } };
+    },
     async readTicket({ ticket }) {
       up();
       const slot = w.slot - w.lag;

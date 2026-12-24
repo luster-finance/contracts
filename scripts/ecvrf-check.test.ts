@@ -10,6 +10,7 @@ import {
   type SlotHashReading,
 } from './ecvrf-check';
 import { newJob, type SettlementJob } from './ecvrf-settlement';
+import type { SavedProof } from './ecvrf-proofs';
 import { RpcFailure } from './ecvrf-settler';
 
 const fixed = fixtures.find(({ kind }) => kind === 'inventory')!;
@@ -68,6 +69,9 @@ function fixture(outcome: DrawOutcome = settled) {
     deployedSlot: 10,
     history: [] as Awaited<ReturnType<CheckChain['readProgramHistory']>>,
     crashAfterPublish: false,
+    proof: null as SavedProof | null,
+    ticketState: 'settled',
+    saved: [] as SavedProof[],
   };
   const source = (name: string) => ({
     name,
@@ -80,7 +84,8 @@ function fixture(outcome: DrawOutcome = settled) {
   const chain: CheckChain = {
     sources: [source('own'), source('public')],
     finalizedSlot: async () => s.slot,
-    readOutcome: async () => ({ outcome, admission }),
+    readRecord: async () => ({ outcome, admission, proof: s.proof }),
+    readTicket: async () => ({ state: s.ticketState }),
     readAdmissionBlock: async () => ({ time: 1_790_000_000, leader: 'leader' }),
     readProgramHistory: async () => s.history,
     async readPrograms() {
@@ -102,6 +107,7 @@ function fixture(outcome: DrawOutcome = settled) {
       if (!s.readings.some((saved) => saved.source === reading.source)) s.readings.push(reading);
     },
     loadDraft: async () => s.draft,
+    saveProof: async (_, proof) => void s.saved.push(proof),
     async saveDraft(_, body) {
       s.draft ??= body;
     },
