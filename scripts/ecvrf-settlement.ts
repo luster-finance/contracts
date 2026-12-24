@@ -133,6 +133,8 @@ export type Action =
 
 export type Plan = { job: SettlementJob; action: Action; events: SettlementEvent[] };
 
+/** `close_ecvrf_ticket` succeeds only in a later slot than this many after the deadline. */
+export const CLOSE_GRACE_SLOTS = 256;
 /** `getSignatureStatuses` accepts 256 signatures. A refund can expire many times in a long outage. */
 const PAST_ATTEMPTS = 100;
 /** The longest wait after failed claims of one win, so that it leaves the day's requests to the others. */

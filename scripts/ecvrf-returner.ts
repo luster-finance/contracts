@@ -87,8 +87,10 @@ export interface ReturnStore {
   /** Forget the transaction in flight, and look at its tickets again at `at`. */
   dropAttempt(at: number, options?: { alone?: boolean }): void;
   postpone(ticket: string, at: number): void;
-  /** Count a failure of one ticket. Returns the number so far. */
+  /** Count a transaction that failed for one ticket. Returns the number so far. */
   countFailure(ticket: string): number;
+  /** Count a transaction that never landed. Returns how many in a row. */
+  countLoss(ticket: string): number;
   /** Leave the claim of this ticket to the winners' claims. The return then waits for it. */
   claimAlone(ticket: string): void;
   /** Both accounts are closed, so the ticket is also claimed. */
@@ -115,8 +117,11 @@ export interface ReturnStore {
 }
 
 export type ReturnEvent =
-  /** The deposit of the ticket is back with its buyer. `signature` is null if somebody else closed it. */
-  | { code: 'returned'; ticket: string; signature: string | null }
+  /**
+   * Both accounts are closed, so the deposit is back with its buyer. `sent` is the worker's transaction, or
+   * null. Even with one, somebody else can have closed the ticket first.
+   */
+  | { code: 'returned'; ticket: string; sent: string | null }
   | { code: 'return-failed'; ticket: string; reason: string; signature: string | null; claiming: boolean }
   /** docs/SETTLER.md says how to claim by hand. */
   | { code: 'return-claims-alone'; ticket: string; reason: string }
@@ -198,7 +203,7 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
     if (!open.length) {
       for (const { purchase } of deposits) {
         store.finish(purchase.ticket);
-        report({ code: 'returned', ticket: purchase.ticket, signature });
+        report({ code: 'returned', ticket: purchase.ticket, sent: signature });
       }
       return;
     }
@@ -211,9 +216,9 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
     if (status && (status.error === null || view.slot < status.slot)) return later();
     if (status) return fail(flight, status.error!);
     if (height > attempt.lastValidBlockHeight) {
-      const failures = deposits.map(({ purchase }) => store.countFailure(purchase.ticket));
+      const losses = deposits.map(({ purchase }) => store.countLoss(purchase.ticket));
       // Lost sends are no fault of the tickets, so each day starts with the oldest ones again.
-      return store.dropAttempt(Math.min(backOff(Math.max(...failures)), nextDay(attempt.sentAt)));
+      return store.dropAttempt(Math.min(backOff(Math.max(...losses)), nextDay(attempt.sentAt)));
     }
     later();
     await send(flight, await chain.feePayerBalance());
@@ -233,7 +238,7 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
       const { ticket } = deposit.purchase;
       if (view.state === 'closed') {
         store.finish(ticket);
-        return report({ code: 'returned', ticket, signature: null });
+        return report({ code: 'returned', ticket, sent: null });
       }
       const wait = waitToClose(chainClock, view);
       if (wait) return store.postpone(ticket, clock.now() + wait);

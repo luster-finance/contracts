@@ -43,6 +43,8 @@ export interface CheckChain {
   /** The proof is null when the draw could be read but its transactions do not prove it yet. */
   readRecord(
     ticket: string,
+    /** The saved signature of the purchase, if there is one. The proof must name it. */
+    purchase?: string,
   ): Promise<{ outcome: DrawOutcome; admission: EcvrfAdmission; proof: SavedProof | null }>;
   /** Whether both accounts of the ticket are closed. */
   readTicket(purchase: Purchase): Promise<{ state: string }>;
@@ -204,10 +206,14 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
     }
   }
 
-  async function draft(ticket: string, { purchase, drill }: SettlementJob, readings: SlotHashReading[]) {
+  async function draft(
+    ticket: string,
+    { purchase, drill, admission: saved }: SettlementJob,
+    readings: SlotHashReading[],
+  ) {
     const { acceptedSlot } = purchase;
     const [{ outcome, admission, proof }, programs, block, programHistory] = await Promise.all([
-      chain.readRecord(ticket),
+      chain.readRecord(ticket, saved?.signature),
       chain.readPrograms(),
       chain.readAdmissionBlock(acceptedSlot),
       chain.readProgramHistory(acceptedSlot).catch(() => null),

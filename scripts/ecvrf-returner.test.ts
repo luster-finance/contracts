@@ -228,6 +228,39 @@ test('after two failures the claim is sent by itself, and the return then only c
   expect(closed()).toEqual(['t0']);
 });
 
+test('lost sends do not count as failed claims, and each count starts again after the other', async () => {
+  const { w, store, add, run, codes } = world();
+  await add('t0', { claimError: 'InsufficientEscrow' }, { claimState: 'pending' });
+  /** The transaction never lands, and its blockhash expires. */
+  async function lose() {
+    const built = w.built.length;
+    w.onSend = () => null;
+    while (w.built.length === built) await run(SECOND);
+    w.slot += 200;
+    await run(20 * SECOND);
+    expect(store.returnInFlight()).toBe(false);
+  }
+  const waits = () => store.returnWakeAt(w.now)! - w.now;
+  await lose();
+  expect(waits()).toBeLessThanOrEqual(60 * SECOND);
+  await lose();
+  expect(waits()).toBeGreaterThan(60 * SECOND);
+  await lose();
+  expect(waits()).toBeGreaterThan(180 * SECOND);
+  expect(codes()).toEqual([]);
+  // The first claim that fails is the first failure.
+  w.onSend = null;
+  while (!codes().length) await run(SECOND);
+  expect(codes()).toEqual(['return-failed']);
+  expect(store.nextDueClaim(w.now, 'pending')).toBeUndefined();
+  // Another lost send is again the first one in a row.
+  await lose();
+  expect(waits()).toBeLessThanOrEqual(60 * SECOND);
+  w.onSend = null;
+  while (codes().length < 3) await run(SECOND);
+  expect(codes()).toEqual(['return-failed', 'return-failed', 'return-claims-alone']);
+});
+
 test('a claim of somebody else is seen before the next try, which only closes', async () => {
   const { w, add, run, closed } = world();
   await add('t0', {}, { claimState: 'pending' });

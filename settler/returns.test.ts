@@ -463,6 +463,84 @@ test('a closed ticket whose history is gone ends without stopping the pool', asy
   expect([...idle].toSorted()).toEqual(['getAccountInfo', 'getProgramAccounts']);
 });
 
+/** A settlement that lands more than 72 slots after its purchase, and before the deadline. */
+async function settleLate(behind: boolean) {
+  world = await openPool({}, EVENING);
+  world.chain.drop(6);
+  let answers = 0;
+  if (behind)
+    world.faults.rpc = ({ id, method }) => {
+      if (world.row()?.outcome !== 'settled' || answers >= 4) return undefined;
+      // A node from before the purchase knows neither its accounts nor its transactions.
+      if (method === 'getMultipleAccounts') {
+        answers++;
+        return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 5 }, value: [null, null] } });
+      }
+      if (method === 'getSignaturesForAddress') return Response.json({ jsonrpc: '2.0', id, result: [] });
+      return undefined;
+    };
+  await buy();
+  await world.run(30 * MINUTE);
+  return answers;
+}
+
+test.each([false, true])(
+  'a late settlement stops the pool, also when an RPC is behind: %s',
+  async (behind) => {
+    expect(await settleLate(behind)).toBe(behind ? 4 : 0);
+    expect(await world.status()).toMatchObject({ state: 'stopped', reason: 'late' });
+    expect(codes()).not.toContain('history-unavailable');
+  },
+);
+
+/** The record of the draw cannot be published, or not even written, while its proof is public or missing. */
+const recordFaults = {
+  'its bucket refuses the write': () => {
+    const set = world.files.set.bind(world.files);
+    world.files.set = (key, body) => {
+      if (key.startsWith('ecvrf-checks/')) throw new Error('R2 is unavailable');
+      return set(key, body);
+    };
+  },
+  'its reads fail before the draft': () => {
+    // The versions of both programs.
+    world.faults.rpc = ({ params }) =>
+      (params?.[1] as { dataSlice?: { length: number } } | undefined)?.dataSlice?.length === 45
+        ? new Response(null, { status: 503 })
+        : undefined;
+  },
+};
+
+test.each(Object.keys(recordFaults) as (keyof typeof recordFaults)[])(
+  'the proceeds do not wait for a record when %s, and the operator hears about it once',
+  async (fault) => {
+    world = await openPool(all, EVENING);
+    recordFaults[fault]();
+    await buy();
+    await world.run(9 * MINUTE);
+    expect(sent()).toEqual(['settle']);
+    expect(codes()).not.toContain('proofs-overdue');
+    // The wait is saved, so a restart does not start it again.
+    await world.restart();
+    await world.run(3 * MINUTE);
+    expect(sent()).toEqual(['settle', 'claim']);
+    await world.run(60 * MINUTE);
+    expect(sent()).toEqual(['settle', 'claim']);
+    expect(world.row()).toMatchObject({ claim_state: 'done', closed: 0, published: 0 });
+    const overdue = world.logs.filter(({ code }) => code === 'proofs-overdue');
+    expect(overdue).toEqual([expect.objectContaining({ count: 1, ticket: recordedPurchase.ticket })]);
+  },
+);
+
+test('in the usual order no claim goes out by itself, although the winners have requests left', async () => {
+  world = await openPool(all, EVENING);
+  await buy();
+  expect(await world.run(20 * MINUTE, closed)).toBe(true);
+  await world.run(60 * MINUTE);
+  expect(sent()).toEqual(['settle', 'claim+close']);
+  expect(codes()).not.toContain('proofs-overdue');
+});
+
 /** The buyer's account is empty, so it cannot receive the principal alone. */
 const refuseSmallPayment = () => {
   world.faults.rpc = ({ id, method, params }) => {

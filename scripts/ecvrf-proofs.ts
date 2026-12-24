@@ -93,16 +93,22 @@ function recorder(connection: Connection, { limit = Infinity, skip = [] as reado
     },
   });
 
-  /** Verify with the SDK's own check, which reads no account. It is what buyers run on the public file. */
-  async function save(proof: EcvrfProof, seenAt = slot): Promise<SavedProof> {
-    const purchase = proof.admission.signature;
+  /**
+   * Verify with the SDK's own check, which reads no account. It is what buyers run on the public file. The
+   * ticket and a saved signature of the purchase come from the caller, not from the proof.
+   */
+  async function save(
+    proof: EcvrfProof,
+    { ticket, purchase = proof.admission.signature }: { ticket: string; purchase?: string },
+    seenAt = slot,
+  ): Promise<SavedProof> {
     const replayed = {
       getSlot: async () => seenAt,
       getTransaction: async (signature: string) => transactions.get(signature) ?? null,
     } as unknown as Connection;
     const body = proofBody(proof);
     const { status } = await verifyEcvrfProof(replayed, JSON.parse(body) as EcvrfProof, {
-      ticket: new PublicKey(proof.admission.ticket),
+      ticket: new PublicKey(ticket),
       purchaseSignature: purchase,
     });
     if (status === 'mismatch') throw new ProofMismatch('The proof differs from its transactions');
@@ -131,11 +137,14 @@ export const readDraw = async (connection: Connection, ticket: string) =>
   (await readEcvrfDraw(connection, { ticket: new PublicKey(ticket) })).data;
 
 /** One read of the draw, with the proof made from the same answers. Without a proof the draw still counts. */
-export async function readDrawWithProof(connection: Connection, ticket: string) {
+export async function readDrawWithProof(connection: Connection, ticket: string, purchase?: string) {
   const { recorded, save } = recorder(connection);
   const { finalized, data } = await readEcvrfDraw(recorded, { ticket: new PublicKey(ticket) });
   const proof = proofOf(data);
-  return { data, proof: proof && (await save(proof, finalized.slot).catch(() => null)) };
+  return {
+    data,
+    proof: proof && (await save(proof, { ticket, purchase }, finalized.slot).catch(() => null)),
+  };
 }
 
 export type ReadProofOptions = {
@@ -162,6 +171,7 @@ export async function readProof(
         settlementSignature: settlement,
         refundSignature: refund,
       }),
+      { ticket, purchase },
     );
   } catch (error) {
     throw paused() ?? error;

@@ -44,7 +44,7 @@ import {
   readProof,
 } from './ecvrf-proofs';
 import type { ReturnChain } from './ecvrf-returner';
-import type { Purchase, Purpose } from './ecvrf-settlement';
+import { CLOSE_GRACE_SLOTS, type Purchase, type Purpose } from './ecvrf-settlement';
 import { BuildFailure, RpcFailure, type SendResult, type SettlementChain } from './ecvrf-settler';
 
 export type PriorityFee = {
@@ -185,9 +185,6 @@ function buildFailure(error: unknown) {
 
 const ticketState = (state: object) =>
   'pending' in state ? 'pending' : 'refunded' in state ? 'refunded' : 'settled';
-
-/** `close_ecvrf_ticket` succeeds only in a later slot than this many after the deadline. */
-const CLOSE_GRACE_SLOTS = 256;
 
 /** Both accounts of a closed ticket are gone. Anyone can send lamports there, which leaves an empty account. */
 const isGone = (account: AccountInfo<Buffer> | null) =>
@@ -617,8 +614,8 @@ export function connectEcvrfChain(options: Options): RelayerChain {
 
     readOutcome: async (ticket) => ({ outcome: outcomeOf(await rpc(readDraw(connection, ticket))) }),
 
-    async readRecord(ticket) {
-      const { data, proof } = await rpc(readDrawWithProof(connection, ticket));
+    async readRecord(ticket, purchase) {
+      const { data, proof } = await rpc(readDrawWithProof(connection, ticket, purchase));
       return { admission: data.ecvrf.admission, outcome: outcomeOf(data), proof };
     },
 

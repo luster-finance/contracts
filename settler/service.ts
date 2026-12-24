@@ -1,5 +1,5 @@
 import type { DrawOutcome } from '../scripts/ecvrf-check';
-import type { Purchase } from '../scripts/ecvrf-settlement';
+import { CLOSE_GRACE_SLOTS, type Purchase } from '../scripts/ecvrf-settlement';
 import {
   failureReason,
   RpcFailure,
@@ -29,7 +29,7 @@ import {
   WINNER_REQUESTS_PER_PASS,
   watchOnSchedule,
 } from './guard';
-import type { PoolStore, StopIncident } from './store';
+import { PUBLISH_OVERDUE_MS, type PoolStore, type StopIncident } from './store';
 
 const INTERVAL_MS = PASS_SECONDS * 1_000;
 /**
@@ -71,11 +71,10 @@ const WINNER_SCAN_INTERVAL = 24 * 60 * 60;
 const RETURN_LIMITED_MS = 15_000;
 /** A return usually ends two minutes after the purchase. */
 const RETURNS_OVERDUE_MS = DAY_MS;
-/** The program closes a ticket after its deadline and these grace slots, so an earlier look proves nothing. */
-const CLOSABLE_SLOTS = 96 + 256;
-/** Waits between two tries to publish a proof, and until the operator hears about the failures. */
+/** The program closes a fixed ticket this many slots after its purchase, so an earlier look proves nothing. */
+const CLOSABLE_SLOTS = 96 + CLOSE_GRACE_SLOTS;
+/** Waits between two tries to publish a proof. */
 const PROOF_WAIT = { first: 15_000, longest: 5 * 60_000 };
-const PROOF_OVERDUE_MS = 10 * 60_000;
 
 /** Budgets start again at midnight UTC. */
 export const utcDay = (now: number) => Math.floor(now / DAY_MS);
@@ -271,7 +270,23 @@ export function createPoolService(ports: Ports) {
       reportAt,
       returnWakeAt(),
       publishing || !ports.publishProof ? Infinity : (store.nextProofAt() ?? Infinity),
+      proofReportAt(),
     );
+  }
+
+  /** When to tell the operator about the oldest proof or record that is not public. Once for each outage. */
+  function proofReportAt() {
+    if (!ports.publishProof) return Infinity;
+    const { oldest } = store.unpublished(clock.now());
+    if (oldest === null || store.number('proofReportedSince') === oldest) return Infinity;
+    return oldest + PUBLISH_OVERDUE_MS;
+  }
+
+  function reportProofs() {
+    if (proofReportAt() > clock.now()) return;
+    const { n: count, oldest, ticket } = store.unpublished(clock.now());
+    store.setNumber('proofReportedSince', oldest!);
+    report({ code: 'proofs-overdue', count, oldestAt: oldest!, ticket: ticket! });
   }
 
   /** While returns are off, old draws get their proofs from the winners' share of the requests. */
@@ -551,7 +566,7 @@ export function createPoolService(ports: Ports) {
         if (verdict === 'slow') report({ code: 'slow-settlement', ticket, slots });
       } catch (error) {
         // A closed ticket was settled in time to be paid, and its slot is lost with the history.
-        if (error instanceof RpcFailure && error.reason === 'history' && (await isClosed(ticket))) {
+        if (error instanceof RpcFailure && error.reason === 'history' && (await isClosed(job.purchase))) {
           report({ code: 'history-unavailable', ticket });
           store.markJudged(ticket);
           continue;
@@ -561,9 +576,10 @@ export function createPoolService(ports: Ports) {
     }
   }
 
-  const isClosed = (ticket: string) =>
+  /** An RPC that has not seen the purchase yet has no accounts either. Only a later slot rules it out. */
+  const isClosed = ({ ticket, deadlineSlot }: Purchase) =>
     chain.readPurchase(ticket).then(
-      ({ state }) => state === 'closed',
+      (view) => view.state === 'closed' && view.slot > deadlineSlot + CLOSE_GRACE_SLOTS,
       () => false,
     );
 
@@ -841,11 +857,6 @@ export function createPoolService(ports: Ports) {
             store.failProof(ticket, clock.now(), PROOF_WAIT);
             report({ code: 'proof-unavailable', ticket, reason });
           }
-          const { n: count, oldest, ticket } = store.unpublishedProofs();
-          if (!oldest || clock.now() - oldest < PROOF_OVERDUE_MS) return;
-          if (store.number('proofReportedSince') === oldest) return;
-          store.setNumber('proofReportedSince', oldest);
-          report({ code: 'proofs-overdue', count, oldestAt: oldest, ticket: ticket! });
         } finally {
           publishing = false;
           await syncAlarm();
@@ -1076,6 +1087,7 @@ export function createPoolService(ports: Ports) {
       const seen = feed.state();
       if (!accepted() && seen && hasNews(seen, poolReadAt)) await watch.soon();
       advanceClaims();
+      reportProofs();
       advanceProofs();
       if (claims) await syncAlarm();
     },
