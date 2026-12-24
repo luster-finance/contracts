@@ -123,3 +123,41 @@ test('a search gets behind more failed transactions than it can list', async () 
     { after: (chain) => chain.spam(1_000 * HISTORY_REQUESTS, { err: { InstructionError: [0, 'Custom'] } }) },
   );
 }, 20_000);
+
+test('a search that missed the settlement on an earlier day starts again without a verdict', async () => {
+  await settled(
+    async (connection, chain) => {
+      const { answer } = chain;
+      const settlement = JSON.parse((await search(connection, { closed: false })).proof.body).outcome
+        .signature;
+      let missed = 0;
+      chain.answer = async (call) =>
+        call.method === 'getTransaction' && call.params?.[0] === settlement && !missed++
+          ? null
+          : answer(call);
+      const { proof, searches } = await search(connection, { closed: false });
+      expect(JSON.parse(proof.body).outcome.signature).toBe(settlement);
+      // The settlement was listed, but not returned, and the search paused behind it.
+      expect(searches[1]).toEqual({ before: expect.any(String) });
+      const restarted = searches.findIndex((from, i) => i > 0 && !from.before);
+      expect(searches[restarted]).toEqual({});
+      expect(searches[restarted + 1]).toMatchObject({ settlement });
+    },
+    { pending: (chain) => chain.spam(45, { named }) },
+  );
+});
+
+test('a search from a transaction that the RPC no longer knows starts again', async () => {
+  await settled(async (connection, chain) => {
+    const { answer } = chain;
+    chain.answer = (call) =>
+      call.method === 'getSignaturesForAddress' && (call.params![1] as { before?: string }).before
+        ? Promise.resolve([])
+        : answer(call);
+    const options = { closed: false, search: { before: '1'.repeat(64) } };
+    const error = await readProof(connection, ticket, {}, options).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(HistorySearchPaused);
+    expect((error as HistorySearchPaused).search).toEqual({});
+    expect((await readProof(connection, ticket, {}, { closed: false, search: {} })).purchase).toBeTruthy();
+  });
+});

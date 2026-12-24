@@ -623,6 +623,29 @@ test('lost storage: a claimed ticket that nobody closed is found again', async (
   expect(world.byMethod('return')).toEqual({ ...scan, ...oneReturn, ...search, getMultipleAccounts: 3 });
 });
 
+test('a search over several days that missed the settlement starts again, and never gives up an open ticket', async () => {
+  world = await openPool({}, EVENING);
+  world.chain.index();
+  await buy();
+  world.chain.spam(40, { named: [gachaProgram] });
+  await world.run(5 * MINUTE);
+  const [{ signature: settlement }] = world.chain.sent;
+  for (const table of ['jobs', 'returns', 'numbers']) world.host.sql.exec(`DELETE FROM ${table}`);
+  world.published.clear();
+  // The list names the settlement, but the RPC does not return it in the first three searches of the history.
+  let missed = 0;
+  world.faults.rpc = ({ id, method, params }) => {
+    if (method !== 'getTransaction' || params?.[0] !== settlement || missed === 3) return undefined;
+    missed++;
+    return json(JSON.stringify({ jsonrpc: '2.0', id, result: null }));
+  };
+  await world.restart(all);
+  expect(await world.run(20 * DAY, closed)).toBe(true);
+  expect(missed).toBe(3);
+  expect(codes()).not.toContain('history-unavailable');
+  expect(sent()).toEqual(['settle', 'claim', 'close']);
+});
+
 test.each([
   ['the ticket', []],
   ['the ticket and Gacha', [gachaProgram]],

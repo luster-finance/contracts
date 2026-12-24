@@ -34,7 +34,7 @@ export const HISTORY_REQUESTS = 20;
  */
 export type HistorySearch = KnownSignatures & { close?: string; before?: string };
 
-/** The search used up its requests. The next one goes on from `search`. */
+/** The search used up its requests, or has to start again. The next one goes on from `search`. */
 export class HistorySearchPaused extends Error {
   readonly search: HistorySearch;
   constructor(search: HistorySearch) {
@@ -190,7 +190,19 @@ function recorder(
       throw new EcvrfReadError('historyUnavailable', 'The history does not support the proof');
     return { purchase, body, slot: seenAt };
   }
-  return { recorded, save, paused: () => (requests > limit ? new HistorySearchPaused(reached) : null) };
+  /**
+   * How the search goes on, or null if `error` is its result. An RPC can list a transaction and fail to return
+   * it once. A search that then paused behind it does not read it again, so its end proves nothing, and the
+   * next search starts over. Something is missing only if one pass read the whole history, or if the purchase
+   * and the outcome were found and are not enough.
+   */
+  function paused(error: unknown) {
+    if (requests > limit) return new HistorySearchPaused(reached);
+    if (!start || !isAnswer(error)) return null;
+    const complete = reached.purchase && (reached.settlement || reached.refund);
+    return complete && error.code !== 'transactionNotFound' ? null : new HistorySearchPaused({});
+  }
+  return { recorded, save, paused };
 }
 
 function proofOf({ status, signature, updatedSlot: slot, ecvrf }: FixedEcvrfDraw): EcvrfProof | null {
@@ -247,9 +259,13 @@ export async function readProof(
       known.purchase,
     );
   } catch (error) {
-    throw paused() ?? error;
+    throw paused(error) ?? error;
   }
 }
+
+/** Whether the RPC answered, so that the error is about the history itself. */
+export const isAnswer = (error: unknown): error is EcvrfReadError =>
+  error instanceof EcvrfReadError && !['rpcError', 'rateLimited'].includes(error.code);
 
 /** Whether the RPC answered, but the finalized history lacks what a closed draw needs. */
 export const isMissingHistory = (error: unknown) =>

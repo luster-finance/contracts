@@ -25,7 +25,6 @@ import {
   refundEcvrfInstruction,
   settleEcvrfInstruction,
   verifyEcvrfAdmission,
-  EcvrfReadError,
   type EcvrfAdmission,
   type FixedEcvrfDraw,
 } from '../client/gacha.mjs';
@@ -38,6 +37,7 @@ import { proveEcvrfAdmission } from './ecvrf-prover';
 import {
   HistorySearchPaused,
   instructionsOf,
+  isAnswer,
   isMissingHistory,
   ProofMismatch,
   readDraw,
@@ -611,8 +611,7 @@ export function connectEcvrfChain(options: Options): RelayerChain {
         if (error instanceof HistorySearchPaused) throw error;
         const reason = error instanceof ProofMismatch ? 'format' : rpcReason(error);
         // The outcome was finalized earlier, so any other answer about its transactions is missing history.
-        const answered = error instanceof EcvrfReadError && !['rpcError', 'rateLimited'].includes(error.code);
-        throw new RpcFailure(answered ? 'history' : reason);
+        throw new RpcFailure(isAnswer(error) ? 'history' : reason);
       }
     },
 
