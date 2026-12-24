@@ -33,7 +33,7 @@ To check that the tests catch a regression, make one of these changes to the pro
 
 For a change to the IDL alone, add an account to `settle_ecvrf` in `client/idl/gacha.json` and run `bun test tests/unit/gacha-abi.test.ts`. Its ABI check then fails. `just test-integration` does not run this test.
 
-The validator runs with 16 ticks per slot instead of 64, because these suites mostly wait 32 slots for finality. Limits that count slots stay the same, and quote expiry still uses the chain's clock. A blockhash is valid for 150 slots, which is less than the 30 seconds for which web3.js reuses one, so the marketplace suite turns that cache off. The upgrade rehearsal keeps 64 ticks.
+The validator runs with 24 ticks per slot instead of 64, because these suites mostly wait 32 slots for finality. Limits that count slots stay the same, and quote expiry still uses the chain's clock. A blockhash is valid for 150 slots, which is less than the 30 seconds for which web3.js reuses one, so the marketplace suite turns that cache off. The upgrade rehearsal keeps 64 ticks.
 
 The validator harness verifies fixture hashes and provides ephemeral wallets, RPC and indexer ports. Set `DEMO_NFT_LOCAL_PORT` for concurrent runs. `anchor run test` invokes `just test-e2e`, which builds and provisions its own local validator, authorities, and HTTP service. No pre-existing RPC, indexer, or signing wallet is required.
 

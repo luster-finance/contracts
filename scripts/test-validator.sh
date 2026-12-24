@@ -4,7 +4,8 @@ bash scripts/require-agave.sh
 suite=ecvrf_purchases_proof_delivery_and_refunds
 gacha_elf=target/deploy/gacha.so
 # These suites mostly wait for finality, which takes 32 slots. Shorter slots keep every limit that counts slots.
-ticks_per_slot=16
+# With 16 ticks, a slow CI runner delivered a weighted purchase only 28 slots before its deadline of 87.
+ticks_per_slot=24
 if [[ "$*" == --recovery-build ]]; then
   suite=ecvrf_recovery_build
   gacha_elf=target/deploy/gacha-recovery.so
