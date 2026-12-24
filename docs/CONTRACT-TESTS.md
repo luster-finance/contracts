@@ -6,7 +6,7 @@
 | `just test-integration` | Builds the SBF programs and runs the [Rust tests](../tests/integration/contracts.rs) in LiteSVM 0.18.4 with signature verification. Covers authority, custody, ECVRF admission guards, the admission slot hash, and settlement and refund at the slots around the deadline. |
 | `just test-e2e` | Builds the SBF programs and starts one Agave validator with Metaplex Core. Runs all seven [TypeScript marketplace outcomes](../tests/e2e/outcomes.ts) and the [Rust draw test](../tests/integration/localnet/main.rs) against the SQLite-backed indexer. |
 | `just test-gacha-recovery` | Builds the recovery ELF and starts a validator with it. The [recovery test](../tests/integration/localnet/ecvrf.rs) expects `InstructionFallbackNotFound` for a close, `InvalidRequestId` for an ID without the quote's expiry and `QuoteTtlTooLong` over 3,600 seconds. A weighted SPL purchase settles and is claimed. |
-| `just verify` | CI entry point. Runs naming, formatting, lint, types, generated client checks, indexer and script tests, host tests, Anchor builds, LiteSVM and the validator suites of the normal and recovery builds. |
+| `just verify` | Runs `verify-host` and `verify-programs`, which CI runs as two jobs at the same time. Together they cover naming, formatting, lint, types, generated client checks, indexer and script tests, host tests, Anchor builds, LiteSVM and the validator suites of the normal and recovery builds. |
 
 The integration crate uses Rust 1.98.0 and its own lockfile. Its default Cargo test run exercises LiteSVM. The validator runner explicitly selects the localnet test and provisions its services.
 
@@ -33,9 +33,11 @@ To check that the tests catch a regression, make one of these changes to the pro
 
 For a change to the IDL alone, add an account to `settle_ecvrf` in `client/idl/gacha.json` and run `bun test tests/unit/gacha-abi.test.ts`. Its ABI check then fails. `just test-integration` does not run this test.
 
+The validator runs with 16 ticks per slot instead of 64, because these suites mostly wait 32 slots for finality. Limits that count slots stay the same, and quote expiry still uses the chain's clock. A blockhash is valid for 150 slots, which is less than the 30 seconds for which web3.js reuses one, so the marketplace suite turns that cache off. The upgrade rehearsal keeps 64 ticks.
+
 The validator harness verifies fixture hashes and provides ephemeral wallets, RPC and indexer ports. Set `DEMO_NFT_LOCAL_PORT` for concurrent runs. `anchor run test` invokes `just test-e2e`, which builds and provisions its own local validator, authorities, and HTTP service. No pre-existing RPC, indexer, or signing wallet is required.
 
-After `just build` and `bun install --frozen-lockfile --ignore-scripts`, run `bash scripts/test-validator.sh`. Each invocation starts its own ledger and indexer. The runner fails on validator startup errors, transaction or indexer mismatches, or a missing Rust completion marker. Successful transaction observations are JSON lines with a case, finalized signature, slot, fee, and the relevant account or principal values. GitHub Actions retains the output as the `contracts-verification-<run-attempt>` artifact.
+After `just build` and `bun install --frozen-lockfile --ignore-scripts`, run `bash scripts/test-validator.sh`. Each invocation starts its own ledger and indexer. The runner fails on validator startup errors, transaction or indexer mismatches, or a missing Rust completion marker. Successful transaction observations are JSON lines with a case, finalized signature, slot, fee, and the relevant account or principal values. GitHub Actions retains the output as the `contracts-verification-programs-<run-attempt>` artifact.
 
 The [record of the ORAO and MagicBlock suites](CONTRACT-TEST-EVIDENCE.md) describes routes that this version no longer has.
 
