@@ -25,8 +25,7 @@ jobs:
           from pathlib import Path
 
           issue_url = re.compile(
-              r"https://(?:github\.com/luster-finance/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*"
-              r"|linear\.app/luster-finance/issue/LUS-[1-9][0-9]*(?:/[^/?#\s]+)?)/?(?:[?#]\S*)?"
+              r"https://github\.com/luster-finance/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*/?(?:[?#]\S*)?"
           )
 
           class LinkedIssue(HTMLParser):
@@ -60,6 +59,6 @@ jobs:
           links.feed(html)
           links.close()
           if not links.found:
-              print("::error::Paste a full Luster GitHub or Linear issue URL under '## Linked Issue'.")
+              print("::error::Paste a full Luster GitHub issue URL under '## Linked Issue'.")
               raise SystemExit(1)
           print("Linked Issue URL found.")
