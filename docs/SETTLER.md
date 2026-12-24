@@ -418,7 +418,11 @@ This version replaces the one of `caef77b`, `dfed09c`, `e60998a` or `02e960e` on
 
 **To go back,** run `D` from the checkout of the version before, with its own `settler/wrangler.jsonc` and the present values. The new version only adds the columns `claim_state`, `claim_at`, `claim_since`, `claim_fee` and `claim_failures` to `jobs`, and entries to `numbers`. It also adds the table `returns`. The older ones ignore all of them. Open purchases, reservations, stops and the count of the day continue. `02e960e` continues the winners' claims. An older version sends none, and it tries a waiting refund again as an ordinary claim. When this version returns, it queues the wins that were settled meanwhile. A payment that is final stays final. Draws that finished meanwhile get their proofs, too.
 
-**Never go back to a version without the returns after the first ticket was closed.** It cannot read a closed ticket, and stops accepting purchases. Turn the returns off with `CLOSE_TICKETS` instead.
+**Never go back to a version without the returns after the first ticket was closed,** whoever closed it. Such a version cannot read a closed ticket, and stops accepting purchases. Turn the returns off with `CLOSE_TICKETS` instead. This also applies to a return that was sent and is not final yet, because it can close its ticket after the rollback. If `CLOSE_TICKETS` was ever `allowlist` or `all`, or the program already knows `close_ecvrf_ticket`, do this first:
+
+1. Set `CLOSE_TICKETS` to `off` and run `D` with the present version. Wait ten minutes after [the new version answers](#first-deployment). No new return is sent, and the blockhash of the last one has expired, so it is either on chain or can no longer land.
+2. In the explorer, look through the transactions of the program since its update, until all of them are finalized. A close has `Instruction: CloseEcvrfTicket` in its log. The worker's own closes also appear as `returned` in its log.
+3. If even one close succeeded, do not go back. Keep the present version with `CLOSE_TICKETS` at `off`. If none did, you can go back. But anyone can close a finished ticket after the program update, also after the rollback, so `off` stays the safer choice.
 
 ## Turn on the returns
 
