@@ -1,6 +1,7 @@
 // Batches, failures and waits of the returns, with the real store and a chain of many tickets.
 import { expect, test } from 'bun:test';
 import { openSqliteHost } from '../settler/sqlite-host';
+import { REQUESTS_PER_RETURN, RETURN_REQUESTS_PER_DAY } from '../settler/guard';
 import { createPoolStore, type Closing } from '../settler/store';
 import { HistorySearchPaused, type ReadProofOptions } from './ecvrf-proofs';
 import {
@@ -16,6 +17,7 @@ import { BuildFailure, RpcFailure, type SendResult } from './ecvrf-settler';
 
 const SECOND = 1_000;
 const HOUR = 3_600 * SECOND;
+const DAY = 24 * HOUR;
 const purchaseOf = (ticket: string, acceptedSlot = 100) => ({
   ticket,
   pool: 'pool',
@@ -48,7 +50,12 @@ function world(closing: Closing = { mode: 'all' }) {
     spends: 0,
     /** Tickets for which a transaction has room. */
     fits: Infinity,
+    /** RPC requests of each UTC day, and their limit, as the worker counts them. */
+    requests: new Map<number, number>(),
+    requestsPerDay: Infinity,
   };
+  const today = () => Math.floor(w.now / DAY);
+  const request = (n = 1) => void w.requests.set(today(), (w.requests.get(today()) ?? 0) + n);
   const store = createPoolStore(openSqliteHost(), closing);
   const items = new Map<string, { ticket: string; claim: boolean }[]>();
   function execute(signature: string) {
@@ -76,6 +83,7 @@ function world(closing: Closing = { mode: 'all' }) {
   }
   const chain: ReturnChain = {
     async readDeposits(tickets) {
+      request();
       return {
         slot: w.slot,
         clock: { slot: w.slot, time: Math.floor(w.now / SECOND) },
@@ -86,8 +94,9 @@ function world(closing: Closing = { mode: 'all' }) {
         }),
       };
     },
-    feePayerBalance: async () => w.balance,
+    feePayerBalance: async () => (request(), w.balance),
     async buildReturn(asked) {
+      request(2);
       if (asked.length > w.fits) throw new BuildFailure('TransactionTooLarge');
       const signature = `tx${w.built.length}`;
       items.set(
@@ -105,15 +114,18 @@ function world(closing: Closing = { mode: 'all' }) {
       };
     },
     async send({ signature }) {
+      request();
       const replaced = w.onSend?.(w.built.at(-1)!);
       if (replaced === null) return { status: 'unknown', reason: 'transport' };
       if (replaced) return replaced;
       const error = execute(signature);
       return error ? { status: 'rejected', reason: error } : { status: 'accepted' };
     },
-    finalizedBlockHeight: async () => w.slot,
-    readStatuses: async (ids) =>
-      new Map(ids.flatMap((id) => (w.statuses.has(id) ? [[id, w.statuses.get(id)!]] : []))),
+    finalizedBlockHeight: async () => (request(), w.slot),
+    readStatuses: async (ids) => (
+      request(),
+      new Map(ids.flatMap((id) => (w.statuses.has(id) ? [[id, w.statuses.get(id)!]] : [])))
+    ),
     async readProof(ticket, _, options) {
       w.proofs.push(options);
       w.readProof?.();
@@ -161,7 +173,9 @@ function world(closing: Closing = { mode: 'all' }) {
     async run(ms: number) {
       for (const end = w.now + ms; w.now < end; w.now += SECOND) {
         w.slot += 4;
-        if ((store.returnWakeAt(w.now) ?? Infinity) <= w.now) await returner.advance();
+        const left = w.requestsPerDay - (w.requests.get(today()) ?? 0);
+        if (left >= REQUESTS_PER_RETURN && (store.returnWakeAt(w.now) ?? Infinity) <= w.now)
+          await returner.advance();
       }
     },
     closed: () => [...w.chain].flatMap(([ticket, { closed }]) => (closed ? [ticket] : [])),
@@ -200,11 +214,49 @@ test('when one of seven cannot be closed, the other six return one by one', asyn
 test('a close that is too early is tried again and is no failure', async () => {
   const { w, add, run, closed, codes } = world();
   await add('t0', { closeError: 'CloseNotReady' });
-  await run(120 * SECOND);
+  await run(20 * SECOND);
   expect(codes()).toEqual([]);
   w.chain.get('t0')!.closeError = undefined;
   await run(20 * SECOND);
   expect(closed()).toEqual(['t0']);
+});
+
+test('a close that stays too early waits longer from the third time on, and starts again at midnight', async () => {
+  const { w, store, add, run, closed, codes } = world();
+  w.now = Math.ceil(w.now / DAY) * DAY;
+  await add('t0', { closeError: 'CloseNotReady' });
+  const waits: number[] = [];
+  while (waits.length < 14) {
+    const built = w.built.length;
+    while (w.built.length === built) await run(SECOND);
+    waits.push(Math.ceil((store.returnWakeAt(w.now)! - w.now) / SECOND) + 1);
+  }
+  expect(waits.slice(0, 11)).toEqual([15, 15, 60, 120, 240, 480, 960, 1_920, 3_840, 7_680, 15_360]);
+  // Six hours are the longest, and the last wait of the day ends at midnight.
+  expect(waits.slice(11, 13)).toEqual([21_600, 21_600]);
+  expect(waits[13]).toBeLessThan(21_600);
+  expect(store.returnWakeAt(w.now)! % DAY).toBe(0);
+  expect(codes()).toEqual([]);
+  w.chain.get('t0')!.closeError = undefined;
+  await run((waits[13] + 1) * SECOND);
+  expect(closed()).toEqual(['t0']);
+});
+
+test('a ticket that stays too early for a day leaves the requests of the day to the others', async () => {
+  const { w, add, run, closed } = world();
+  w.now = Math.ceil(w.now / DAY) * DAY;
+  w.requestsPerDay = RETURN_REQUESTS_PER_DAY;
+  await add('early', { closeError: 'CloseNotReady' }, { acceptedSlot: 1 });
+  const others = names(25);
+  for (const ticket of others) {
+    await add(ticket);
+    await run(HOUR);
+    // Each one returns within the hour, also on the next day.
+    expect(closed()).toContain(ticket);
+  }
+  expect(closed()).toEqual(others);
+  const alone = w.built.filter((items) => items.includes('close early')).length;
+  expect(alone * REQUESTS_PER_RETURN).toBeLessThan(RETURN_REQUESTS_PER_DAY / 4);
 });
 
 test('after two failures the claim is sent by itself, and the return then only closes', async () => {

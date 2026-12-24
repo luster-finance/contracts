@@ -24,6 +24,8 @@ const TOO_LARGE = 'TransactionTooLarge';
 const nextDay = (at: number) => (Math.floor(at / DAY_MS) + 1) * DAY_MS;
 /** Failed claims in the transaction of a return, after which the claim is sent by itself. */
 const COMBINED_FAILURES = 2;
+/** Closes in a row that were too early and are repeated soon. */
+const EARLY_CLOSES = 2;
 /** Reads without the history of a draw, half of them through its close, after which there is no proof. */
 const HISTORY_READS = 4;
 
@@ -89,7 +91,7 @@ export interface ReturnStore {
   postpone(ticket: string, at: number): void;
   /** Count a transaction that failed for one ticket. Returns the number so far. */
   countFailure(ticket: string): number;
-  /** Count a transaction that never landed. Returns how many in a row. */
+  /** Count a transaction that never landed or came too early. Returns how many in a row. */
   countLoss(ticket: string): number;
   /** Leave the claim of this ticket to the winners' claims. The return then waits for it. */
   claimAlone(ticket: string): void;
@@ -158,6 +160,8 @@ type Ports = {
 export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, report }: Ports) {
   const backOff = (failures: number) =>
     clock.now() + Math.min(RETRY_MS * 2 ** (failures - 1), LONGEST_RETRY_MS);
+  /** For what is no fault of the tickets, so each day starts with the oldest ones again. */
+  const waitForDay = (times: number, sentAt: number) => Math.min(backOff(times), nextDay(sentAt));
 
   type Flight = NonNullable<ReturnType<ReturnStore['inFlight']>>;
 
@@ -169,9 +173,17 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
       return store.dropAttempt(clock.now(), { alone: true });
     }
     const [{ purchase }] = deposits;
-    // It says only that the look at the chain was early.
-    if (reason === 'CloseNotReady') return store.dropAttempt(clock.now() + CONFIRM_MS);
+    if (reason === 'CloseNotReady') return tooEarly(purchase.ticket, attempt);
     failOne(purchase.ticket, reason, signature, claims.length > 0);
+  }
+
+  /**
+   * It says only that the look at the chain was early. One ticket for which that lasts must not use up the
+   * requests of the day, so from the third time on it waits like a lost send.
+   */
+  function tooEarly(ticket: string, { sentAt }: ReturnAttempt) {
+    const longer = store.countLoss(ticket) - EARLY_CLOSES;
+    store.dropAttempt(longer > 0 ? waitForDay(longer, sentAt) : clock.now() + CONFIRM_MS);
   }
 
   function failOne(ticket: string, reason: string, signature: string | null, claiming: boolean) {
@@ -217,8 +229,7 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
     if (status) return fail(flight, status.error!);
     if (height > attempt.lastValidBlockHeight) {
       const losses = deposits.map(({ purchase }) => store.countLoss(purchase.ticket));
-      // Lost sends are no fault of the tickets, so each day starts with the oldest ones again.
-      return store.dropAttempt(Math.min(backOff(Math.max(...losses)), nextDay(attempt.sentAt)));
+      return store.dropAttempt(waitForDay(Math.max(...losses), attempt.sentAt));
     }
     later();
     await send(flight, await chain.feePayerBalance());

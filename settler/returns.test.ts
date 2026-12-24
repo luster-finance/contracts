@@ -148,6 +148,16 @@ async function waitsForProof(broken: () => void, repaired: () => void) {
   expect(sent()).toEqual(['settle', 'claim', 'close']);
 }
 
+test('a proof that could not be published leaves the claim to the winners at once, not after ten minutes', async () => {
+  world = await openPool(all, EVENING);
+  world.faults.put = () => 'fail';
+  await buy();
+  expect(await world.run(5 * MINUTE, () => sent().includes('claim'))).toBe(true);
+  expect(sent()).toEqual(['settle', 'claim']);
+  expect(codes()).toContain('proof-unavailable');
+  expect(codes()).not.toContain('proofs-overdue');
+});
+
 test('no ticket is closed while its proof cannot be stored', () =>
   waitsForProof(
     () => (world.faults.put = () => 'fail'),
