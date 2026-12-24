@@ -48,6 +48,9 @@ function world(closing: Closing = { mode: 'all' }) {
     proofs: [] as ReadProofOptions[],
     readProof: null as null | (() => never),
     spends: 0,
+    slotMs: 250,
+    /** The time of the chain's clock, in milliseconds. */
+    chainTime: (now: number) => now,
     /** Tickets for which a transaction has room. */
     fits: Infinity,
     /** RPC requests of each UTC day, and their limit, as the worker counts them. */
@@ -85,8 +88,8 @@ function world(closing: Closing = { mode: 'all' }) {
     async readDeposits(tickets) {
       request();
       return {
-        slot: w.slot,
-        clock: { slot: w.slot, time: Math.floor(w.now / SECOND) },
+        slot: Math.floor(w.slot),
+        clock: { slot: Math.floor(w.slot), time: Math.floor(w.chainTime(w.now) / SECOND) },
         deposits: tickets.map(({ ticket, deadlineSlot }): DepositView => {
           const { claimed, closed, expiry } = w.chain.get(ticket)!;
           if (closed) return { state: 'closed' };
@@ -172,7 +175,7 @@ function world(closing: Closing = { mode: 'all' }) {
     /** Run every due step for `ms`, one a second. */
     async run(ms: number) {
       for (const end = w.now + ms; w.now < end; w.now += SECOND) {
-        w.slot += 4;
+        w.slot += SECOND / w.slotMs;
         const left = w.requestsPerDay - (w.requests.get(today()) ?? 0);
         if (left >= REQUESTS_PER_RETURN && (store.returnWakeAt(w.now) ?? Infinity) <= w.now)
           await returner.advance();
@@ -471,6 +474,31 @@ test('turned off, a transaction that was sent is still followed, and nothing els
   expect(await on.returns.saveAttempt(['t0'], { ...signed, claims: [], sentAt: 0 }, 100)).toBe(true);
   expect(await on.returns.saveAttempt(['t0'], { ...signed, claims: [], sentAt: 0 }, 100)).toBe(false);
   expect(off.returnWakeAt(5)).toBe(100);
+});
+
+const steady = (now: number) => now;
+/** Lets the clock of the chain fall behind by a quarter, so by 30 seconds after two minutes. */
+const slowing = (now: number, start: number) => start + (now - start) * 0.75;
+test.each([
+  ['slots of 250 ms', 250, steady, 6],
+  ['slots of 270 ms', 270, steady, 7],
+  ['slots of 400 ms', 400, steady, 8],
+  ['a clock that is 30 seconds late', 250, (now: number) => now - 30 * SECOND, 7],
+  ['a clock that falls behind by 30 seconds', 250, slowing, 8],
+  ['slots of 400 ms and a clock that falls behind', 400, slowing, 8],
+] as const)('with %s, one return takes at most eight requests', async (_, slotMs, clock, most) => {
+  const { w, add, run, closed } = world();
+  const start = w.now;
+  w.slotMs = slotMs;
+  w.chainTime = (now) => clock(now, start);
+  // The fastest settlement of the harness takes 15 slots, and 32 more until it is final. A quote lasts 90 seconds.
+  const purchasedAt = start - 47 * slotMs;
+  const expiry = BigInt(Math.floor(purchasedAt / SECOND) + 90);
+  await add('t0', { expiry }, { acceptedSlot: w.slot - 47 });
+  await run(200 * SECOND);
+  expect(closed()).toEqual(['t0']);
+  const [requests] = w.requests.values();
+  expect(requests).toBeLessThanOrEqual(most);
 });
 
 test('the wait counts slots and the time in the ID, by the clock of the chain', () => {

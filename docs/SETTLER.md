@@ -214,16 +214,19 @@ The program closes a ticket more than 256 slots after its deadline and after the
 
 | Return | Requests |
 | --- | --- |
-| A win, alone in its transaction | 6: both accounts with the clock, balance, genesis hash, blockhash, send, and the accounts again |
-| A win that was claimed before, or a refund | 6 |
-| Up to seven tickets in one transaction | 6 in total |
+| A win, alone in its transaction | 6: both accounts with the clock, balance, genesis hash, blockhash, send, and the accounts again. The genesis hash is read once after each start of the worker, so a later return needs 5 |
+| A win that was claimed before, or a refund | 5 or 6 |
+| Up to seven tickets in one transaction | 5 or 6 in total |
+| The worker looked before the ticket could be closed | 1 more for each look |
 | Closed by somebody else | 1 |
 | The transaction was lost once | 11 |
 | A draw without a saved proof, whose signatures are saved | 3 more |
 | A draw without a saved proof or signature | 5 more, and up to 20 for each day of the search |
 | Scan for claimed tickets that no saved state knows | 1 a day |
 
-[returns.test.ts](../settler/returns.test.ts) counts them against a chain without the real program. `bash scripts/measure-returns.sh` counts the first, second and fourth row, and a refund, with the real program on a local validator. The 24-hour model in [reservation-budget.test.ts](../settler/reservation-budget.test.ts) accepts the same purchases with and without returns. With 48 purchases and 11 old tickets, the returns use 340 requests on an evenly spread day and 293 when the purchases come within an hour.
+**Early looks.** The worker expects 260 ms per slot. On Devnet a slot took about 0.24 seconds on 2026-12-23, so the first look is in time. With slower slots, or a clock of the chain that falls behind, it looks too early and again after the remaining time, but not before 15 seconds have passed. The return is then up to 15 seconds later. Up to 370 ms per slot this is at most two looks, so a return needs at most 8 requests, and 48 returns with the scan at most 385 of the 400. At 400 ms it is 8 as well, or 9 when the proof was read within 45 slots of the purchase. From 450 ms it is 9, and at 500 ms up to 10. 48 returns could then need more than 400, and the last ones wait for the next UTC day. These numbers are calculated for quotes of 90 seconds and a clock that loses up to a quarter of the time. [ecvrf-returner.test.ts](../scripts/ecvrf-returner.test.ts) runs 250, 270 and 400 ms and both kinds of late clocks.
+
+[returns.test.ts](../settler/returns.test.ts) counts them against a chain without the real program. `bash scripts/measure-returns.sh` counts a win, a claimed win, a win that somebody else closed and a refund with the real program on a local validator, and explains each early look. The 24-hour model in [reservation-budget.test.ts](../settler/reservation-budget.test.ts) accepts the same purchases with and without returns. With 48 purchases and 11 old tickets, the returns use 340 requests on an evenly spread day and 293 when the purchases come within an hour.
 
 At 30 credits for each request, 10,400 requests a day are 9.4 million of the 10 million credits in 30 days, by calculation. That includes the balance reads above. Web shares the rest.
 

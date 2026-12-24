@@ -252,7 +252,8 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
         return report({ code: 'returned', ticket, sent: null });
       }
       const wait = waitToClose(chainClock, view);
-      if (wait) return store.postpone(ticket, clock.now() + wait);
+      // Slots can be slower than expected and the clock of the chain late, and each look is a request.
+      if (wait) return store.postpone(ticket, clock.now() + Math.max(wait, CONFIRM_MS));
       ready.push({ deposit, claimTo: view.claimed ? null : view.recipient });
     });
     if (!ready.length) return;

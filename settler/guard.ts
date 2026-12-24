@@ -102,7 +102,7 @@ export function winnerRequestsFit(
  * RPC_DAILY_REQUESTS, and it is zero while CLOSE_TICKETS is off. Every other request keeps its limits.
  */
 export const RETURN_REQUESTS_PER_DAY = 400;
-/** One return from its first read to its confirmation, counted in returns.test.ts. */
+/** One return from the look that finds it due to its confirmation. Each earlier look is one more, see docs/SETTLER.md. */
 export const REQUESTS_PER_RETURN = 6;
 /** The most of one pass. Making the proof of an old draw needs the largest part. */
 export const RETURN_REQUESTS_PER_PASS = 20;
