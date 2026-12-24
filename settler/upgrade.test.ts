@@ -145,7 +145,7 @@ test.each(['caef77b', 'dfed09c', 'e60998a', '02e960e'] as const)(
     const { store, alarm, service } = start(previous(version), 329_600 + 3 * 30_000);
     expect(await store.settlement.unfinished()).toEqual([ticket]);
     expect((await store.settlement.load(ticket)) as unknown).toEqual(job);
-    expect(await store.checks.unpublished()).toEqual([ticket]);
+    expect(await store.checks.unpublished(Date.now())).toEqual([ticket]);
     expect(await store.checks.readings(ticket)).toHaveLength(1);
     expect(store.knowsDrill(1)).toBe(true);
     expect(store.drillSlot(1)).toBeNull();

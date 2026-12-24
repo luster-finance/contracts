@@ -507,7 +507,7 @@ async function run({
         publishProof: async () => null,
       }),
       async checkAll() {
-        for (const id of await store.checks.unpublished()) {
+        for (const id of await store.checks.unpublished(Date.now())) {
           if (!(await store.settlement.load(id))?.finished) continue;
           if (returns)
             await store.returns.saveProof(id, { purchase: id, body: '{}', slot: finalized() }, now);

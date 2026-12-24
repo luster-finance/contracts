@@ -107,6 +107,9 @@ type Named =
   | 'returnLimitDay'
   | 'returnBacklogDay'
   | 'proofReportedSince'
+  // For a record whose history the RPC does not have, until the record is public.
+  | `recordReadAt:${string}`
+  | `recordMisses:${string}`
   | `proverCheck:${string}`;
 
 export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mode: 'off' }) {
@@ -155,6 +158,9 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
   const nextInLine = `(claim_state <> 'pending' OR claim_fee IS NOT NULL OR NOT EXISTS
     (SELECT 1 FROM jobs AS sent WHERE sent.claim_state = 'pending' AND sent.claim_fee IS NOT NULL
      AND sent.claim_failures = 0))`;
+  /** The ticket is closed, and its record waits for a history that the RPC does not have. */
+  const awaitsHistory = `(published = 0 AND EXISTS
+    (SELECT 1 FROM numbers WHERE name = 'recordMisses:' || jobs.ticket))`;
   /** Tickets that the setting covers. The signature is in the job until the proof names it. */
   const covered = {
     off: 'FALSE',
@@ -181,8 +187,8 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
   const returnable = `closed = 0 AND (finished = 1 OR claim_state = 'deferred_zero_balance')
     AND returns.attempt IS NULL AND ${documented} AND ${covered}
     AND (claim_state IN ('done', 'deferred_zero_balance') OR (claim_state = 'pending' AND claim_alone = 0))`;
-  /** The record and its proof are made from one read, so only a draw with a record needs another one. */
-  const unproven = "proof_state = 'missing' AND outcome IS NOT NULL AND published = 1";
+  /** The record and its proof are made from one read, so a draw needs another one only after that read. */
+  const unproven = `proof_state = 'missing' AND outcome IS NOT NULL AND (published = 1 OR ${awaitsHistory})`;
   /** A claim that may still land would only make one of the two transactions fail. */
   const unclaimedYet = `(claim_state = 'done' OR json_extract(job, '$.attempt') IS NULL
     OR claim_at + ${CLAIM_EXPIRY_MS} <= ?)`;
@@ -251,7 +257,17 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
   };
 
   const checks: Omit<CheckStore, 'publish' | 'saveProof'> = {
-    unpublished: async () => tickets('published = 0'),
+    unpublished: async (now) =>
+      tickets('published = 0').filter((ticket) => read(`recordReadAt:${ticket}`) <= now),
+    missedHistory: async (ticket) => read(`recordMisses:${ticket}`),
+    async awaitHistory(ticket, at) {
+      storage.transactionSync(() => {
+        write(`recordReadAt:${ticket}`, at);
+        write(`recordMisses:${ticket}`, read(`recordMisses:${ticket}`) + 1);
+        // The proof has reads of its own.
+        all('INSERT OR IGNORE INTO returns (ticket) VALUES (?)', ticket);
+      });
+    },
     loadJob: settlement.load,
     readings: async (ticket) =>
       all<{ reading: string }>('SELECT reading FROM readings WHERE ticket = ? ORDER BY rowid', ticket).map(
@@ -271,6 +287,7 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
         // The public file holds both, and each is about 55 KB.
         all('UPDATE jobs SET published = 1, draft = NULL WHERE ticket = ?', ticket);
         all('DELETE FROM readings WHERE ticket = ?', ticket);
+        all('DELETE FROM numbers WHERE name IN (?, ?)', `recordReadAt:${ticket}`, `recordMisses:${ticket}`);
         all('INSERT OR IGNORE INTO returns (ticket) VALUES (?)', ticket);
       });
     },
@@ -392,7 +409,7 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
          ON CONFLICT (ticket) DO UPDATE SET purchase = excluded.purchase, proof_state = 'saved',
            proof = excluded.proof, proof_search = NULL, proof_at = 0, proof_failures = 0, close_at = excluded.close_at,
            due_at = excluded.due_at
-         WHERE proof_state = 'missing'`,
+         WHERE proof_state IN ('missing', 'lost')`,
         ticket,
         purchase,
         body,
@@ -466,7 +483,7 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
       all<{ n: number; oldest: number | null; ticket: string | null }>(
         // SQLite takes the other column from the row of the minimum.
         `SELECT count(*) AS n, min(due_at) AS oldest, ticket FROM returns JOIN jobs USING (ticket)
-         WHERE closed = 0 AND proof_state <> 'lost' AND due_at <= ? AND ${covered}`,
+         WHERE closed = 0 AND proof_state <> 'lost' AND NOT ${awaitsHistory} AND due_at <= ? AND ${covered}`,
         before,
         ...listed,
       )[0],
@@ -474,7 +491,7 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
     oldestReturn: () =>
       all<{ at: number | null }>(
         `SELECT min(due_at) AS at FROM returns JOIN jobs USING (ticket)
-         WHERE closed = 0 AND proof_state <> 'lost' AND ${covered}`,
+         WHERE closed = 0 AND proof_state <> 'lost' AND NOT ${awaitsHistory} AND ${covered}`,
         ...listed,
       )[0].at,
     /** Whether the fee of a return may still be charged. */
@@ -511,8 +528,9 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
       );
     },
     /**
-     * Finished draws whose record is not public, and those whose proof failed to become public. The first call
-     * starts the age of a record, and it outlives a restart.
+     * Finished draws whose record is not public, and those whose proof failed to become public. A record that
+     * waits for its history was reported by itself. The first call starts the age of a record, and it outlives
+     * a restart.
      */
     unpublished(now: number) {
       all(
@@ -523,10 +541,10 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
         now,
       );
       return all<{ n: number; oldest: number | null; ticket: string | null }>(
-        `SELECT count(*) AS n, min(CASE WHEN published = 1 THEN proof_failing_since
+        `SELECT count(*) AS n, min(CASE WHEN published = 1 OR ${awaitsHistory} THEN proof_failing_since
              ELSE min(unpublished_since, coalesce(proof_failing_since, unpublished_since)) END) AS oldest, ticket
          FROM returns JOIN jobs USING (ticket)
-         WHERE outcome IS NOT NULL AND (published = 0 OR (proof_state = 'saved' AND proof_failing_since IS NOT NULL))`,
+         WHERE outcome IS NOT NULL AND ((published = 0 AND NOT ${awaitsHistory}) OR (proof_state = 'saved' AND proof_failing_since IS NOT NULL))`,
       )[0];
     },
 

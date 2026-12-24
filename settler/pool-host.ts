@@ -48,19 +48,19 @@ export async function openPool(settings: Record<string, string> = {}, startedAt 
   let work: Promise<unknown>[] = [];
   let vars = settings;
 
-  const sum = (name: string) =>
-    (
-      host.sql.exec('SELECT sum(value) AS n FROM numbers WHERE name GLOB ?', `${name}:*`).toArray()[0] as {
-        n: number | null;
-      }
-    ).n ?? 0;
-  const counted = { winner: 0, return: 0 };
+  const lanes = ['return', 'winner'] as const;
+  /** The day and the count of a lane. The first count of a day can equal the last one of the day before. */
+  const counterOf = (lane: (typeof lanes)[number]) =>
+    JSON.stringify(
+      host.sql.exec('SELECT name, value FROM numbers WHERE name GLOB ?', `${lane}Requests:*`).toArray(),
+    );
+  const counted = { winner: '[]', return: '[]' };
   /** Each lane counts a request right before it sends it. */
   function laneOf(): Lane {
-    for (const lane of ['return', 'winner'] as const) {
-      const total = sum(`${lane}Requests`);
-      if (total === counted[lane]) continue;
-      counted[lane] = total;
+    for (const lane of lanes) {
+      const counter = counterOf(lane);
+      if (counter === counted[lane]) continue;
+      counted[lane] = counter;
       return lane;
     }
     return 'purchase';
@@ -219,7 +219,7 @@ export async function openPool(settings: Record<string, string> = {}, startedAt 
         `returnRequests:${Math.floor(now / 86_400_000)}`,
         requests,
       );
-      counted.return = sum('returnRequests');
+      counted.return = counterOf('return');
     },
     count: (lane: Lane) => requests.filter((sent) => sent.lane === lane).length,
     /** Requests of a lane by method, from the `from`th one. */
