@@ -198,7 +198,9 @@ function recorder(
    */
   function paused(error: unknown) {
     if (requests > limit) return new HistorySearchPaused(reached);
-    if (!start || !isAnswer(error)) return null;
+    if (!start) return null;
+    if (isUnknownStart(error)) return new HistorySearchPaused({});
+    if (!isAnswer(error)) return null;
     const complete = reached.purchase && (reached.settlement || reached.refund);
     return complete && error.code !== 'transactionNotFound' ? null : new HistorySearchPaused({});
   }
@@ -262,6 +264,11 @@ export async function readProof(
     throw paused(error) ?? error;
   }
 }
+
+/** Agave's FilterTransactionNotFound: the RPC does not know the transaction in `before`. */
+const UNKNOWN_START = -32020;
+const isUnknownStart = (error: unknown) =>
+  error instanceof EcvrfReadError && (error.cause as { code?: unknown } | undefined)?.code === UNKNOWN_START;
 
 /** Whether the RPC answered, so that the error is about the history itself. */
 export const isAnswer = (error: unknown): error is EcvrfReadError =>

@@ -15,6 +15,14 @@ const { ticket, accepted, deadline } = recordedPurchase;
 
 type Chain = Awaited<ReturnType<typeof createFakeChain>>;
 
+class RpcError extends Error {
+  readonly code: number;
+  constructor(code: number, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 /** The recorded purchase after its settlement, read over HTTP. */
 async function settled<T>(
   read: (connection: Connection, chain: Chain) => Promise<T>,
@@ -31,7 +39,13 @@ async function settled<T>(
     port: 0,
     async fetch(request) {
       const call = (await request.json()) as Call & { id: string };
-      return Response.json({ jsonrpc: '2.0', id: call.id, result: await chain.answer(call) });
+      try {
+        return Response.json({ jsonrpc: '2.0', id: call.id, result: await chain.answer(call) });
+      } catch (error) {
+        if (!(error instanceof RpcError)) throw error;
+        const { code, message } = error;
+        return Response.json({ jsonrpc: '2.0', id: call.id, error: { code, message } });
+      }
     },
   });
   try {
@@ -147,17 +161,33 @@ test('a search that missed the settlement on an earlier day starts again without
   );
 });
 
-test('a search from a transaction that the RPC no longer knows starts again', async () => {
-  await settled(async (connection, chain) => {
+/** The settled draw, on an RPC that refuses to list what is older than `before`. */
+const refusedSearch = <T>(code: number, read: (connection: Connection, before: string) => Promise<T>) =>
+  settled(async (connection, chain) => {
     const { answer } = chain;
-    chain.answer = (call) =>
-      call.method === 'getSignaturesForAddress' && (call.params![1] as { before?: string }).before
-        ? Promise.resolve([])
-        : answer(call);
-    const options = { closed: false, search: { before: '1'.repeat(64) } };
+    const before = '1'.repeat(64);
+    chain.answer = async (call) => {
+      const options = call.params?.[1] as { before?: string } | undefined;
+      if (call.method === 'getSignaturesForAddress' && options?.before === before)
+        throw new RpcError(code, `Transaction ${before} not found`);
+      return answer(call);
+    };
+    return read(connection, before);
+  });
+
+test('a search from a transaction that the RPC no longer knows starts again', () =>
+  refusedSearch(-32020, async (connection, before) => {
+    const options = { closed: false, search: { before } };
     const error = await readProof(connection, ticket, {}, options).catch((error: unknown) => error);
     expect(error).toBeInstanceOf(HistorySearchPaused);
     expect((error as HistorySearchPaused).search).toEqual({});
     expect((await readProof(connection, ticket, {}, { closed: false, search: {} })).purchase).toBeTruthy();
-  });
-});
+  }));
+
+test.each([-32004, -32011, -32019, -32603])('any other failure of the RPC, like %d, ends no search', (code) =>
+  refusedSearch(code, async (connection, before) => {
+    const options = { closed: false, search: { before } };
+    const error = await readProof(connection, ticket, {}, options).catch((error: unknown) => error);
+    expect(error).toMatchObject({ name: 'EcvrfReadError', code: 'rpcError' });
+  }),
+);
