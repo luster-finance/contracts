@@ -2,12 +2,21 @@ import {
   ComputeBudgetProgram,
   Connection,
   type Keypair,
+  type PublicKey,
   sendAndConfirmTransaction,
   Transaction,
   type TransactionInstruction,
 } from '@solana/web3.js';
 import assert from 'node:assert/strict';
-import { gachaProgram, initializeInventory, readPool, seedInstruction } from '../client/gacha.mjs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import {
+  appendInventoryHash,
+  gachaProgram,
+  initializeInventory,
+  readPool,
+  seedInstruction,
+} from '../client/gacha.mjs';
 import { type Approval, MAX_POOL_COST, sol, verify } from './deploy-gacha.ts';
 
 const BATCH = 5;
@@ -22,10 +31,49 @@ type Metadata = { name: string; uri: string };
 export interface PoolPlan {
   collection: Metadata;
   coins: (Metadata & { serial: number; metadataSha256: string })[];
+  /** The approved hash over every coin, in hex. */
+  inventoryHash: string;
+}
+
+export const inventoryHash = (coins: PoolPlan['coins']) =>
+  coins
+    .reduce<Uint8Array>(
+      (root, { serial, metadataSha256 }) =>
+        appendInventoryHash(root, serial, Buffer.from(metadataSha256, 'hex')),
+      Buffer.alloc(32),
+    )
+    .toHex();
+
+/** Compare the coins with the approved hash. It needs no network. */
+export const checkInventory = (plan: PoolPlan) =>
+  assert.equal(
+    inventoryHash(plan.coins),
+    plan.inventoryHash,
+    'The metadata is not the approved inventory. Nothing was sent',
+  );
+
+/**
+ * Open the operator's record of the creation signatures. Each cluster and program has its own coins, so each pair has
+ * its own file, and the signatures of another deployment are never read.
+ */
+export function openMintJournal(directory: string, genesisHash: string, program: PublicKey) {
+  const path = join(directory, 'inventory-mints', `${genesisHash}-${program.toBase58()}.json`);
+  // Before anything is sent, because a signature that cannot be saved is noticed too late.
+  mkdirSync(dirname(path), { recursive: true });
+  const signatures: Record<string, string> = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  const save = () => {
+    writeFileSync(path + '.tmp', JSON.stringify(signatures, null, 2));
+    renameSync(path + '.tmp', path);
+  };
+  return { signatures, save };
 }
 
 /** The cost of the whole plan and of what is missing after `seeded` coins. No pool exists at null. */
-export function poolCost(plan: PoolPlan, seeded: number | null, rent: (bytes: number) => number) {
+export function poolCost(
+  plan: Omit<PoolPlan, 'inventoryHash'>,
+  seeded: number | null,
+  rent: (bytes: number) => number,
+) {
   const size = ({ name, uri }: Metadata) => Buffer.byteLength(name) + Buffer.byteLength(uri);
   const coins = (from: number) =>
     plan.coins.slice(from).reduce((sum, coin) => sum + rent(COIN_BYTES + size(coin)) + CORE_FEE, 0) +
@@ -34,9 +82,10 @@ export function poolCost(plan: PoolPlan, seeded: number | null, rent: (bytes: nu
   return { total: pool + coins(0), remaining: seeded === null ? pool + coins(0) : coins(seeded) };
 }
 
-/** Every transaction for the pool goes through here: it needs the handover, the approved bytes and the budget. */
+/** Every transaction for the pool goes through here: the approved coins and program, the handover and the budget. */
 async function approve(approval: Approval, admin: Keypair, plan: PoolPlan) {
   assert.ok(admin.publicKey.equals(approval.admin), 'The payer is not the approved admin');
+  checkInventory(plan);
   await verify(approval, gachaProgram);
   const connection = new Connection(approval.rpc, 'confirmed');
   const [empty, byte] = await Promise.all(

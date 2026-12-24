@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { collectionAddress, gachaProgram, poolAddress, readPool } from '../../client/gacha.mjs';
 import { type Approval, handoverInstruction, readProgram } from '../../scripts/deploy-gacha.ts';
 import { devnetPayer } from '../../scripts/devnet-payer.ts';
-import { createPool, poolCost, type PoolPlan, seedCoins } from '../../scripts/gacha-pool.ts';
+import { createPool, inventoryHash, poolCost, type PoolPlan, seedCoins } from '../../scripts/gacha-pool.ts';
 
 const { DEPLOY_TEST_RPC: rpc, POOL_TEST_AUTHORITY: authorityPath } = process.env;
 assert.ok(rpc && authorityPath, 'Run scripts/test-deploy.sh');
@@ -26,14 +26,16 @@ const approval = { ...approvalFor('target/deploy/gacha.so'), genesisHash };
 const otherBuild = { ...approvalFor('target/deploy/payments.so'), genesisHash };
 
 const base = 'https://testnet.luster.finance/inventory/';
+const coins: PoolPlan['coins'] = Array.from({ length: 7 }, (_, i) => ({
+  serial: i + 1,
+  name: `Throwaway coin ${'ABCDEFG'[i]}`,
+  uri: `${base}0${i + 1}.json`,
+  metadataSha256: createHash('sha256').update(String(i)).digest('hex'),
+}));
 const plan: PoolPlan = {
   collection: { name: 'Luster Coin Pack', uri: `${base}collection.json` },
-  coins: Array.from({ length: 7 }, (_, i) => ({
-    serial: i + 1,
-    name: `Throwaway coin ${'ABCDEFG'[i]}`,
-    uri: `${base}0${i + 1}.json`,
-    metadataSha256: createHash('sha256').update(String(i)).digest('hex'),
-  })),
+  coins,
+  inventoryHash: inventoryHash(coins),
 };
 const transactions = async () =>
   (await connection.getSignaturesForAddress(poolAddress)).length +
@@ -88,7 +90,9 @@ assert.ok(await createPool(approval, payer, plan));
 const minted: number[] = [];
 await seedCoins(approval, payer, plan, (serials) => minted.push(...serials));
 assert.deepEqual(minted, [1, 2, 3, 4, 5, 6, 7]);
-assert.equal((await readPool(connection))?.seeded, 7);
+const pool = await readPool(connection);
+assert.equal(pool?.seeded, 7);
+assert.equal(Buffer.from(pool.root).toString('hex'), plan.inventoryHash, 'The program computed another root');
 const spent = Number(before - (await exactBalance()));
 assert.equal(spent, total);
 assert.equal(await createPool(approval, payer, plan), null);
@@ -98,4 +102,5 @@ console.log(JSON.stringify({ case: 'pool: created after the checks', spent }));
 
 const finalized = new Connection(rpc, 'finalized');
 for (let i = 0; i < 60 && (await readPool(finalized))?.seeded !== 7; i++) await Bun.sleep(1000);
+assert.equal((await readPool(finalized))?.seeded, 7, 'The coins are not finalized after 60 seconds');
 console.log(`E2E PASS gacha-pool: ${((performance.now() - started) / 1000).toFixed(0)} seconds`);
