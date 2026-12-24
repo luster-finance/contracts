@@ -108,9 +108,23 @@ Always replace both values together. Do not add later costs to an older spend: w
 
 `upgrade-spend` prints one number: the recorded spend plus what has left the admin wallet since. The cumulative spend was 1,727,622,843 on 2026-12-24, with the actual costs of LUS-190. All upgrade commands refuse a smaller value, so an older pair fails here. The lamports in the buffer that `GACHA_BUFFER` selects are left out, because the budget adds the whole buffer. A buffer of another key counts as spent.
 
-The command fails when the wallet and the selected buffer hold more than `recorded_balance`, and prints both values. Then nothing can be sent, because `spent` is empty. Look for a missing digit, a buffer that was open when the pair was taken, or SOL from outside. Keep the same pair until the last step, also for a change to the recovery build. That build is smaller, so its upgrade returns rent. If you took a new pair after the update, `upgrade-spend` can therefore fail once the recovery build is installed. In that case run only the last `verify` command.
+The command fails when the wallet and the selected buffer hold more than `recorded_balance`, and prints both values. Then nothing can be sent, because `spent` is empty. Look for a missing digit, a buffer that was open when the pair was taken, SOL from outside, or rent that came back because the rent for a byte fell. For the last two, [correct the recorded balance](#correct-the-recorded-balance). Keep the same pair until the last step, also for a change to the recovery build. That build is smaller, so its upgrade returns rent. If you took a new pair after the update, `upgrade-spend` can therefore fail once the recovery build is installed. In that case run only the last `verify` command.
 
 `upgrade-costs` reads the sizes of both local builds, the size of the finalized program and the current rent. It needs no key and sends nothing. `upgrade.peak` is the highest spend during the update, `recovery.peak` during an immediate change to the recovery build, and `left` is what remains below 3,300,000,000. The command fails when a peak exceeds that limit.
+
+#### Correct the recorded balance
+
+Use this when `upgrade-spend` fails because the admin holds more than the pair explains. You can do it alone and do not need a new pair:
+
+1. List the latest transactions of the admin with `solana --config /dev/null --url "$rpc" transaction-history "$admin" --limit 20`, and read each one after the slot of the pair with `solana --config /dev/null --url "$rpc" confirm -v <signature>`. It shows the balances before and after in SOL. One SOL is 1,000,000,000 lamports.
+2. Find the exact amount that came in. For a payment from outside, that is what the admin received. For a lower rent, it is `before` minus `after` in the line `Verified upgrade`.
+3. Leave `recorded_spend` as it is. Add only the confirmed amount to `recorded_balance`, and repeat the block that failed.
+
+Do not add the difference that the error prints. It is too small when the admin has also paid something since, and that payment would no longer count.
+
+Example: the pair is 1,727,622,843 and 13,000,000,000. The admin then paid 10,000,000 and received 1 SOL from outside. The command fails and reports 13,990,000,000 lamports, 990,000,000 more than recorded. The transaction shows 1,000,000,000, so run `recorded_balance=$((recorded_balance + 1000000000))`. The repeated block prints 1,737,622,843, which contains the payment of 10,000,000.
+
+If you cannot confirm the cause, add nothing. [Recover the open buffer](#recover-an-unfinished-buffer) and stop.
 
 ### 3. Write the update into its buffer
 
@@ -181,7 +195,7 @@ If the upgrade cannot be completed, [recover the buffer](#recover-an-unfinished-
 
 1. Empty `MANUAL_STOP` and deploy the worker, as in [its guide](SETTLER.md#automatic-stop-and-resume). `status` must answer `open`.
 2. Let the person who releases web resume quotes for the tester's wallet only. Everyone else still gets none.
-3. Make the test purchases and confirm a win and a refund. The refund uses [the refund drill](SETTLER.md#refund-drill), which also stops the pool afterwards.
+3. Make the test purchases and confirm a win and a refund. The refund uses [the refund drill](SETTLER.md#refund-drill), which also stops the pool. After the refund is paid, empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and deploy the worker, as in [Automatic stop and resume](SETTLER.md#automatic-stop-and-resume). `status` must answer `open` again.
 4. Set `CLOSE_TICKETS` to `allowlist` and `CLOSE_TICKET_PURCHASES` to the signatures of these purchases, and deploy the worker, as in [stage 2 of the returns](SETTLER.md#turn-on-the-returns). Confirm that both accounts of each ticket are closed.
 
 Then count the finalized closures since the upgrade. Use an RPC with the full history. Its URL can contain a key, so it is not shown while you enter it:
@@ -195,6 +209,8 @@ bun scripts/count-ecvrf-closures.ts "$upgrade_slot"
 `count` is the number of closed tickets. Repeat the last command until it is at least the number of test purchases. A close appears only after it is finalized.
 
 The command exits with status 2 if a transaction is unreadable or if the history has no transaction in `upgrade_slot`, because the upgrade itself is in that slot. Then the count is not usable. Repeat it with another RPC.
+
+Resume purchases for everyone and set `CLOSE_TICKETS` to `all` only in [stage 3 of the returns](SETTLER.md#turn-on-the-returns).
 
 At the end, add the new build to the [deployment record](LUS-97-devnet-deployment.md#6-record-the-deployment) and keep the rows of the previous one: the commit, both hashes and sizes, the upgrade signature, `upgrade_slot`, the upgrade authority and the returned lamports. The hash `d499659a…` in that record then no longer describes the running program.
 
@@ -211,7 +227,7 @@ Success is the line `Recovered buffer` with the address and the returned lamport
 - Another address: the wrong key is selected. Correct `GACHA_BUFFER` and repeat.
 - The recorded address: read the transaction with `solana --config /dev/null --url "$rpc" confirm -v <signature>`. It shows whether the buffer was closed or used by the upgrade. `It has no transaction` means that the buffer was never created.
 
-If the buffer disappears while the command closes it and the close itself fails, the command also fails. It prints the latest transaction of the buffer and the SHA-256 of the program. When that hash is the new build, the upgrade used the buffer.
+If the buffer disappears while the command closes it and the close itself fails, the command also fails. It prints the latest transaction of the buffer and the SHA-256 of the program. When that hash is the new build, the upgrade used the buffer. When it is still the previous build, read the printed transaction with `solana --config /dev/null --url "$rpc" confirm -v <signature>`. If it closed the buffer to the admin, the recovery is complete, and only the answer to the command was lost.
 
 If the key file of a buffer is lost, the admin key and the address are enough to close it. The first command lists the open buffers of the admin. Enter the address of the lost one:
 
@@ -233,6 +249,8 @@ spent_after_upgrade=$(bun scripts/deploy-gacha.ts upgrade-spend "$recorded_spend
 echo "$spent_after_upgrade"
 bun scripts/deploy-gacha.ts write-upgrade-buffer "$recovery_sha" "$new_sha" "$spent_after_upgrade" recovery
 ```
+
+If `upgrade-spend` fails because the admin holds more than the recorded balance, do not wait for a new pair. [Correct the recorded balance](#correct-the-recorded-balance) and repeat the block.
 
 The rules of steps 3 and 4 apply here too: repeat the block after an interruption, and stop purchases and wait before the upgrade. Then install and verify it:
 
