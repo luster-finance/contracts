@@ -1237,6 +1237,29 @@ test('a close signature is not accepted while the accounts are open', async () =
   }
 });
 
+test('after a close, a purchase or outcome that is not found is missing history', async () => {
+  for (const [state, outcome] of [
+    ['won', settlementSignature],
+    ['refunded', refundSignature],
+  ] as const) {
+    for (const missing of [purchaseSignature, outcome]) {
+      const { connection, history, transactions } = await scenario(state, { claimed: true, closed: true });
+      const saved = state === 'won' ? { settlementSignature } : { refundSignature };
+      await restoreEcvrfProof(connection, { ticket });
+      // The RPC knows neither the transaction nor its entry in the history of the ticket.
+      transactions.delete(missing);
+      history.splice(
+        history.findIndex(({ signature }) => signature === missing),
+        1,
+      );
+      for (const options of [{ ticket }, { ...read, ...saved, closeSignature }]) {
+        await assert.rejects(restoreEcvrfProof(connection, options), hasCode('historyUnavailable'));
+        await assert.rejects(readEcvrfDraw(connection, options), hasCode('historyUnavailable'));
+      }
+    }
+  }
+});
+
 test('without accounts or a close, a supplied signature needs evidence of a finalized purchase', async () => {
   const { connection, calls, transactions, replies, history } = await scenario('pending', {
     missing: true,

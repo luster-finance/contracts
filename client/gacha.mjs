@@ -1288,10 +1288,10 @@ export async function readEcvrfProof(connection, options) {
 /** Recreate the same proof after a third party closes both accounts. */
 export async function restoreEcvrfProof(connection, options) {
     const slot = await ecvrfRpc(connection.getSlot('finalized'));
-    const locate = ecvrfTransactions(connection, options.ticket, slot);
-    const { data } = await readClosedEcvrf(locate, options);
+    const transactions = ecvrfTransactions(connection, options.ticket, slot);
+    const { data } = await readClosedEcvrf(transactions, options);
     const replay = replayClosedEcvrf(data);
-    const proof = await historicalProof(locate, options, {
+    const proof = await historicalProof(closedHistory(transactions, options.ticket), options, {
         admission: replay.admission,
         slotHash: replay.settlement?.slotHash,
     });
@@ -1378,6 +1378,19 @@ async function readClosedEcvrf(locate, { ticket, purchaseSignature, closeSignatu
         throw new EcvrfReadError('historyUnavailable', `Missing finalized closure history for ${ticket}`);
     }
 }
+/** A close proves that the earlier transactions exist, so one that is not found is missing history. */
+function closedHistory(locate, ticket) {
+    return async (query) => {
+        try {
+            return await locate(query);
+        }
+        catch (error) {
+            if (error instanceof EcvrfReadError && error.code === 'transactionNotFound')
+                throw new EcvrfReadError('historyUnavailable', `Missing finalized ${query.kind} history for ${ticket}`);
+            throw error;
+        }
+    };
+}
 /** Read one fixed-pool ECVRF purchase and its finalized outcome. */
 export async function readEcvrfDraw(connection, options) {
     const { ticket: address, purchaseSignature, settlementSignature, refundSignature, claimSignature, closeSignature, } = options;
@@ -1385,18 +1398,9 @@ export async function readEcvrfDraw(connection, options) {
     const { context: finalized, value } = await ecvrfRpc(connection.getMultipleAccountsInfoAndContext([address, recordKey], 'finalized'));
     const [ticketAccount, recordAccount] = value.map(openAccount);
     const accountsClosed = !ticketAccount && !recordAccount;
-    const locateTransaction = ecvrfTransactions(connection, address, finalized.slot, accountsClosed);
-    const closed = accountsClosed ? await readClosedEcvrf(locateTransaction, options) : null;
-    const locate = async (query) => {
-        try {
-            return await locateTransaction(query);
-        }
-        catch (error) {
-            if (closed && error instanceof EcvrfReadError && error.code === 'transactionNotFound')
-                throw new EcvrfReadError('historyUnavailable', `Missing finalized ${query.kind} history for ${address}`);
-            throw error;
-        }
-    };
+    const transactions = ecvrfTransactions(connection, address, finalized.slot, accountsClosed);
+    const closed = accountsClosed ? await readClosedEcvrf(transactions, options) : null;
+    const locate = closed ? closedHistory(transactions, address) : transactions;
     const { accounts, instruction } = program(connection).coder;
     const ticket = closed?.data.ticket ?? decodeEcvrfAccount(accounts, 'ticket', ticketAccount);
     if (!ticket.pool.equals(poolAddress))
