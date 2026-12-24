@@ -18,7 +18,7 @@ Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt a
 Anchor writes binaries to `target/deploy`, IDLs to `target/idl` and TypeScript types to `target/types`. Commit the generated IDLs and types under `client/` after an ABI change. Run `bun run generate:clients` to refresh the distributed JavaScript.
 The Gacha build emits `gacha.so`, `gacha.json` and `gacha.ts` under those directories. Reproduce the IDL and address comparison with `bun test tests/unit/gacha-abi.test.ts`.
 
-`just build-gacha-recovery` builds `target/deploy/gacha-recovery.so` from the same Gacha source with Cargo default features disabled. It keeps the purchase ID and quote lifetime checks. The close instruction and its event CPI are compiled out. Use the regular `just build` artifacts for the public interface.
+`just build-gacha-recovery` builds `target/deploy/gacha-recovery.so` from the same Gacha source with Cargo default features disabled. It keeps the purchase ID and quote lifetime checks. The close instruction and its event CPI are compiled out. `just check` builds it after the normal suite and tests it with `just test-gacha-recovery`. Use the regular `just build` artifacts for the public interface.
 
 To build Gacha for another program ID, run `bun scripts/set-gacha-program.ts <program ID>`. It changes `declare_id!`, `Anchor.toml`, the IDL, the types, the table above and the synthetic proofs. The [deployment runbook](LUS-97-devnet-deployment.md#1-build-for-the-new-program-id) lists the recordings to repeat after it. Before you create the pool of another program, rename `client/inventory-devnet.json`, because the pool commands stop at the record of a different program ID.
 
