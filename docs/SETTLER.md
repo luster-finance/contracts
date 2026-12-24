@@ -433,7 +433,7 @@ The order matters: a proof must be public before its ticket is closed, and the p
    - `proof: over the limit` means that the search needs more than one day, and `proof: no` that the RPC did not return the history. Run it again after a `no`, because a failed request looks the same. Do not continue with a lasting `no` before the owner has decided.
 4. Run `D`. `PROOF_PUBLIC_URL` is set in [settler/wrangler.jsonc](../settler/wrangler.jsonc), so every deployment from there publishes proofs, and steps 1 to 3 come first. Leave `CLOSE_TICKETS` at `off`.
 5. **First check that the worker reaches web.** Both are in the same Cloudflare zone, and this was never tried in a deployment. Make one purchase. Within ten minutes, the log must show no `proof-unavailable` with its ticket, and `curl` must return its proof. If `curl` returns the file and the log shows the `reason` `read`, the worker cannot reach web. Empty `PROOF_PUBLIC_URL`, run `D`, commit the empty value and stop here.
-6. The old draws get their proofs one after another, from the requests that [the winners' claims](#winner-proceeds) may use, so late in the UTC day. Continue when each ticket of step 3 has its public proof.
+6. The old draws get their proofs one after another, from the requests that [the winners' claims](#winner-proceeds) may use, so late in the UTC day. The program update does not wait for them, because a proof can also be made from the history after somebody closed its ticket. Directly before the update, run step 3 again and continue only with `proof: yes` for every ticket. Stage 3 waits for the public proofs.
 
 The total of the day stays 10,000 requests, and nothing is closed.
 
@@ -442,11 +442,12 @@ The total of the day stays 10,000 requests, and nothing is closed.
 1. Set `CLOSE_TICKETS` to `allowlist` and `CLOSE_TICKET_PURCHASES` to the signatures of the test purchases, and run `D`. The log shows no `invalid-setting`. From now on, up to 10,400 requests a day are possible.
 2. For each named purchase, the log shows `returned` with the ticket and, as `sent`, the transaction. Compare that transaction in the explorer: both accounts are closed, and the buyer received the lamports of both.
 3. Check that the proof of each closed ticket still opens, and that every other ticket is still open.
+4. Then purchases can resume for everyone, before stage 3. Keep `CLOSE_TICKETS` at `allowlist` and the signatures of the test purchases in `CLOSE_TICKET_PURCHASES` in every deployment until stage 3. An empty list is an `invalid-setting`: the returns are off, and the old draws get their proofs only from the requests that the winners' claims leave. During `allowlist` they come from the requests for returns. New draws are settled, refunded, claimed and proven as with `off`, and their tickets stay open until stage 3.
 
 **3. `all`.**
 
-1. Run `check-old-proofs.ts` again as in stage 1, and open the public proof of each ticket that it names. **Continue only when every existing ticket has its public proof and no win waits for its claim:** each finalized win shows `claimed`. The day may leave no room for all claims, so look again on the next one. A win without its proof would be claimed by itself first, and its return would cost a second fee.
-2. Set `CLOSE_TICKETS` to `all`, empty `CLOSE_TICKET_PURCHASES` and run `D`. The oldest tickets go first, up to seven in one transaction. After a day, the log shows no `returns-overdue`.
+1. Run `check-old-proofs.ts` again as in stage 1, and open the public proof of each ticket that it names. **Continue only when each of them has its public proof.** A win without its proof would be claimed by itself first, and its return would cost a second fee. A win with a public proof may still wait for its claim, because one transaction then claims and closes it. While purchases continue, some win can always be waiting.
+2. Set `CLOSE_TICKETS` to `all`, empty `CLOSE_TICKET_PURCHASES` and run `D`. The oldest tickets go first, up to seven in one transaction, also those bought during `allowlist`. `returns-overdue` can appear once directly after the switch, because these tickets are older than a day. After a day, the log shows no new one.
 
 **To stop the returns,** set `CLOSE_TICKETS` to `off` and run `D`. A transaction that was already sent can still land. The worker follows it to its end with a few requests of the returns' own share, so on that day the total can be slightly above 10,000. It sends nothing again, and the winners' claims take over the wins. A version that starts with `off` and nothing sent uses none of that share. A closed ticket stays closed.
 
