@@ -21,6 +21,7 @@ const limits = {
   maxRebuildsAfterLanding: 1,
   retryDelayMs: 10_000,
   haltedCheckMs: 600_000,
+  deferredClaimMs: 5_400_000,
   unsupportedCheckMs: 3_600_000,
 };
 

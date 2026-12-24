@@ -374,6 +374,11 @@ test('only an explicit preflight failure counts as unsent', () => {
     reason: 'WrongProof',
   });
   expect(simulation('Blockhash not found')).toEqual({ status: 'rejected', reason: 'BlockhashNotFound' });
+  expect(simulation('Transaction results in an account (3) with insufficient funds for rent')).toEqual({
+    status: 'rejected',
+    reason: 'InsufficientFundsForRent',
+    rentAccountIndex: 3,
+  });
   expect(simulation('This transaction has already been processed')).toEqual({ status: 'duplicate' });
   expect(simulation(`something new ${secretUrl}`)).toEqual({
     status: 'rejected',
@@ -398,6 +403,36 @@ test('landed failures are named by the runtime or the program', () => {
   expect(landedReason({ InsufficientFundsForRent: { account_index: 3 } })).toBe('InsufficientFundsForRent');
   expect(landedReason('BlockhashNotFound')).toBe('BlockhashNotFound');
   expect(landedReason(secretUrl)).toBe('TransactionFailed');
+});
+
+test('a finalized rent error names the account in the signed claim message', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1', { state: 'Refunded' });
+  const chain = connect([connection]);
+  const signed = (await chain.build('claim', purchased, {
+    fromSlot: accepted + 2,
+    alternate: 0,
+    admission: null,
+  }))!;
+  const { instructions, accountKeys } = decode(signed.transaction).compileMessage();
+  const recipientIndex = instructions[0].accounts[3];
+  expect(accountKeys[recipientIndex].toBase58()).toBe(purchased.buyer);
+  expect(signed.buyerIndex).toBe(recipientIndex);
+  spyOn(connection, 'getSignatureStatuses').mockResolvedValue({
+    context: { slot: accepted + 4 },
+    value: [
+      {
+        slot: accepted + 3,
+        confirmations: null,
+        confirmationStatus: 'finalized',
+        err: { InsufficientFundsForRent: { account_index: recipientIndex } },
+      },
+    ],
+  });
+  expect((await chain.readStatuses([signed.signature])).get(signed.signature)).toEqual({
+    slot: accepted + 3,
+    error: 'InsufficientFundsForRent',
+    rentAccountIndex: recipientIndex,
+  });
 });
 
 test('a finalized purchase is read from its accounts and its transaction', async () => {
@@ -496,6 +531,7 @@ test('ticket, status and queue reads follow the finalized accounts', async () =>
       slot: accepted + 3,
       state: expected,
       claimed: false,
+      treasury: fixed.proceeds,
     });
   }
   const { connection, accounts } = await rpc('http://127.0.0.1:1');
@@ -529,6 +565,22 @@ test('ticket, status and queue reads follow the finalized accounts', async () =>
   expect(await chain.queueHead()).toBeNull();
 });
 
+test('a winner claim uses its finalized treasury without reading the ticket again', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1', { state: 'Won' });
+  const chain = connect([connection]);
+  const winner = await chain.readTicket(purchased);
+  const signed = (await chain.build('claim', purchased, {
+    fromSlot: winner.slot,
+    alternate: 0,
+    admission: null,
+    winner,
+  }))!;
+  const tx = Transaction.from(Buffer.from(signed.transaction, 'base64'));
+  expect(tx.instructions[0].keys[3].pubkey.toBase58()).toBe(fixed.proceeds);
+  expect(connection.getAccountInfoAndContext).toHaveBeenCalledTimes(1);
+  expect(connection.getAccountInfo).not.toHaveBeenCalled();
+});
+
 test('the scan filter selects refunded tickets with an unclaimed payment', async () => {
   const { connection } = await rpc('http://127.0.0.1:1');
   const tickets = await Promise.all([
@@ -550,6 +602,31 @@ test('the scan filter selects refunded tickets with an unclaimed payment', async
     }),
   );
   expect(matches).toEqual([false, false, false, true]);
+});
+
+test('the win scan selects only unclaimed fixed-pool SOL wins', async () => {
+  const { connection } = await rpc('http://127.0.0.1:1');
+  const other = new PublicKey(fixed.buyer);
+  const tickets = await Promise.all([
+    encodeTicket('Pending'),
+    encodeTicket('Won'),
+    encodeTicket('Won', true),
+    encodeTicket('Refunded'),
+    encodeTicket('Won', false, { payment_mint: other }),
+    encodeTicket('Won', false, { pool: other }),
+  ]);
+  const scan = spyOn(connection, 'getProgramAccounts').mockResolvedValue([] as never);
+  await connect([connection]).unclaimedWins();
+  const { filters } = scan.mock.calls[0][1] as { filters: { memcmp: { offset: number; bytes: string } }[] };
+  const { default: bs58 } = await import('bs58');
+  expect(
+    tickets.map((data) =>
+      filters.every(({ memcmp: { offset, bytes } }) => {
+        const expected = Buffer.from(bs58.decode(bytes));
+        return data.subarray(offset, offset + expected.length).equals(expected);
+      }),
+    ),
+  ).toEqual([false, true, false, false, false, false]);
 });
 
 test('failed reads never carry the RPC URL', async () => {

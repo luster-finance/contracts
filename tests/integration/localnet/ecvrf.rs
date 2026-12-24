@@ -1,6 +1,6 @@
 use super::{
     rpc::{eventually, integer, ix, pda, Localnet, Tx},
-    settlement::{buyback, claim, payment},
+    settlement::{buyback, claim, claim_ix, payment},
     setup::*,
 };
 use anchor_lang::{prelude::Pubkey, AccountDeserialize, InstructionData};
@@ -25,6 +25,7 @@ use solana_instruction::Instruction;
 use solana_keypair::Keypair;
 use solana_sdk_ids::sysvar;
 use solana_signer::Signer;
+use solana_system_interface::instruction::transfer;
 
 pub const PRICE: u64 = 120_000;
 const DEPLOYMENT: [u8; 32] = [97; 32];
@@ -433,6 +434,36 @@ impl Order {
             &self.watched(net),
         );
         tx.report("ECVRF timeout refund", json!({"receipt":self.receipt.to_string(),"rejected_replay":replay.signature, "record":self.record.to_string()}));
+        if self.currency.program().is_none() {
+            let balance = self.currency.balance(net, net.buyer(), "finalized");
+            let drain = net.send(
+                &net.admin,
+                &[&net.buyer],
+                &[transfer(&net.buyer(), &net.admin(), balance)],
+            );
+            net.success(&drain.signature, "finalized");
+            assert_eq!(net.accounts(&[net.buyer()], "finalized"), vec![None]);
+            let claim = claim_ix(net, self.pool, self.receipt, self.currency, net.buyer());
+            let attempt = net.submit(&net.admin, &[], &[claim]);
+            let rejected = net.transaction(&attempt, "finalized");
+            let buyer_index = rejected
+                .keys
+                .iter()
+                .position(|key| *key == net.buyer())
+                .unwrap();
+            assert_eq!(
+                rejected.meta["err"],
+                json!({"InsufficientFundsForRent":{"account_index":buyer_index}})
+            );
+            assert!(!net.read::<Ticket>(self.receipt, "finalized").claimed);
+            assert_eq!(net.accounts(&[net.buyer()], "finalized"), vec![None]);
+            let top_up = net.send(
+                &net.admin,
+                &[],
+                &[transfer(&net.admin(), &net.buyer(), balance)],
+            );
+            net.success(&top_up.signature, "finalized");
+        }
         let claimed = claim(net, self.receipt, self.currency, &tx, true);
         self.compare_sdk(net, &claimed);
         tx.slot
@@ -862,7 +893,24 @@ pub fn run(net: &Localnet) {
         (w_proof, w_output),
     );
     net.sdk("ecvrf delivery", json!({"payer":net.admin().to_string(), "receipt":fixed.receipt.to_string(), "proof":hex(&f_proof.0)}), &[]);
+    let rotate_treasury = |treasury| {
+        let update = ix(
+            payments::ID,
+            payments::accounts::UpdatePaidConfig {
+                admin: net.admin(),
+                config: config(),
+            },
+            payments::instruction::UpdatePaidConfig {
+                quote_signer: net.admin(),
+                treasury,
+            },
+        );
+        let tx = net.send(&net.admin, &[], &[update]);
+        net.success(&tx.signature, "finalized");
+    };
+    rotate_treasury(net.buyer());
     let claimed = claim(net, fixed.receipt, fixed.currency, &fixed_win, false);
+    rotate_treasury(net.treasury);
     fixed.compare_sdk(net, &claimed);
     let paid = claim(net, weighted.receipt, token, &weighted_win, false);
     buyback(
@@ -880,6 +928,23 @@ pub fn run(net: &Localnet) {
     let w_request = net.submit(&net.buyer, &[], &weighted.build(net));
     let f = fixed.admitted(net, &net.success(&f_request, "finalized"));
     let w = weighted.admitted(net, &net.success(&w_request, "finalized"));
+    let pending_claim = net.reject(
+        &net.admin,
+        &[],
+        &[claim_ix(
+            net,
+            fixed.pool,
+            fixed.receipt,
+            Currency::Sol,
+            net.treasury,
+        )],
+        1,
+        InventoryError::InvalidState.into(),
+        &fixed.watched(net),
+    );
+    assert!(pending_claim.meta["logMessages"]
+        .to_string()
+        .contains("Error Code: InvalidState."));
     let (proof, output) = fixed.proof_output(net, &f);
     let selected = fixed.select(net, &f, &output);
     let mut malformed = proof.0;

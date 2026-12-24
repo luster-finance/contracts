@@ -1,6 +1,8 @@
 // A new version starts on the storage that caef77b or dfed09c wrote, and could be replaced by them again.
 import { expect, test } from 'bun:test';
 import type { DrawOutcome } from '../scripts/ecvrf-check';
+import type { SettlementJob } from '../scripts/ecvrf-settlement';
+import { createEcvrfSettler, type SettlementChain, type SettlementEvent } from '../scripts/ecvrf-settler';
 import { createPoolService, utcDay } from './service';
 import { openSqliteHost } from './sqlite-host';
 import { createPoolStore } from './store';
@@ -50,7 +52,7 @@ const job = {
   retryAt: 0,
   outcome: null,
   finished: false,
-};
+} satisfies SettlementJob;
 const rows = [
   `INSERT INTO jobs VALUES ('${ticket}', 3, 0, NULL, 0, 0, 0, 1000, NULL, '${JSON.stringify(job)}')`,
   `INSERT INTO readings VALUES ('${ticket}', 'settle', '{"source":"settle","status":"found"}')`,
@@ -157,16 +159,37 @@ test('the previous version could start again on the new storage', async () => {
       .toArray()
       .map((row) => {
         const { name } = row as { name: string };
-        return [name, of.sql.exec(`SELECT * FROM pragma_table_info('${name}')`).toArray()];
+        return [name, of.sql.exec(`SELECT * FROM pragma_table_info('${name}')`).toArray()] as const;
       });
   const { store, service } = start(host, 10_000_000);
   // The purchase of the previous version is finished, and its reads for unused reservations are spent.
-  host.sql.exec("UPDATE jobs SET finished = 1, outcome = 'settled', judged = 1, published = 1");
+  const finished = { ...job, outcome: 'settled', finished: true, attempt: null };
+  host.sql.exec(
+    "UPDATE jobs SET finished = 1, outcome = 'settled', judged = 1, published = 1, job = ?",
+    JSON.stringify(finished),
+  );
   const day = utcDay(now * 1_000);
   for (let i = 0; i < 4_000; i++) store.countWatchRead(day);
   await service.reserve(request('b'.repeat(32)));
   await service.wake();
-  expect(tablesOf(host)).toEqual(tablesOf(previous()));
+  const oldTables = tablesOf(previous());
+  expect(
+    tablesOf(host).map(([name, columns], i) => [name, columns.slice(0, oldTables[i][1].length)] as const),
+  ).toEqual(oldTables);
+  // The previous Worker saves with an explicit column list. It can still insert and update jobs.
+  host.sql.exec(
+    `INSERT INTO jobs (ticket, revision, finished, outcome, halted, accepted_slot, job)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    'older-write',
+    1,
+    1,
+    'settled',
+    0,
+    1000,
+    JSON.stringify({ ...finished, ticket: 'older-write', revision: 1 }),
+  );
+  host.sql.exec('UPDATE jobs SET judged = 1, published = 1 WHERE ticket = ?', 'older-write');
+  expect(createPoolStore(host).claimQueue(now * 1_000, 'pending').n).toBe(2);
   // The previous version reads every number by its full name, or by `requests:` and `priorityFee:`.
   expect(
     names()
@@ -174,4 +197,147 @@ test('the previous version could start again on the new storage', async () => {
       .toSorted(),
   ).toEqual(['fundsSince', 'savingDay', `watchReads:${day}`]);
   expect(store.requests('settle', day)).toBe(1_234);
+});
+
+test('a failed migration can be started again without disturbing older writes', async () => {
+  const host = previous();
+  const upgrade = () =>
+    createPoolStore({
+      ...host,
+      sql: {
+        exec(query, ...bindings) {
+          if (query.startsWith('ALTER TABLE jobs ADD COLUMN claim_at')) throw new Error('interrupted');
+          return host.sql.exec(query, ...bindings);
+        },
+      },
+    });
+  expect(upgrade).toThrow('interrupted');
+  const finished = { ...job, outcome: 'settled', finished: true, attempt: null };
+  host.sql.exec('UPDATE jobs SET finished = 1, outcome = ?, job = ?', 'settled', JSON.stringify(finished));
+  const upgraded = createPoolStore(host);
+  expect(upgraded.countUnfinished()).toBe(0);
+  expect(upgraded.nextDueClaim(now * 1_000, 'pending')).toBe(ticket);
+  expect(await upgraded.settlement.load(ticket)).toMatchObject({ ...finished, claimState: 'pending' });
+});
+
+test('a restart resumes only unpaid claims from old saves and a finalized scan', async () => {
+  const host = previous();
+  const winner = 'old-win',
+    paid = 'old-paid-win',
+    refund = 'old-refund',
+    discovered = 'chain-only';
+  const { acceptedSlot: _, ...withoutAcceptedSlot } = job.purchase;
+  for (const id of [winner, paid, refund]) {
+    const outcome = id === refund ? 'refunded' : 'settled';
+    const saved = {
+      ...job,
+      ticket: id,
+      purchase: { ...withoutAcceptedSlot, ticket: id },
+      outcome,
+      finished: true,
+      attempt: null,
+    };
+    host.sql.exec(
+      'INSERT INTO jobs VALUES (?, ?, 1, ?, 0, 1, ?, 1000, ?, ?)',
+      id,
+      saved.revision,
+      outcome,
+      Number(id !== winner),
+      id === winner ? 'saved draft' : null,
+      JSON.stringify(saved),
+    );
+  }
+  const first = createPoolStore(host);
+  expect(first.countUnfinished()).toBe(1);
+  expect(first.claimQueue(now * 1_000, 'pending')).toMatchObject({ n: 2, next: 0 });
+  expect(await first.settlement.load(ticket)).toEqual(job);
+  expect(await first.checks.loadDraft(winner)).toBe('saved draft');
+
+  const paidTickets = new Set([paid, refund]);
+  const built: string[] = [],
+    sent: string[] = [],
+    reports: SettlementEvent[] = [];
+  let slot = 1010;
+  const chain: SettlementChain = {
+    async readPurchase(id) {
+      return { state: 'settled', purchase: { ...job.purchase, ticket: id, acceptedSlot: 1001 } };
+    },
+    async readAdmission() {
+      throw new Error('no settlement expected');
+    },
+    async readTicket({ ticket: id }) {
+      return { slot, state: 'settled', claimed: paidTickets.has(id) };
+    },
+    async readStatuses() {
+      return new Map();
+    },
+    async confirmedSlot() {
+      return slot + 1;
+    },
+    async finalizedBlockHeight() {
+      return slot;
+    },
+    async queueHead() {
+      return null;
+    },
+    async unclaimedRefunds() {
+      return [];
+    },
+    async build(purpose, { ticket: id }) {
+      expect(purpose).toBe('claim');
+      built.push(id);
+      return {
+        signature: id,
+        transaction: `signed ${id}`,
+        minContextSlot: slot,
+        lastValidBlockHeight: slot + 100,
+      };
+    },
+    async send(attempt) {
+      sent.push(attempt.signature);
+      paidTickets.add(attempt.signature);
+      return { status: 'unknown', reason: 'transport' };
+    },
+  };
+  for (let run = 0; run < 2; run++) {
+    const store = createPoolStore(host);
+    const settler = createEcvrfSettler({
+      store: store.settlement,
+      chain,
+      clock: { now: () => now * 1_000 },
+      limits: {
+        maxSameFailures: 3,
+        maxRebuildsAfterLanding: 4,
+        retryDelayMs: 10_000,
+        haltedCheckMs: 600_000,
+        deferredClaimMs: 5_400_000,
+        unsupportedCheckMs: 3_600_000,
+      },
+      report: (event) => reports.push(event),
+    });
+    expect(await settler.recoverWins(async () => [winner, discovered])).toBe(true);
+    for (let id; (id = store.nextDueClaim(now * 1_000, 'pending'));) {
+      await settler.advanceClaim(id);
+      store.delayClaim(id, now * 1_000 + 1);
+    }
+    // The next process finds the same claims due.
+    host.sql.exec("UPDATE jobs SET claim_at = 0 WHERE claim_state = 'pending'");
+    slot++;
+  }
+  const final = createPoolStore(host);
+  expect(built).toEqual([winner, discovered]);
+  expect(sent).toEqual(built);
+  expect(reports).toEqual([]);
+  expect(final.unjudged()).toEqual([]);
+  // The record of a win that only the chain knows may exist already, so no other one is written.
+  expect(final.awaitingRecord()).not.toContain(discovered);
+  expect(final.awaitingRecord()).toContain(winner);
+  expect(final.countUnfinished()).toBe(1);
+  expect(final.claimQueue(now * 1_000, 'pending')).toMatchObject({ n: 0, next: null });
+  expect(await final.checks.loadDraft(winner)).toBe('saved draft');
+  expect((await final.settlement.load(winner))?.purchase as unknown).toEqual({
+    ...withoutAcceptedSlot,
+    ticket: winner,
+  });
+  expect(await final.settlement.load(ticket)).toEqual(job);
 });

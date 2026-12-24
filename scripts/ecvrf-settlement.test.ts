@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { EcvrfAdmission } from '../client/gacha.mjs';
 import fixtures from '../tests/fixtures/ecvrf-contract.json';
-import type { Purchase, Purpose, SettlementJob, SettlementLimits } from './ecvrf-settlement';
+import type { Purchase, Purpose, SettlementJob, SettlementLimits, SignatureView } from './ecvrf-settlement';
 import {
   BuildFailure,
   createEcvrfSettler,
@@ -38,16 +38,16 @@ type Fault =
   | 'lose-reply' // The RPC forwards the transaction, but its reply is lost.
   | 'ignore' // The RPC replies, but no leader includes the transaction.
   | { slow: number } // As a lost reply, and the transaction lands that many slots later.
-  | { reject: string } // Preflight fails.
-  | { fail: string }; // The transaction lands and fails.
+  | { reject: string; rentAccountIndex?: number }
+  | { fail: string; rentAccountIndex?: number };
 type Tx = { signature: string; ticket: string; purpose: Purpose; lastValid: number; minContextSlot: number };
 type Ticket = { state: 'pending' | 'settled' | 'refunded'; claimed: boolean };
 
 /** The contract's rules for one fixed pool, with a slot clock that only the test moves. */
 function world({ tickets = ['ticket'], validity = 150 } = {}) {
   const history = new Map(tickets.map((id) => [id, [{ slot: accepted, state: 'pending', claimed: false }]]));
-  const statuses = new Map<string, { slot: number; error: string | null }>();
-  const flying = new Map<string, { tx: Tx; fail?: string; from: number }>();
+  const statuses = new Map<string, SignatureView>();
+  const flying = new Map<string, { tx: Tx; failure?: Extract<Fault, { fail: string }>; from: number }>();
   const txs = new Map<string, Tx>();
   const w = {
     // The accepted slot's hash is final from here on.
@@ -62,6 +62,8 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
     down: false,
     /** The RPC answers, but it finds no status of any transaction. */
     forgetful: false,
+    /** Every call of the settler, in order. */
+    calls: [] as (keyof SettlementChain)[],
     /** Calls that the RPC answers with 429. */
     limited: new Set<keyof SettlementChain>(),
     queue: [...tickets],
@@ -78,12 +80,12 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
       for (let i = 0; i < slots; i++) {
         w.slot++;
         w.now += 250;
-        for (const [signature, { tx, fail, from }] of flying) {
+        for (const [signature, { tx, failure, from }] of flying) {
           if (w.slot < from) continue;
           flying.delete(signature);
           if (w.slot > tx.lastValid) continue;
-          const error = fail ?? execute(tx);
-          statuses.set(signature, { slot: w.slot, error });
+          const error = failure?.fail ?? execute(tx);
+          statuses.set(signature, { slot: w.slot, error, rentAccountIndex: failure?.rentAccountIndex });
           w.fees += 5_000;
         }
       }
@@ -121,7 +123,7 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
       up();
       const slot = w.slot - w.lag;
       const { state, claimed } = w.read(ticket, slot);
-      return { slot, state, claimed };
+      return { slot, state, claimed, treasury: 'treasury' };
     },
     async readStatuses(signatures) {
       up();
@@ -165,6 +167,7 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
         transaction: `signed ${signature}`,
         lastValidBlockHeight: tx.lastValid,
         minContextSlot: tx.minContextSlot,
+        ...(purpose === 'claim' && { buyerIndex: 1 }),
       };
     },
     async send(attempt, { skipPreflight }) {
@@ -177,13 +180,13 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
       if (!skipPreflight) {
         if (statuses.has(tx.signature)) return { status: 'duplicate' };
         if (typeof fault === 'object' && 'reject' in fault)
-          return { status: 'rejected', reason: fault.reject };
+          return { status: 'rejected', reason: fault.reject, rentAccountIndex: fault.rentAccountIndex };
       }
       if (fault !== 'ignore' && !statuses.has(tx.signature))
         flying.set(tx.signature, {
           tx,
           from: w.slot + (typeof fault === 'object' && 'slow' in fault ? fault.slow : 1),
-          fail: typeof fault === 'object' && 'fail' in fault ? fault.fail : undefined,
+          failure: typeof fault === 'object' && 'fail' in fault ? fault : undefined,
         });
       return fault === 'lose-reply' || (typeof fault === 'object' && 'slow' in fault)
         ? { status: 'unknown', reason: 'transport' }
@@ -194,6 +197,7 @@ function world({ tickets = ['ticket'], validity = 150 } = {}) {
     const call = chain[name] as (...values: unknown[]) => Promise<unknown>;
     Object.assign(chain, {
       async [name](...values: unknown[]) {
+        w.calls.push(name);
         if (!w.limited.has(name)) return call(...values);
         if (name !== 'send') throw new RpcFailure('rateLimit');
         w.sends.push({ signature: (values[0] as Tx).signature, skipPreflight: false, slot: w.slot });
@@ -242,6 +246,7 @@ function bind(
         maxRebuildsAfterLanding: 4,
         retryDelayMs: 10_000,
         haltedCheckMs: 600_000,
+        deferredClaimMs: 5_400_000,
         unsupportedCheckMs: 3_600_000,
         ...limits,
       },
@@ -259,6 +264,160 @@ function bind(
 
 const signatures = (w: World) => w.sends.map(({ signature }) => signature);
 const purposes = (w: World) => w.builds.map(({ purpose }) => purpose);
+
+test('a win enters a separate claim pass only after finality and resumes the same send after restart', async () => {
+  const { w, start, store } = world();
+  const settler = start();
+  await settler.advanceAll();
+  w.pass(1);
+  await settler.advanceClaim('ticket');
+  expect(purposes(w)).toEqual(['settle']);
+  w.pass(1);
+  await settler.advanceAll();
+  expect(await store.unfinished()).toEqual([]);
+
+  w.faults.claim = ['drop', 'lose-reply'];
+  await settler.advanceClaim('ticket');
+  const restarted = start();
+  await restarted.advanceClaim('ticket');
+  w.pass(2);
+  await restarted.advanceClaim('ticket');
+  await start().advanceClaim('ticket');
+  expect(w.read('ticket')).toMatchObject({ state: 'settled', claimed: true });
+  expect(signatures(w)).toEqual(['settle-1', 'claim-2', 'claim-2']);
+  expect(w.fees).toBe(10_000);
+});
+
+test('a win needs no read after its settlement, and one once it is paid', async () => {
+  const { w, start, run, store } = world();
+  const settler = start();
+  await run(settler, 3);
+  w.calls.length = 0;
+  await settler.advanceClaim('ticket');
+  // The settlement has just read the finalized ticket.
+  expect(w.calls).toEqual(['build', 'send']);
+  w.pass(2);
+  w.calls.length = 0;
+  await settler.advanceClaim('ticket');
+  expect(w.calls).toEqual(['readTicket']);
+  expect(await store.load('ticket')).toMatchObject({ claimState: 'done' });
+  w.calls.length = 0;
+  await settler.advanceClaim('ticket');
+  expect(w.calls).toEqual([]);
+});
+
+test('an unpaid win is sent again from its height, status and one read of the ticket', async () => {
+  const { w, start, run } = world({ validity: 20 });
+  const settler = start();
+  await run(settler, 3);
+  w.faults.claim = ['ignore'];
+  await settler.advanceClaim('ticket');
+  w.pass(10);
+  w.calls.length = 0;
+  await settler.advanceClaim('ticket');
+  expect(w.calls).toEqual(['readTicket', 'finalizedBlockHeight', 'readStatuses', 'send']);
+  w.pass(1);
+  await settler.advanceClaim('ticket');
+  expect(w.read('ticket').claimed).toBe(true);
+  expect(new Set(signatures(w)).size).toBe(2);
+});
+
+test('a claim that is sent again without a read says so, and a win and a refund end the same way', async () => {
+  for (const refunded of [false, true]) {
+    const { w, chain, start, run } = world();
+    const settler = start();
+    if (refunded) {
+      w.faults.settle = Array(9).fill('drop');
+      w.faults.claim = [{ reject: 'InsufficientFundsForRent', rentAccountIndex: 1 }];
+      w.pass(1);
+    }
+    await run(settler, refunded ? 90 : 3);
+    if (refunded) w.now += 5_400_000;
+    w.faults.claim = ['ignore'];
+    expect(await settler.advanceClaim('ticket')).toMatchObject({ status: 'sent' });
+    const { readTicket, finalizedBlockHeight } = chain;
+    const limited = () => Promise.reject(new RpcFailure('rateLimit'));
+    Object.assign(chain, { readTicket: limited, finalizedBlockHeight: limited });
+    w.faults.claim = ['ignore'];
+    expect(await settler.advanceClaim('ticket')).toMatchObject({ status: 'sent', unread: true });
+    Object.assign(chain, { readTicket, finalizedBlockHeight });
+    expect(await settler.advanceClaim('ticket')).not.toHaveProperty('unread');
+  }
+});
+
+test('repeated win claim failures back off and report without halting', async () => {
+  const { w, start, run, store } = world();
+  const settler = start();
+  await run(settler, 3);
+  w.faults.claim = Array(4).fill({ reject: 'InvalidPayment' });
+  for (let i = 0; i < 10; i++) {
+    await settler.advanceClaim('ticket');
+    w.pass(40_000);
+  }
+  expect(w.read('ticket').claimed).toBe(true);
+  expect(await store.unfinished()).toEqual([]);
+  expect(w.events.map(({ code }) => code)).toEqual(Array(4).fill('failed'));
+});
+
+test('a win that always fails is tried less and less, up to every six hours', async () => {
+  const { w, start, run } = world();
+  const settler = start();
+  await run(settler, 3);
+  w.faults.claim = Array(200).fill({ reject: 'InvalidPayment' });
+  const tries = async (hours: number) => {
+    const before = w.builds.length;
+    for (let i = 0; i < hours * 60; i++) {
+      await settler.advanceClaim('ticket');
+      w.pass(240);
+    }
+    return w.builds.length - before;
+  };
+  expect(await tries(24)).toBeLessThan(16);
+  await tries(24);
+  expect(await tries(24)).toBeLessThanOrEqual(4);
+});
+
+test.each(['preflight', 'landed'])(
+  'a buyer rent failure at %s defers the refund claim without counting it',
+  async (phase) => {
+    const { w, start, run, store } = world();
+    w.slot = deadline + 1;
+    w.faults.claim = [
+      phase === 'preflight'
+        ? { reject: 'InsufficientFundsForRent', rentAccountIndex: 1 }
+        : { fail: 'InsufficientFundsForRent', rentAccountIndex: 1 },
+    ];
+    await run(start(), 4);
+    expect(w.read('ticket')).toMatchObject({ state: 'refunded', claimed: false });
+    expect(await store.load('ticket')).toMatchObject({ claimState: 'deferred_zero_balance', failures: {} });
+    expect(w.events).toContainEqual({
+      code: 'refund-claim-deferred',
+      ticket: 'ticket',
+      reason: 'InsufficientFundsForRent',
+    });
+    const restarted = start();
+    await restarted.advanceClaim('ticket');
+    expect(purposes(w)).toEqual(['refund', 'claim']);
+    // It is tried again after 90 minutes.
+    w.pass(21_000);
+    await restarted.advanceClaim('ticket');
+    expect(purposes(w)).toEqual(['refund', 'claim']);
+    w.pass(600);
+    w.faults.claim = [{ reject: 'InsufficientFundsForRent', rentAccountIndex: 1 }];
+    w.calls.length = 0;
+    await restarted.advanceClaim('ticket');
+    w.pass(2);
+    await restarted.advanceClaim('ticket');
+    expect(await store.load('ticket')).toMatchObject({ claimState: 'deferred_zero_balance', failures: {} });
+    // Each is one request. `build` adds a read of the ticket, and of the cluster after a restart.
+    expect(w.calls.length + 2).toBeLessThanOrEqual(11);
+    w.pass(21_600);
+    await restarted.advanceClaim('ticket');
+    w.pass(2);
+    await restarted.advanceClaim('ticket');
+    expect(w.read('ticket').claimed).toBe(true);
+  },
+);
 
 test('a purchase settles with one transaction and then needs no reads or sends', async () => {
   const { w, start, run, store } = world();
@@ -585,7 +744,7 @@ test('a failing claim leaves the refund and the next purchase unaffected', async
   // The second purchase is admitted once the first one is refunded.
   w.queue = ['first'];
   w.faults.settle = Array(9).fill('drop');
-  w.faults.claim = Array(9).fill({ fail: 'InsufficientFundsForRent' });
+  w.faults.claim = Array(9).fill({ fail: 'InsufficientFundsForRent', rentAccountIndex: 2 });
   const settler = start();
   w.slot = deadline + 1;
   await run(settler, 1);
@@ -1039,6 +1198,7 @@ test('a refund drill withholds the settlement and keeps the refund and claim', a
       maxRebuildsAfterLanding: 1,
       retryDelayMs: 10_000,
       haltedCheckMs: 600_000,
+      deferredClaimMs: 5_400_000,
       unsupportedCheckMs: 3_600_000,
     },
     report: (event) => w.events.push(event),
@@ -1113,6 +1273,7 @@ test('a worker that may not settle also stops repeating a saved settlement', asy
       maxRebuildsAfterLanding: 1,
       retryDelayMs: 10_000,
       haltedCheckMs: 600_000,
+      deferredClaimMs: 5_400_000,
       unsupportedCheckMs: 3_600_000,
     },
     report: () => {},

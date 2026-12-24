@@ -26,7 +26,7 @@ const vars = {
 type Intercept = (request: Request, call: Call) => Promise<Response | void> | Response | void;
 
 /** One test file runs one worker, because every purchase uses the same recorded ticket. */
-export async function startHarness() {
+export async function startHarness(changes: Record<string, string> = {}) {
   const chain = await createFakeChain(genesisHash);
   const calls: { host: string; method: string }[] = [];
   let intercept: Intercept = () => {};
@@ -65,7 +65,7 @@ export async function startHarness() {
       { configPath: 'wrangler.jsonc', vars: { ...vars, ...changes }, secrets: { ...secrets, ...stored } },
     ],
   });
-  const server = createTestHarness(options());
+  const server = createTestHarness(options(changes));
   const settler = () => server.getWorker('luster-settler');
   const instance = { name: pool };
 

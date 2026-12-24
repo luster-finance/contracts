@@ -39,7 +39,7 @@ export type SendResult =
   /** The RPC says that this transaction was already processed. */
   | { status: 'duplicate' }
   /** Preflight failed, so this send did not leave the RPC. */
-  | { status: 'rejected'; reason: string }
+  | { status: 'rejected'; reason: string; rentAccountIndex?: number }
   /** Anything else, including a timeout. The transaction may have been sent. */
   | { status: 'unknown'; reason: string };
 
@@ -68,7 +68,7 @@ export interface SettlementChain {
     purpose: Purpose,
     purchase: Purchase,
     /** `admission` is set for a settlement. */
-    options: { fromSlot: number; alternate: number; admission: EcvrfAdmission | null },
+    options: { fromSlot: number; alternate: number; admission: EcvrfAdmission | null; winner?: TicketView },
   ): Promise<SignedTransaction | null>;
   send(attempt: Attempt, options: { skipPreflight: boolean }): Promise<SendResult>;
 }
@@ -79,14 +79,15 @@ export interface SettlementStore {
    * Durably replace the job if the stored revision is `next.revision - 1`, or if nothing is stored and
    * `next.revision` is 1. Returns false otherwise. A transaction is sent only after this returns true.
    */
-  save(next: SettlementJob): Promise<boolean>;
+  save(next: SettlementJob, options?: { recoveredWin?: boolean }): Promise<boolean>;
   /** Tickets whose job is not `finished`. */
   unfinished(): Promise<string[]>;
 }
 
 export type Clock = { now(): number };
 
-export type SettlementProgress =
+/** `unread` marks a claim whose saved transaction was sent again because the chain could not be read. */
+export type SettlementProgress = { unread?: true } & (
   | { status: 'settled' | 'refunded' }
   | { status: 'sent' | 'unconfirmed'; purpose: Purpose; signature: string }
   | { status: 'rejected'; purpose: Purpose; signature: string; reason: string }
@@ -95,7 +96,8 @@ export type SettlementProgress =
   | { status: 'unavailable'; reason: string }
   | { status: 'unsupported'; reason: string; acceptedSlot: number | null }
   /** Another worker saved this ticket first. */
-  | { status: 'contended' };
+  | { status: 'contended' }
+);
 
 export type { SettlementEvent };
 
@@ -109,15 +111,28 @@ type Ports = {
   drill?(purchase: Purchase): number | null;
   /** False while a setting is wrong. Tickets are then refunded and not settled. */
   canSettle?: boolean;
+  /** The same primary RPC with a request cap for winner claims only. */
+  winnerChain?: SettlementChain;
 };
 
 export const failureReason = (error: unknown) => (error instanceof RpcFailure ? error.reason : 'unexpected');
 
-export function createEcvrfSettler({ store, chain, clock, limits, report, drill, canSettle = true }: Ports) {
+export function createEcvrfSettler({
+  store,
+  chain,
+  clock,
+  limits,
+  report,
+  drill,
+  canSettle = true,
+  winnerChain = chain,
+}: Ports) {
   type Unsupported = Extract<SettlementProgress, { status: 'unsupported' }>;
+  type StepOptions = { claim?: boolean; reread?: boolean };
   const unsupported = new Map<string, { progress: Unsupported; until: number }>();
   /** Tickets seen at their deadline. A settlement sent after it can only fail and cost its fee. */
   const overdue = new Set<string>();
+  const finalizedWins = new Map<string, TicketView>();
 
   /** Save a change and return the stored job, or null when another worker was first. */
   async function commit(job: SettlementJob) {
@@ -128,39 +143,62 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
   async function send(
     job: SettlementJob,
     attempt: Attempt,
-    { first = false, reread = false },
+    { first = false, reread = false, claim = false }: StepOptions & { first?: boolean },
   ): Promise<SettlementProgress> {
     const { purpose, signature } = attempt;
-    const result = await chain.send(attempt, { skipPreflight: attempt.preflightPassed });
+    const sending = claim && job.outcome === 'settled' ? winnerChain : chain;
+    const result = await sending.send(attempt, { skipPreflight: attempt.preflightPassed });
     if (result.status === 'unknown') return { status: 'unconfirmed', purpose, signature };
     if (result.status === 'rejected') {
-      const { reason } = result;
-      const rejected = { reason, slot: await chain.confirmedSlot(), maybeSent: !first };
+      const { reason, rentAccountIndex } = result;
+      const rejected = { reason, slot: await sending.confirmedSlot(), maybeSent: !first, rentAccountIndex };
       await commit({ ...job, attempt: { ...attempt, rejected } });
       return { status: 'rejected', purpose, signature, reason };
     }
     // If this save is lost, the next send only repeats the preflight.
     if (!attempt.preflightPassed) await commit({ ...job, attempt: { ...attempt, preflightPassed: true } });
     // Read the result once. Another duplicate right after it means that the status is unreadable.
-    return result.status === 'duplicate' && !reread
-      ? step(job.ticket, true)
+    return result.status === 'duplicate' && !reread && sending === chain
+      ? step(job.ticket, { claim, reread: true })
       : { status: 'sent', purpose, signature };
   }
 
-  async function readView({ ticket: id, purchase, attempt, past }: SettlementJob): Promise<ChainView> {
+  async function readView(
+    { ticket: id, purchase, attempt, past, outcome }: SettlementJob,
+    claim: boolean,
+  ): Promise<ChainView> {
+    const winner = claim && outcome === 'settled';
+    const reader = winner ? winnerChain : chain;
+    const signatures = [...past, ...(attempt ? [attempt] : [])]
+      .filter(({ purpose }) => !claim || purpose === 'claim')
+      .map(({ signature }) => signature);
+    let known: TicketView | undefined;
+    if (winner) {
+      // The ticket alone ends a paid claim and starts the first one, so most passes need one read or none.
+      // Between this read and the statuses a claim can land. The contract refuses a second one.
+      known = finalizedWins.get(id) ?? (await reader.readTicket(purchase));
+      finalizedWins.delete(id);
+      if (known.claimed || !signatures.length)
+        return {
+          now: clock.now(),
+          finalizedBlockHeight: 0,
+          statuses: new Map(),
+          ticket: known,
+          confirmedSlot: known.slot,
+        };
+    }
     // A height read before the statuses proves that a missing signature has expired.
-    const finalizedBlockHeight = await chain.finalizedBlockHeight();
-    const signatures = [...past, ...(attempt ? [attempt] : [])].map(({ signature }) => signature);
+    const finalizedBlockHeight = await reader.finalizedBlockHeight();
     let failure: unknown = null;
     const statuses = signatures.length
-      ? await chain.readStatuses(signatures).catch((error) => {
+      ? await reader.readStatuses(signatures).catch((error) => {
           failure = error;
           return new Map<string, SignatureView>();
         })
       : new Map<string, SignatureView>();
-    const ticket = await chain.readTicket(purchase);
-    const confirmedSlot = await chain.confirmedSlot();
-    if (confirmedSlot >= purchase.deadlineSlot) overdue.add(id);
+    const ticket = known ?? (await reader.readTicket(purchase));
+    const confirmedSlot = claim ? ticket.slot : await chain.confirmedSlot();
+    if (!claim && confirmedSlot >= purchase.deadlineSlot) overdue.add(id);
     if (failure) {
       // Before the deadline, another settlement could follow one that landed. From a finalized block at the
       // deadline on, the ticket alone decides: the contract refuses every settlement, a second refund and a
@@ -171,9 +209,13 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
     return { now: clock.now(), finalizedBlockHeight, statuses, ticket, confirmedSlot };
   }
 
-  async function step(ticket: string, reread = false): Promise<SettlementProgress> {
+  async function step(
+    ticket: string,
+    { claim = false, reread = false }: StepOptions,
+  ): Promise<SettlementProgress> {
     let job = await store.load(ticket);
     if (!job) {
+      if (claim) return { status: 'waiting', for: 'finality' };
       const known = unsupported.get(ticket);
       if (known && clock.now() < known.until) return known.progress;
       const found = await chain.readPurchase(ticket);
@@ -188,10 +230,13 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
       if (!(await store.save(job))) return { status: 'contended' };
       if (job.drill !== null) report({ code: 'refund-drill', ticket, drill: job.drill });
     }
-    if (job.finished && job.outcome) {
+    if (job.outcome && (claim ? job.claimState === 'done' : job.finished)) {
       overdue.delete(ticket);
       return { status: job.outcome };
     }
+    const deferred = job.claimState === 'deferred_zero_balance';
+    if (claim && job.outcome !== 'settled' && !deferred) return { status: 'waiting', for: 'finality' };
+    if (!claim && deferred) return { status: 'waiting', for: 'retry' };
     if (clock.now() < job.retryAt) {
       const purpose = job.outcome === 'refunded' ? 'claim' : 'refund';
       const reason = job.failures[purpose]?.halted;
@@ -200,19 +245,20 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
 
     let chainView: ChainView;
     try {
-      chainView = await readView(job);
+      chainView = await readView(job, claim);
     } catch (error) {
       const { attempt } = job;
       if (!(error instanceof RpcFailure) || !attempt || attempt.rejected) throw error;
       if (attempt.purpose === 'settle' && (!canSettle || overdue.has(ticket))) throw error;
       // The same bytes can land at most once, so an RPC that refuses reads does not hold them back.
       report({ code: 'unavailable', ticket, reason: error.reason });
-      return send(job, attempt, { reread });
+      const progress = await send(job, attempt, { claim, reread });
+      return claim ? { ...progress, unread: true } : progress;
     }
     const { ticket: view, now } = chainView;
-    const planned = planSettlement(job, chainView, limits, canSettle);
+    const planned = planSettlement(job, chainView, limits, { canSettle, claim });
     const { action } = planned;
-    if (action.do === 'send') return send(job, action.attempt, { reread });
+    if (action.do === 'send') return send(job, action.attempt, { claim, reread });
 
     let next = planned.job;
     let progress: SettlementProgress;
@@ -233,14 +279,20 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
       const { purpose, alternate } = action;
       const { purchase, admission } = next;
       try {
-        const signed = await chain.build(purpose, purchase, { fromSlot: view.slot, alternate, admission });
+        const winner = claim && next.outcome === 'settled' ? view : undefined;
+        const signed = await (winner ? winnerChain : chain).build(purpose, purchase, {
+          fromSlot: view.slot,
+          alternate,
+          admission,
+          winner,
+        });
         const late = purpose === 'settle' && (await chain.confirmedSlot()) >= purchase.deadlineSlot;
         if (signed && !late) {
           const attempt: Attempt = { ...signed, purpose, preflightPassed: false, rejected: null };
           const saved = await commit({ ...next, attempt });
           if (!saved) return { status: 'contended' };
           events.forEach(report);
-          return await send(saved, attempt, { first: true, reread });
+          return await send(saved, attempt, { claim, first: true, reread });
         }
         progress = { status: 'waiting', for: late ? 'deadline' : 'finality' };
       } catch (error) {
@@ -257,14 +309,18 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
     else progress = { status: 'waiting', for: action.for };
 
     if (next !== job && !(await commit(next))) return { status: 'contended' };
+    if (!claim && progress.status === 'settled' && !view.claimed && view.treasury) {
+      if (finalizedWins.size >= 100) finalizedWins.delete(finalizedWins.keys().next().value!);
+      finalizedWins.set(ticket, view);
+    }
     events.forEach(report);
     return progress;
   }
 
   /** Move one ticket forward by at most one transaction. Call it again until it is settled or refunded. */
-  async function advance(ticket: string): Promise<SettlementProgress> {
+  async function advance(ticket: string, options: StepOptions = {}): Promise<SettlementProgress> {
     try {
-      return await step(ticket);
+      return await step(ticket, options);
     } catch (error) {
       const reason = failureReason(error);
       report({ code: 'unavailable', ticket, reason });
@@ -273,7 +329,10 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
   }
 
   return {
-    advance,
+    advance: (ticket: string) => advance(ticket),
+
+    /** Advance one winner's claim or a deferred refund claim independently of the settlement queue. */
+    advanceClaim: (ticket: string) => advance(ticket, { claim: true }),
 
     /**
      * Advance the queue head and every saved ticket. One ticket cannot stop another. A caller that has just
@@ -298,12 +357,39 @@ export function createEcvrfSettler({ store, chain, clock, limits, report, drill,
      */
     async recover() {
       try {
-        const found = await Promise.all((await chain.unclaimedRefunds()).map(advance));
+        const found = await Promise.all((await chain.unclaimedRefunds()).map((ticket) => advance(ticket)));
         return found.every(({ status }) => status !== 'unavailable');
       } catch (error) {
         report({ code: 'scan-unavailable', reason: failureReason(error) });
         return false;
       }
+    },
+
+    /** Recover missing jobs from finalized fixed SOL wins. Sending happens in the separate claim pass. */
+    async recoverWins(scan: () => Promise<string[]>) {
+      let tickets;
+      try {
+        tickets = await scan();
+      } catch (error) {
+        report({ code: 'scan-unavailable', reason: failureReason(error) });
+        return false;
+      }
+      let complete = true;
+      for (const ticket of tickets) {
+        try {
+          if (await store.load(ticket)) continue;
+          const found = await winnerChain.readPurchase(ticket);
+          if (found.state !== 'settled' || !('purchase' in found)) continue;
+          await store.save(
+            { ...newJob(found.purchase), outcome: 'settled', finished: true, claimState: 'pending' },
+            { recoveredWin: true },
+          );
+        } catch (error) {
+          report({ code: 'unavailable', ticket, reason: failureReason(error) });
+          complete = false;
+        }
+      }
+      return complete;
     },
 
     /** Clear the failure counts of a stopped ticket after an operator has fixed the cause. */
