@@ -5,6 +5,7 @@ import bs58 from 'bs58';
 import clusters from '../client/clusters.json';
 import { coversPriorityFee } from './guard';
 import { parseRpcEndpoint } from './rpc-endpoint';
+import type { Closing } from './store';
 
 /** Clusters on which a settlement must never be withheld on purpose. */
 const publicClusters = new Set([
@@ -93,6 +94,47 @@ function readPriorityFee(env: Settings) {
   // Reservations would otherwise accept purchases that the balance cannot carry to a refund.
   check('PRIORITY_FEE_MAX_LAMPORTS', () => require(!fee.unitPrice || coversPriorityFee(fee.maxLamports)));
   return fee;
+}
+
+/**
+ * Which tickets to close, and where everyone can read the published proofs. A wrong value only turns the
+ * returns off. It must not stop purchases, so it is no issue of `readConfig`.
+ */
+export function readClosing(env: Settings) {
+  const issues: string[] = [];
+  function optional<T>(setting: string, fallback: T, read: () => T): T {
+    try {
+      return read();
+    } catch {
+      issues.push(setting);
+      return fallback;
+    }
+  }
+  const proofUrl = optional('PROOF_PUBLIC_URL', null, () => {
+    const value = (env.PROOF_PUBLIC_URL ?? '').trim();
+    if (!value) return null;
+    const url = new URL(value);
+    require(url.protocol === 'https:' || isLocal(value));
+    require(!url.username && !url.password && !url.search && !url.hash);
+    return value.replace(/\/*$/, '/');
+  });
+  const closing = optional<Closing>('CLOSE_TICKETS', { mode: 'off' }, () => {
+    const mode = (env.CLOSE_TICKETS ?? '').trim() || 'off';
+    require(mode === 'off' || mode === 'allowlist' || mode === 'all');
+    // Nothing is closed before everyone can read its proof.
+    require(mode === 'off' || proofUrl);
+    return mode === 'allowlist' ? { mode, purchases: [] } : { mode };
+  });
+  if (closing.mode !== 'allowlist') return { closing, proofUrl, issues };
+  return {
+    closing: optional<Closing>('CLOSE_TICKET_PURCHASES', { mode: 'off' }, () => {
+      const purchases = (env.CLOSE_TICKET_PURCHASES ?? '').split(/[\s,]+/).filter(Boolean);
+      require(purchases.length && purchases.every((signature) => bs58.decode(signature).length === 64));
+      return { mode: 'allowlist', purchases };
+    }),
+    proofUrl,
+    issues,
+  };
 }
 
 /**

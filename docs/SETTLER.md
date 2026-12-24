@@ -1,6 +1,6 @@
 # Settlement worker
 
-`luster-settler` settles fixed-pool purchases paid in SOL and sends the principal of finalized wins to the treasury recorded in each ticket. Web reserves each purchase through a Service Binding before it signs the quote. The worker has no route, no `workers.dev` address and no preview URL. [File map](STRUCTURE.md#fixed-pool-settlement-off-chain)
+`luster-settler` settles fixed-pool purchases paid in SOL and sends the principal of finalized wins to the treasury recorded in each ticket. It publishes a proof of every finished draw. After [the program update of LUS-162](#turn-on-the-returns) it also closes the two accounts of each purchase, which [returns their storage deposit to the buyer](#returned-deposits). Web reserves each purchase through a Service Binding before it signs the quote. The worker has no route, no `workers.dev` address and no preview URL. [File map](STRUCTURE.md#fixed-pool-settlement-off-chain)
 
 Everyone can request a quote, so unused reservations must not close the pool. [What reservations hold back](#what-reservations-hold-back) lists the limits that remain.
 
@@ -112,13 +112,18 @@ Variables in [settler/wrangler.jsonc](../settler/wrangler.jsonc):
 | `PRIORITY_FEE_MAX_LAMPORTS`                                  | Required, now 0. Limit for one transaction.                                                                                |
 | `PRIORITY_FEE_DAILY_LAMPORTS`                                | Required, now 0. Limit for one UTC day. After it, transactions go out without a priority fee.                              |
 | `RESUME_STOP`, `MANUAL_STOP`, `REFUND_DRILL`, `PROVER_CHECK` | Described below. Empty means off.                                                                                          |
+| `PROOF_PUBLIC_URL` | The address of web in front of the key `ecvrf-proofs/…`: `https://testnet.luster.finance/`. While it is empty, the worker saves the proofs of new draws and publishes none. |
+| `CLOSE_TICKETS` | `off`, `allowlist` or `all`. Empty means `off`. [Order of the switch](#turn-on-the-returns) |
+| `CLOSE_TICKET_PURCHASES` | For `allowlist`: the signatures of the purchases to close, separated by spaces or commas. |
 
-A wrong setting is logged as `invalid-setting` with its name, and reservations are refused. What happens to accepted purchases depends on the setting:
+A wrong value in one of the last three only turns the returns off, and `invalid-setting` names it. `CLOSE_TICKETS` other than `off` is also wrong without a `PROOF_PUBLIC_URL`. Purchases, settlements and refunds continue.
+
+Any other wrong setting is logged as `invalid-setting` with its name, and reservations are refused. What happens to accepted purchases depends on the setting:
 
 | Wrong setting                                                     | Accepted purchases                                        |
 | ----------------------------------------------------------------- | --------------------------------------------------------- |
 | `SETTLER_FEE_PAYER_KEY`, `SOLANA_RPC_URLS`, `SOLANA_GENESIS_HASH` | Nothing is sent until it is fixed.                        |
-| Any other one, also a typo in `MANUAL_STOP` or `REFUND_DRILL`     | Refunded and claimed after the deadline, and not settled. |
+| Any other one of those, also a typo in `MANUAL_STOP` or `REFUND_DRILL`     | Refunded and claimed after the deadline, and not settled. |
 
 ### RPC URLs
 
@@ -132,7 +137,7 @@ The URL of every request can appear in Cloudflare's logs and traces. `redact_que
 
 QuickNode is the only supported provider with its key in the path. The check does not recognize every key, such as one with fewer than eight characters. Use a different host for every URL. A second URL of the same host is reported as a fault of `CHECK_RPC_URLS`.
 
-The worker shares its QuickNode account with web. Both stop when the free period ends, so replace the RPC before that. To change it, run `W secret put SOLANA_RPC_URLS` and enter the new URL at the prompt. Accepted purchases continue without a gap. For another provider, also change its name in `RPC_NAMES` and run `W deploy`, or the public records keep the old name. Then confirm that `status` answers `open`.
+The worker shares its QuickNode account with web. Both stop when the free period ends, so replace the RPC before that. To change it, run `W secret put SOLANA_RPC_URLS` and enter the new URL at the prompt. Accepted purchases continue without a gap. For another provider, also change its name in `RPC_NAMES` and run `W deploy --no-experimental-provision`, or the public records keep the old name. Then confirm that `status` answers `open`.
 
 Requests fail on a redirect, so a key never reaches another host. This needs the `fetch_redirect_error` flag until the compatibility date is 2026-12-22 or later.
 
@@ -140,7 +145,7 @@ Requests fail on a redirect, so a key never reaches another host. This needs the
 
 Every request counts for its RPC, also after a 429 or a timeout, and the count survives a restart. New reservations stop when fewer than [the required requests](#what-reservations-hold-back) are left. Accepted purchases continue past the limit. The pool opens again at midnight UTC, unless a numbered stop is active. The count belongs to the name in `RPC_NAMES`, so a new name starts at 0 on the same day.
 
-To change the limit, edit `RPC_DAILY_REQUESTS` and run `W deploy`. Below 2,750 the pool still opens, with room for fewer reservations at once. Below 200 it never opens.
+To change the limit, edit `RPC_DAILY_REQUESTS` and run `W deploy --no-experimental-provision`. Below 2,750 the pool still opens, with room for fewer reservations at once. Below 200 it never opens.
 
 | Use                                                                         | Requests to the settling RPC                                                                                                                                                                                                                                                                                                  |
 | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -193,6 +198,59 @@ With nine unpaid wins at the start, the 24-hour model gives:
 On a full day nothing is paid, and the wins wait. They are paid in the order of their purchases once a day has room. Without room, or when the RPC fails, the worker looks again after five minutes. A win that cannot be read waits by itself for five minutes, then twice as long each time, up to 90 minutes. The wins whose last read did not fail go first, so each one that cannot be read holds them back by five minutes at first, and 18 of them by 90. With too little balance, or when the RPC refuses the scan, it looks again after an hour. A claim that fails is logged as `failed` and tried again after 10 seconds, then after twice the time, up to six hours. It never stops the pool. When the oldest win has waited for more than 48 hours, `winner-claims-overdue` with `count` and `oldestAt` appears once a UTC day. Anyone can send `ClaimPayment` by hand meanwhile.
 
 **A refund that the buyer's account refuses.** An empty account cannot receive a principal below the rent-exempt minimum. If a claim fails with `InsufficientFundsForRent` and the error names the buyer's account, the worker logs `refund-claim-deferred` and tries again every 90 minutes. It counts no failure and adds no `limit` stop. The `refunded` stop of the refund itself stays as before. `RESUME_STOP` ends it, and the refund keeps waiting without another stop. If the error names another account or none, it counts as a failure as before. The limit of 180 requests does not apply to refunds. While the RPC fails, the same waits of five to 90 minutes apply, so two hours without the RPC cost at most 55 requests for each refund.
+
+#### Returned deposits
+
+Each purchase leaves two accounts, the ticket and the proof record. `close_ecvrf_ticket` closes both and sends their rent to the buyer on the ticket. The worker does this for fixed-pool SOL purchases while `CLOSE_TICKETS` allows it, in this order:
+
+1. When a draw is final, the worker saves its proof. The proof holds everything that [`verifyEcvrfProof`](../client/gacha.mts) needs without the two accounts.
+2. It writes the proof to the bucket `luster-ecvrf-proofs`, under `ecvrf-proofs/<genesis hash>/<program>/<ticket>/<purchase signature>.json`.
+3. It reads `PROOF_PUBLIC_URL` + that key without credentials, as a buyer does. Only status 200 with `application/json` and the same bytes counts. The page of a site without this route has status 200 too, and does not count.
+4. Only then does it close the ticket, and claims it in the same transaction if nobody has. Up to seven tickets share one transaction.
+
+The program closes a ticket more than 256 slots after its deadline and after the expiry in its ID. Tickets from before the program update of LUS-162 have a random ID, which is no time. The worker then waits for the slots only.
+
+**Requests of the day.** Returns have 400 requests a UTC day of their own, on top of the 10,000 of `RPC_DAILY_REQUESTS`. While `CLOSE_TICKETS` is `off`, their share is 0 and the total stays 10,000. Neither side can use the requests of the other. A return only makes the worker read the balance again before and after its send, for the next `status` or reservation. Those reads, at most two for each return, count among the 10,000: up to 96 a day with 48 returns. After the 400, `return-limit` appears once, purchases, settlements and refunds continue as before, and the returns go on after midnight UTC with the oldest ticket. The value is `RETURN_REQUESTS_PER_DAY` in [settler/guard.ts](../settler/guard.ts).
+
+| Return | Requests |
+| --- | --- |
+| A win, alone in its transaction | 6: both accounts with the clock, balance, genesis hash, blockhash, send, and the accounts again. The genesis hash is read once after each start of the worker, so a later return needs 5 |
+| A win that was claimed before, or a refund | 5 or 6 |
+| Up to seven tickets in one transaction | 5 or 6 in total |
+| The worker looked before the ticket could be closed | 1 more for each look |
+| Closed by somebody else | 1 |
+| The transaction was lost once | 11 |
+| A draw without a saved proof, whose signatures are saved | 3 more |
+| A draw without a saved proof or signature | 5 more, and up to 20 for each day of the search |
+| Scan for claimed tickets that no saved state knows | 1 a day |
+
+**Early looks.** The worker expects 260 ms per slot. On Devnet a slot took about 0.24 seconds on 2026-12-23, so the first look is in time. With slower slots, or a clock of the chain that falls behind, it looks too early and again after the remaining time, but not before 15 seconds have passed. The return is then up to 15 seconds later. Up to 370 ms per slot this is at most two looks, so a return needs at most 8 requests, and 48 returns with the scan at most 385 of the 400. At 400 ms it is 8 as well, or 9 when the proof was read within 45 slots of the purchase. From 450 ms it is 9, and at 500 ms up to 10. 48 returns could then need more than 400, and the last ones wait for the next UTC day. These numbers are calculated for quotes of 90 seconds and a clock that loses up to a quarter of the time. [ecvrf-returner.test.ts](../scripts/ecvrf-returner.test.ts) runs 250, 270 and 400 ms and both kinds of late clocks.
+
+[returns.test.ts](../settler/returns.test.ts) counts them against a chain without the real program. `bash scripts/measure-returns.sh` counts a win, a claimed win, a win that somebody else closed and a refund with the real program on a local validator, and explains each early look. The 24-hour model in [reservation-budget.test.ts](../settler/reservation-budget.test.ts) accepts the same purchases with and without returns. With 48 purchases and 11 old tickets, the returns use 340 requests on an evenly spread day and 293 when the purchases come within an hour.
+
+At 30 credits for each request, 10,400 requests a day are 9.4 million of the 10 million credits in 30 days, by calculation. That includes the balance reads above. Web shares the rest.
+
+**Balance.** The fee of a return is paid only if [the required balance](#what-reservations-hold-back) for the present reservations and unfinished tickets remains, with the fees of sent claims. It is compared again right before the send. With too little, the worker looks again after an hour. A return that also claims costs 5,000 lamports, as much as the claim that it replaces. The return of a refund costs 5,000 more.
+
+**Who claims.** While a ticket is covered by the returns, its claim and close share one transaction, and [the winners' claims](#winner-proceeds) leave it alone. They keep every other win: all of them with `off`, and those outside the list with `allowlist`. The two never run at the same time. A refund is still claimed at once and closed later. A refund that [the buyer's account refuses](#winner-proceeds) is paid together with the deposit.
+
+**Failures.** None of them stops the pool.
+
+| What happens | What the worker does |
+| --- | --- |
+| The proof is not stored, not readable or different | `proof-unavailable` with the `reason` `store`, `read` or `different`. It tries again after 15 seconds, and later after up to five minutes. Nothing is closed, and the proceeds of a win go out by themselves. After ten minutes, `proofs-overdue` with `count`, `oldestAt` and the oldest `ticket` appears once. A restart does not start the ten minutes again. |
+| The record in `ecvrf-checks/` is not published, or not even written | `check-unavailable` with the reason. The return waits for the record. After ten minutes, `proofs-overdue` appears in the same way, and the proceeds of a win go out by themselves. |
+| A shared transaction fails | `return-split`. Each ticket is then sent by itself. |
+| A return fails | `return-failed` with the ticket and the reason. It is repeated after one minute, then after twice the time, up to six hours. |
+| A return that also claims fails twice | `return-claims-alone`. Lost transactions do not count here. The winners' claims take over the claim, and the return follows as a close. |
+| The transaction is lost | It expires, and another one follows after one minute, then after twice the time, up to six hours, but not later than the next midnight UTC. A new day thus starts with the oldest tickets. |
+| `CloseNotReady` | The look at the chain was early. It is no failure, and the same tickets are sent again after 15 seconds, also in a shared transaction. The third time in a row, a shared transaction is split with `return-split`, so that one ticket cannot hold back the others. A single ticket then waits like a lost transaction, so that it cannot use up the requests of the day. |
+| Somebody else claims or closes first | The accounts show it. The return ends or becomes a close. `returned` appears for every closed ticket. Its `sent` is the transaction that the worker sent, or null. If somebody else was faster by a moment, the ticket was closed by their transaction and not by `sent`. Look at the ticket in the explorer to know. |
+| The history of a draw is gone | The worker reads it four times, so that one outage of the RPC cannot end a return: again after one minute, then on the next UTC day, but at least six hours later, and on the day after that. Meanwhile everything else goes on. After the fourth read, `history-unavailable` with the ticket. No proof can be made, so the worker never closes this ticket. If it is closed already, its work ends. |
+| The history of a draw is too long | Others can add transactions to a ticket. After 20 requests the search pauses until the next UTC day. It saves the last transaction that it read and the signatures of the draw that it passed, and continues with the older ones, whatever the others name. If such a search ends without the purchase or its outcome, the RPC may have missed them on an earlier day, so the next search starts again from the newest transaction. From the second day on, `history-search-paused` with `days` appears. This never counts as a missing history. |
+| A ticket could be closed for more than a day | `returns-overdue` with `count`, `oldestAt` and the oldest `ticket`, once a UTC day. |
+
+**By hand.** Anyone can claim and close, and pays only the fee. The recipients are fixed by the ticket. First check that the public proof of the ticket opens at its address, because the close removes the accounts. Then send one transaction with `claimTicketInstruction(connection, ticket)`, if the ticket is not claimed, and `closeEcvrfTicketInstruction(connection, ticket, buyer)`, both from [client/gacha.mts](../client/gacha.mts). The worker sees the result by itself. For a `different` proof, compare the public file with `readEcvrfProof` first and ask the owner. The lock keeps the file as it is.
 
 #### Unused reservations
 
@@ -308,6 +366,7 @@ The RPC account is a QuickNode trial with 10 million credits a month and 30 cred
 | `queue-unavailable` and `admission-unavailable` with a `reason`, without `request-limit` | The RPC refuses or fails. `status` answers `unavailable`.                                                                                                                                  |
 | `reservation-limit` | 30 new reservations in one minute. |
 | `watch-saving` with `reads` | [The share for unused reservations](#unused-reservations) is spent. It appears once a day. New purchases continue. Every day with this line has had at least 10 minutes of reservations. |
+| `return-limit` with `requests` and `limit` | [The requests for returns](#returned-deposits) are used up. It appears once a day. Purchases and refunds continue. |
 | `feed-open` | The feed watches the pool. |
 | `feed-lost` with a `reason` | The feed ended, and the pool is read every 15 seconds. `closed` and `silent` are normal now and then. `logs` means that others caused 20 MB of logs, and the feed continues without them. `rateLimit` and `transport` mean that the RPC refused the connection, `format` that its answer was unreadable, and `contradicted` that it was wrong. |
 
@@ -317,21 +376,24 @@ The `reason` is `rateLimit` for a 429, and `transport` for a 403, a timeout or a
 
 Run every command from the repository root with a Wrangler login for the right account. `W` stands for `bunx wrangler --config settler/wrangler.jsonc`. If the login has more than one Cloudflare account, set `CLOUDFLARE_ACCOUNT_ID` first.
 
-`D` stands for `W deploy --durable-objects-code-update-mode immediate`. Use it to stop, to resume, for the drill and to replace the running version. After a plain `W deploy`, a running Durable Object can keep its old code and settings [for up to 300 seconds](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/) and accept reservations meanwhile. With `D`, the new version answered 7.3, about 13, 18.9 and 27.9 seconds after the start of four deployments on 2026-12-23. It can take longer. Until then the old one answers and accepts reservations. Unfinished purchases continue from the storage. Each deployment needs the option again.
+**Every deployment needs `--no-experimental-provision`.** Without it, Wrangler creates a bucket of [settler/wrangler.jsonc](../settler/wrangler.jsonc) that does not exist, and that one has no lock. With it, the deployment fails instead. The option is hidden in the help of Wrangler 4.172.1. Before every deployment, `bunx wrangler r2 bucket list` shows `luster-ecvrf-checks` and `luster-ecvrf-proofs`, and `bunx wrangler r2 bucket lock list <bucket>` shows the prefix `ecvrf-checks/` or `ecvrf-proofs/` without an end. If one is missing, do not deploy.
+
+`D` stands for `W deploy --no-experimental-provision --durable-objects-code-update-mode immediate`. Use it to stop, to resume, for the drill and to replace the running version. After a `W deploy --no-experimental-provision` without the second option, a running Durable Object can keep its old code and settings [for up to 300 seconds](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/) and accept reservations meanwhile. With `D`, the new version answered 7.3, about 13, 18.9 and 27.9 seconds after the start of four deployments on 2026-12-23. It can take longer. Until then the old one answers and accepts reservations. Unfinished purchases continue from the storage. Each deployment needs both options again.
 
 | Step                                        | Command                                                                                                                                                                                                                | It worked when                                                                                                                                                                                                                                                             |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1. Create the bucket for the public files   | `bunx wrangler r2 bucket create luster-ecvrf-checks`                                                                                                                                                                   | `bunx wrangler r2 bucket list` shows it.                                                                                                                                                                                                                                   |
 | 2. Lock the records against changes         | `bunx wrangler r2 bucket lock add luster-ecvrf-checks records ecvrf-checks/ --retention-indefinite`                                                                                                                    | `bunx wrangler r2 bucket lock list luster-ecvrf-checks` shows the prefix `ecvrf-checks/`. Leave `settler-state/` unlocked, because the worker replaces that file.                                                                                                          |
 | 3. Prove the lock                           | Run `echo 1 \| bunx wrangler r2 object put luster-ecvrf-checks/ecvrf-checks/lock-test --pipe --remote` twice                                                                                                           | The first write succeeds and the second one fails. The test file stays, because the lock also prevents its deletion.                                                                                                                                                       |
-| 4. Deploy without secrets                   | `W deploy`                                                                                                                                                                                                             | The output lists the cron trigger and no URL. The log then shows `invalid-setting`.                                                                                                                                                                                        |
+| The same for the proofs | Repeat steps 1 to 3 with `bunx wrangler r2 bucket create luster-ecvrf-proofs`, `bunx wrangler r2 bucket lock add luster-ecvrf-proofs proofs ecvrf-proofs/ --retention-indefinite` and the test key `luster-ecvrf-proofs/ecvrf-proofs/lock-test` | As in steps 1 to 3. The whole prefix is locked. Web serves this bucket, so nothing else may be stored in it. |
+| 4. Deploy without secrets                   | `W deploy --no-experimental-provision`                                                                                                                                                                                                             | The output lists the cron trigger and no URL. The log then shows `invalid-setting`.                                                                                                                                                                                        |
 | 5. Generate and store both keys             | `bun scripts/settler-secrets.ts ECVRF_PROVER_SEED SETTLER_FEE_PAYER_KEY`                                                                                                                                               | It prints one line per secret with its name and public key. Keep both lines. It checks the Devnet genesis hash first and changes nothing if a secret already exists.                                                                                                       |
 | 6. Test the log redaction                   | `W secret put SOLANA_RPC_URLS`, and enter a URL of the chosen provider with a made-up key                                                                                                                              | The made-up key appears neither in the logs nor in the traces of the Cloudflare dashboard after the next cron run.                                                                                                                                                         |
 | 7. Store the real RPC URL                   | Run `W secret delete SOLANA_RPC_URLS`. Then run `bun <path to this repository>/scripts/settler-secrets.ts SOLANA_RPC_URLS` in the web checkout whose settings contain `RPC_URL` and `QUICKNODE_API_KEY`.               | It prints `Devnet genesis hash: yes` and `SOLANA_RPC_URLS stored`. It shows neither value, and changes nothing if the secret exists or the answer is `no`.                                                                                                                 |
-| 8. Prove the stored seed                    | Set `PROVER_CHECK` to a new number and run `W deploy`. Then pass the three values of the log line `prover-check` to `bun scripts/verify-prover-check.ts <public key> <number> <proof>`.                                | It prints the public key of step 5.                                                                                                                                                                                                                                        |
+| 8. Prove the stored seed                    | Set `PROVER_CHECK` to a new number and run `W deploy --no-experimental-provision`. Then pass the three values of the log line `prover-check` to `bun scripts/verify-prover-check.ts <public key> <number> <proof>`.                                | It prints the public key of step 5.                                                                                                                                                                                                                                        |
 | 9. Write the values to register             | Set `ECVRF_DEPLOYMENT_ID` and `ECVRF_PUBLIC_KEY`, and commit them                                                                                                                                                      | The enrollment script compares both with this file.                                                                                                                                                                                                                        |
 | 10. Register them with the pool             | `bun scripts/enroll-ecvrf.ts <deployment ID> <public key> <number> <proof>`, as in [the deployment guide](LUS-97-devnet-deployment.md)                                                                                 | The transaction is final. **It cannot be repeated or undone.**                                                                                                                                                                                                             |
-| 11. Fill in the rest and fund the fee payer | Set `SETTLER_FEE_PAYER_ADDRESS` and the remaining variables, send the approved amount to that address, and run `W deploy`                                                                                              | `invalid-setting` no longer appears, and `status` answers `open`.                                                                                                                                                                                                          |
+| 11. Fill in the rest and fund the fee payer | Set `SETTLER_FEE_PAYER_ADDRESS` and the remaining variables, send the approved amount to that address, and run `W deploy --no-experimental-provision`                                                                                              | `invalid-setting` no longer appears, and `status` answers `open`.                                                                                                                                                                                                          |
 | 12. Check the reads of the RPC              | Run `bun <path to this repository>/scripts/verify-rpc-history.ts` in the web checkout of step 7. It tries every RPC method that the worker reads with, and finds the transaction that created the pool in the history. | It prints `yes` for all 13 methods. Run it before step 10 and again before step 13, and stop at a `no`. Then check [the feed](#check-the-feed) in the same way. It never calls `sendTransaction`, so the first test purchase is the first proof that the RPC sends.                                                                |
 | 13. Make five test purchases                | Buy one draw at a time. For each, subtract the slot of the purchase from the slot of its settlement. Subtract nothing for the finality wait.                                                                           | All five are settled, and each total is at most 48. If one is 49 to 72, do not open reservations to buyers, and decide with the owner first. From 73, or after a refund at the deadline, the worker stops by itself. The local measurement cannot show how Devnet behaves. |
 | 14. Measure the CPU time                    | See below                                                                                                                                                                                                              | Both values stay well below the limit.                                                                                                                                                                                                                                     |
@@ -342,7 +404,7 @@ A cron change reaches every location within 15 minutes, and the cron runs every 
 
 ## Replace the running version
 
-This version replaces the one of `caef77b`, `dfed09c` or `e60998a` on the same storage. Wins that they settled without a claim are queued at the first start, and their settlements and records are not repeated. Secrets, the registration and the balance stay. Do this before everyone can request a quote, and [check the feed](#check-the-feed) before step 3.
+This version replaces the one of `caef77b`, `dfed09c`, `e60998a` or `02e960e` on the same storage. Wins that they settled without a claim are queued at the first start, and their settlements and records are not repeated. Secrets, the registration and the balance stay. Do this before everyone can request a quote, and [check the feed](#check-the-feed) before step 3.
 
 1. Check [settler/wrangler.jsonc](../settler/wrangler.jsonc) in the checkout that you deploy from. A deployment replaces every setting of the running worker with this file.
    - `ECVRF_DEPLOYMENT_ID`, `ECVRF_PUBLIC_KEY` and `SETTLER_FEE_PAYER_ADDRESS` are not empty, and equal the registered values and the address of the fee payer. **With an empty value the worker refuses reservations, and purchases that were already accepted are refunded instead of settled.**
@@ -354,7 +416,39 @@ This version replaces the one of `caef77b`, `dfed09c` or `e60998a` on the same s
 6. Check the feed once. Keep one reservation open without buying, with a new quote every 100 seconds. With `h` hours since midnight UTC, `watch-saving` appears after about (200 + 120 × `h`) ÷ 18 minutes, so shortly after midnight UTC it is about 11 minutes. `feed-open` follows within ten seconds. If `feed-lost` with `transport` follows instead, the pool still works, with the limits of [the rows without a feed](#unused-reservations). Then make one purchase. It is settled within 48 slots.
 7. Confirm one claim, not before [the time that the requests of the day allow](#winner-proceeds): 6:21 UTC (15:21 JST) at the earliest, 8:48 UTC (17:48 JST) after 1,000 requests, 11:14 UTC (20:14 JST) after 2,000. Until then an unpaid win is no fault. From then on the oldest win is paid first, and its finalized ticket shows `claimed`. If the day has no room, look again on the next one. `winner-claims-overdue` reports a win that has waited for more than 48 hours.
 
-**To go back,** run `D` from the checkout of the version before, with its own `settler/wrangler.jsonc` and the present values. The new version only adds the columns `claim_state`, `claim_at`, `claim_since`, `claim_fee` and `claim_failures` to `jobs`, and entries to `numbers`. The older ones ignore both. Open purchases, reservations, stops and the count of the day continue. The version before sends no winner's claim, and it tries a waiting refund again as an ordinary claim. When this version returns, it queues the wins that were settled meanwhile. A payment that is final stays final.
+**To go back,** run `D` from the checkout of the version before, with its own `settler/wrangler.jsonc` and the present values. The new version only adds the columns `claim_state`, `claim_at`, `claim_since`, `claim_fee` and `claim_failures` to `jobs`, and entries to `numbers`. It also adds the table `returns`. The older ones ignore all of them. Open purchases, reservations, stops and the count of the day continue. `02e960e` continues the winners' claims. An older version sends none, and it tries a waiting refund again as an ordinary claim. When this version returns, it queues the wins that were settled meanwhile. A payment that is final stays final. Draws that finished meanwhile get their proofs, too.
+
+**Never go back to a version without the returns after the first ticket was closed.** It cannot read a closed ticket, and stops accepting purchases. Turn the returns off with `CLOSE_TICKETS` instead.
+
+## Turn on the returns
+
+The order matters: a proof must be public before its ticket is closed, and the program must know `close_ecvrf_ticket`. Each deployment needs the approval of the owner.
+
+**1. `off`, before the program update.**
+
+1. Create and lock `luster-ecvrf-proofs`, as in [the first deployment](#first-deployment), and confirm both buckets and both locks.
+2. Deploy web with its route `/ecvrf-proofs/…`. An unknown key must answer 404, and not a page with status 200: `curl -si https://testnet.luster.finance/ecvrf-proofs/unknown.json | head -1`.
+3. Count the old tickets whose signatures the worker did not save. In the web checkout whose settings contain `RPC_URL` and `QUICKNODE_API_KEY`, run `bun <path to this repository>/scripts/check-old-proofs.ts <SETTLER_FEE_PAYER_ADDRESS>`. It reads only. Each line names a ticket.
+   - `signatures saved: no` means that another sender settled or refunded it, so the worker must search its history. The last line has the sum as `searched`. If the worker once lost its storage, it searches for the tickets from before that time as well, whatever this column says.
+   - `proof: over the limit` means that the search needs more than one day, and `proof: no` that the RPC did not return the history. Run it again after a `no`, because a failed request looks the same. Do not continue with a lasting `no` before the owner has decided.
+4. Run `D`. `PROOF_PUBLIC_URL` is set in [settler/wrangler.jsonc](../settler/wrangler.jsonc), so every deployment from there publishes proofs, and steps 1 to 3 come first. Leave `CLOSE_TICKETS` at `off`.
+5. **First check that the worker reaches web.** Both are in the same Cloudflare zone, and this was never tried in a deployment. Make one purchase. Within ten minutes, the log must show no `proof-unavailable` with its ticket, and `curl` must return its proof. If `curl` returns the file and the log shows the `reason` `read`, the worker cannot reach web. Empty `PROOF_PUBLIC_URL`, run `D`, commit the empty value and stop here.
+6. The old draws get their proofs one after another, from the requests that [the winners' claims](#winner-proceeds) may use, so late in the UTC day. Continue when each ticket of step 3 has its public proof.
+
+The total of the day stays 10,000 requests, and nothing is closed.
+
+**2. `allowlist`, after the program update.** Do this in the same release as the update.
+
+1. Set `CLOSE_TICKETS` to `allowlist` and `CLOSE_TICKET_PURCHASES` to the signatures of the test purchases, and run `D`. The log shows no `invalid-setting`. From now on, up to 10,400 requests a day are possible.
+2. For each named purchase, the log shows `returned` with the ticket and, as `sent`, the transaction. Compare that transaction in the explorer: both accounts are closed, and the buyer received the lamports of both.
+3. Check that the proof of each closed ticket still opens, and that every other ticket is still open.
+
+**3. `all`.**
+
+1. Run `check-old-proofs.ts` again as in stage 1, and open the public proof of each ticket that it names. **Continue only when every existing ticket has its public proof and no win waits for its claim:** each finalized win shows `claimed`. The day may leave no room for all claims, so look again on the next one. A win without its proof would be claimed by itself first, and its return would cost a second fee.
+2. Set `CLOSE_TICKETS` to `all`, empty `CLOSE_TICKET_PURCHASES` and run `D`. The oldest tickets go first, up to seven in one transaction. After a day, the log shows no `returns-overdue`.
+
+**To stop the returns,** set `CLOSE_TICKETS` to `off` and run `D`. A transaction that was already sent can still land. The worker follows it to its end with a few requests of the returns' own share, so on that day the total can be slightly above 10,000. It sends nothing again, and the winners' claims take over the wins. A version that starts with `off` and nothing sent uses none of that share. A closed ticket stays closed.
 
 #### Check the feed
 
@@ -369,7 +463,7 @@ A stop refuses new reservations and survives restarts. Purchases that were alrea
 **To stop reservations now:**
 
 1. Stop the quotes of web first, as in [web's guide](https://github.com/luster-finance/web/blob/40123c1fa9b8d04da57bd2c09fcb2770d2e5d2a9/docs/DEPLOYMENT.md#見積もりを急いで止める). It switches all traffic to a version without quotes that was uploaded in advance, which took 8.9 seconds in one measurement on 2026-12-23. If that version is missing, do not build one, and continue with step 2 at once. Open quotes stay valid for up to 90 seconds. Do not wait for them.
-2. Set `MANUAL_STOP` to `1` and run `D`, which is `bunx wrangler --config settler/wrangler.jsonc deploy --durable-objects-code-update-mode immediate`. The old version accepts reservations until [the new one answers](#first-deployment), which took up to 27.9 seconds. Without the option, this can take up to 300 seconds.
+2. Set `MANUAL_STOP` to `1` and run `D`, which is `bunx wrangler --config settler/wrangler.jsonc deploy --no-experimental-provision --durable-objects-code-update-mode immediate`. The old version accepts reservations until [the new one answers](#first-deployment), which took up to 27.9 seconds. Without the last option, this can take up to 300 seconds.
 3. Do not consider the pool stopped until `status` answers `stopped`. Read it with `curl https://testnet.luster.finance/api/gacha/status`. If the pool was already stopped for another reason, this answer does not show that the manual stop arrived. Look for `manual-stop` in the log or for `manualStopSince` in the state file instead.
 
 During a manual stop, deploy only from a file in which `MANUAL_STOP` is `1`. It is empty in `main`, so a deployment from there opens reservations again.
@@ -443,7 +537,7 @@ Nobody holds a copy of the fee payer key either. The worker cannot show or expor
 2. Wait until no accepted purchase is open. The queue of the pool has no pending ticket, and the last record is published. After a loss, refund and claim them from another wallet instead.
 3. Run `W secret delete SETTLER_FEE_PAYER_KEY`. `W secret list` no longer shows it.
 4. Run `bun scripts/settler-secrets.ts SETTLER_FEE_PAYER_KEY`. It prints the new address.
-5. Set `SETTLER_FEE_PAYER_ADDRESS` to it, fund it and run `W deploy`. `invalid-setting` no longer appears.
+5. Set `SETTLER_FEE_PAYER_ADDRESS` to it, fund it and run `W deploy --no-experimental-provision`. `invalid-setting` no longer appears.
 6. Empty `MANUAL_STOP` and run `D`. `status` answers `open`.
 
 **Replace the RPC key.** Create a new one at the provider, run `W secret put SOLANA_RPC_URLS` and revoke the old one.
@@ -452,7 +546,7 @@ The settlement of a purchase must happen within 96 slots, so a purchase that is 
 
 ## Checks
 
-`bun run test:settler` runs the bundled worker in `workerd` with a stand-in for web and for the RPC. It carries the recorded purchase through a settlement, through a refund drill and through the feed, and covers the alarm, a restart that keeps the storage, the conditional R2 write and the log lines. `scripts/wrangler-local.sh` keeps Wrangler's files inside `.demo/`. After a change to `settler/wrangler.jsonc`, run `bun run generate:settler-types`.
+`bun run test:settler` runs the bundled worker in `workerd` with a stand-in for web and for the RPC. It carries the recorded purchase through a settlement, through a refund drill, through a return and through the feed, and covers the alarm, a restart that keeps the storage, the conditional R2 write and the log lines. `scripts/wrangler-local.sh` keeps Wrangler's files inside `.demo/`. After a change to `settler/wrangler.jsonc`, run `bun run generate:settler-types`.
 
 ### Slots from purchase to settlement
 

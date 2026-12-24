@@ -1,7 +1,8 @@
 import { findEcvrfSlotHash, gachaProgram, type EcvrfAdmission } from '../client/gacha.mjs';
 import { decodeQuote } from '../client/payments.mjs';
-import type { SettlementJob } from './ecvrf-settlement';
-import { failureReason, type Clock } from './ecvrf-settler';
+import type { Purchase, SettlementJob } from './ecvrf-settlement';
+import type { SavedProof } from './ecvrf-proofs';
+import { failureReason, RpcFailure, type Clock } from './ecvrf-settler';
 
 /** SlotHashes keeps the accepted slot for at least this many slots. */
 const READABLE_SLOTS = 512;
@@ -39,7 +40,14 @@ export type ProgramChange = {
 export interface CheckChain {
   sources: readonly { name: string; read(): Promise<{ contextSlot: number; data: Uint8Array }> }[];
   finalizedSlot(): Promise<number>;
-  readOutcome(ticket: string): Promise<{ outcome: DrawOutcome; admission: EcvrfAdmission }>;
+  /** The proof is null when the draw could be read but its transactions do not prove it yet. */
+  readRecord(
+    ticket: string,
+    /** The saved signature of the purchase, if there is one. The proof must name it. */
+    purchase?: string,
+  ): Promise<{ outcome: DrawOutcome; admission: EcvrfAdmission; proof: SavedProof | null }>;
+  /** Whether both accounts of the ticket are closed. */
+  readTicket(purchase: Purchase): Promise<{ state: string }>;
   /** Null fields when the RPC no longer has the block. */
   readAdmissionBlock(slot: number): Promise<{ time: number | null; leader: string | null }>;
   readPrograms(): Promise<ProgramsView>;
@@ -55,6 +63,8 @@ export interface CheckStore {
   /** Keep the first reading of each source. */
   addReading(ticket: string, reading: SlotHashReading): Promise<void>;
   loadDraft(ticket: string): Promise<string | null>;
+  /** Keep the proof of a finished draw until its public file was read back. */
+  saveProof(ticket: string, proof: SavedProof): Promise<void>;
   /** Keep the first draft, so a restart publishes the same bytes. */
   saveDraft(ticket: string, body: string): Promise<void>;
   /** Create the public file only if the key is absent, and compare the bodies otherwise. Never overwrite. */
@@ -65,6 +75,8 @@ export interface CheckStore {
 export type CheckEvent =
   | { code: 'slot-hash-unreadable'; ticket: string; source: string; reason: string }
   | { code: 'slot-hash-mismatch' | 'program-changed' | 'record-conflict'; ticket: string }
+  /** The ticket is closed and the RPC no longer has its transactions, so there will be no record. */
+  | { code: 'history-unavailable'; ticket: string }
   | { code: 'check-unavailable'; ticket: string; reason: string };
 
 type CheckInput = {
@@ -194,14 +206,20 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
     }
   }
 
-  async function draft(ticket: string, { purchase, drill }: SettlementJob, readings: SlotHashReading[]) {
+  async function draft(
+    ticket: string,
+    { purchase, drill, admission: saved }: SettlementJob,
+    readings: SlotHashReading[],
+  ) {
     const { acceptedSlot } = purchase;
-    const [{ outcome, admission }, programs, block, programHistory] = await Promise.all([
-      chain.readOutcome(ticket),
+    const [{ outcome, admission, proof }, programs, block, programHistory] = await Promise.all([
+      chain.readRecord(ticket, saved?.signature),
       chain.readPrograms(),
       chain.readAdmissionBlock(acceptedSlot),
       chain.readProgramHistory(acceptedSlot).catch(() => null),
     ]);
+    // The record is published after its draft, and nothing is closed before both.
+    if (proof) await store.saveProof(ticket, proof);
     const built = ecvrfCheckRecord({
       genesisHash,
       admission,
@@ -260,10 +278,21 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
     await store.markPublished(ticket);
   }
 
+  /** Somebody closed the ticket before its record was made, and its history is gone too. */
+  async function isLost(ticket: string, error: unknown) {
+    if (!(error instanceof RpcFailure) || error.reason !== 'history') return false;
+    const job = await store.loadJob(ticket);
+    return !!job && (await chain.readTicket(job.purchase)).state === 'closed';
+  }
+
   async function check(ticket: string) {
     try {
       await run(ticket);
     } catch (error) {
+      if (await isLost(ticket, error).catch(() => false)) {
+        report({ code: 'history-unavailable', ticket });
+        return store.markPublished(ticket);
+      }
       report({ code: 'check-unavailable', ticket, reason: failureReason(error) });
     }
   }

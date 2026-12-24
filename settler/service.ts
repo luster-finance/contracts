@@ -1,13 +1,15 @@
 import type { DrawOutcome } from '../scripts/ecvrf-check';
-import type { Purchase } from '../scripts/ecvrf-settlement';
+import { CLOSE_GRACE_SLOTS, type Purchase } from '../scripts/ecvrf-settlement';
 import {
   failureReason,
+  RpcFailure,
   type Clock,
   type PurchaseView,
   type SettlementProgress,
 } from '../scripts/ecvrf-settler';
 import { createEcvrfWatch, type Alarm } from '../scripts/ecvrf-watch';
 import type { SettlerApi, Stop } from './api';
+import type { ProofFailure } from './checks';
 import { LAG_MS, PURCHASE_LAG_MS, type FeedState, type PoolFeed } from './feed';
 import {
   admissionAge,
@@ -17,6 +19,9 @@ import {
   PASS_SECONDS,
   requiredBalance,
   RESERVATIONS_PER_MINUTE,
+  RETURN_REQUESTS_PER_DAY,
+  RETURN_REQUESTS_PER_PASS,
+  returnRequestsFit,
   UNWATCHED_GAP_MS,
   validReservation,
   WATCHED_GAP_MS,
@@ -24,7 +29,7 @@ import {
   WINNER_REQUESTS_PER_PASS,
   watchOnSchedule,
 } from './guard';
-import type { PoolStore, StopIncident } from './store';
+import { PUBLISH_OVERDUE_MS, type PoolStore, type StopIncident } from './store';
 
 const INTERVAL_MS = PASS_SECONDS * 1_000;
 /**
@@ -62,6 +67,14 @@ const CLAIM_LONG_RETRY_MS = 60 * 60_000;
 const UNREAD_CLAIM_WAIT = { first: CLAIM_RETRY_MS, longest: 90 * 60_000 };
 /** Only lost storage hides an unpaid win from the saved claims, and that also loses the time of the scan. */
 const WINNER_SCAN_INTERVAL = 24 * 60 * 60;
+/** Until returns are tried again after the RPC refused a request because of its rate. */
+const RETURN_LIMITED_MS = 15_000;
+/** A return usually ends two minutes after the purchase. */
+const RETURNS_OVERDUE_MS = DAY_MS;
+/** The program closes a fixed ticket this many slots after its purchase, so an earlier look proves nothing. */
+const CLOSABLE_SLOTS = 96 + CLOSE_GRACE_SLOTS;
+/** Waits between two tries to publish a proof. */
+const PROOF_WAIT = { first: 15_000, longest: 5 * 60_000 };
 
 /** Budgets start again at midnight UTC. */
 export const utcDay = (now: number) => Math.floor(now / DAY_MS);
@@ -77,6 +90,12 @@ export type ServiceEvent =
   | { code: 'low-balance'; balance: number; required: number }
   | { code: 'balance-warning'; balance: number }
   | { code: 'winner-claims-overdue'; count: number; oldestAt: number }
+  /** docs/SETTLER.md says how anyone closes a ticket by hand. `ticket` is the oldest one. */
+  | { code: 'returns-overdue' | 'proofs-overdue'; count: number; oldestAt: number; ticket: string }
+  /** The day's requests for returns are used up. Purchases and refunds continue. */
+  | { code: 'return-limit'; requests: number; limit: number }
+  | { code: 'proof-unavailable'; ticket: string; reason: ProofFailure }
+  | { code: 'history-unavailable'; ticket: string }
   | { code: 'reservation-limit'; limit: number }
   /** From now on, unused reservations cause fewer reads, and the feed watches the pool. Once a day. */
   | { code: 'watch-saving'; reads: number }
@@ -103,13 +122,20 @@ export type StateFile = {
   writtenAt: number;
 };
 
+/** The budget of one pass of the returns. */
+export type ReturnRun = {
+  request(): void;
+  maySpend(balance: number): boolean;
+  invalidateBalance(): void;
+};
+
 export type WinnerRun = {
   request(): void;
   maySend(balance: number, signature?: string): boolean;
   invalidateBalance(): void;
 };
 
-class WinnerBudgetExhausted extends Error {}
+class BudgetExhausted extends Error {}
 
 type Ports = {
   pool: string;
@@ -125,8 +151,19 @@ type Ports = {
     advance(ticket: string, run: WinnerRun): Promise<SettlementProgress | undefined>;
     advanceRefund(ticket: string): Promise<SettlementProgress>;
     recover(run: WinnerRun): Promise<boolean>;
+    /** Make the proof of one old draw. Only while no return does it. */
+    prove?(run: WinnerRun): Promise<void>;
     feeLamports: number;
   };
+  /** Storage deposits. They have their own requests, and nothing else waits for them. */
+  returns?: {
+    /** Without it, only a transaction that was already sent is followed to its end. */
+    enabled: boolean;
+    advance(run: ReturnRun): Promise<void>;
+    recover(run: ReturnRun): Promise<void>;
+  };
+  /** Absent without a public address for the proofs. */
+  publishProof?(ticket: string, purchase: string, body: string): Promise<ProofFailure | null>;
   checkAll(): Promise<void>;
   chain: {
     /** Whether the RPC serves the configured cluster. */
@@ -183,7 +220,7 @@ const isUnread = (progress?: SettlementProgress) =>
   progress?.status === 'unavailable' || progress?.unread === true;
 
 export function createPoolService(ports: Ports) {
-  const { pool, store, clock, settler, chain, feed, config, report, claims } = ports;
+  const { pool, store, clock, settler, chain, feed, config, report, claims, returns } = ports;
   const seconds = () => Math.floor(clock.now() / 1_000);
   let targetAt = 0;
   let writing = false;
@@ -209,6 +246,8 @@ export function createPoolService(ports: Ports) {
   let settling = false;
   let claiming = false;
   let refunding = false;
+  let returning = false;
+  let publishing = false;
   let alarmWrites = Promise.resolve();
 
   function claimWakeAt() {
@@ -222,11 +261,58 @@ export function createPoolService(ports: Ports) {
       winners.oldest === null
         ? Infinity
         : Math.max(winners.oldest + 2 * DAY_MS + 1, (store.number('winnerBacklogDay') + 1) * DAY_MS);
+    const proof = provesOldDraws() ? (store.missingProofAt() ?? Infinity) : Infinity;
     return Math.min(
-      claiming || settling ? Infinity : Math.max(Math.min(winners.next ?? Infinity, scan), retry),
-      refunding ? Infinity : (refunds.next ?? Infinity),
+      claiming || returning || settling
+        ? Infinity
+        : Math.max(Math.min(winners.next ?? Infinity, proof, scan), retry),
+      refunding || returning ? Infinity : (refunds.next ?? Infinity),
       reportAt,
+      returnWakeAt(),
+      publishing || !ports.publishProof ? Infinity : (store.nextProofAt() ?? Infinity),
+      proofReportAt(),
     );
+  }
+
+  /** When to tell the operator about the oldest proof or record that is not public. Once for each outage. */
+  function proofReportAt() {
+    if (!ports.publishProof) return Infinity;
+    const { oldest } = store.unpublished(clock.now());
+    if (oldest === null || store.number('proofReportedSince') === oldest) return Infinity;
+    return oldest + PUBLISH_OVERDUE_MS;
+  }
+
+  function reportProofs() {
+    if (proofReportAt() > clock.now()) return;
+    const { n: count, oldest, ticket } = store.unpublished(clock.now());
+    store.setNumber('proofReportedSince', oldest!);
+    report({ code: 'proofs-overdue', count, oldestAt: oldest!, ticket: ticket! });
+  }
+
+  /** While returns are off, old draws get their proofs from the winners' share of the requests. */
+  const provesOldDraws = () => !!claims?.prove && !!ports.publishProof && !returns?.enabled;
+
+  function returnWakeAt() {
+    if (!returns || returning) return Infinity;
+    const due = nextReturnAt(clock.now());
+    // The end of each pass that holds the returns back sets the alarm again.
+    const busy = settling || claiming || refunding;
+    const retry = store.number('returnRetryAt');
+    if (!returns.enabled) return busy ? Infinity : Math.max(due, retry);
+    const oldest = store.oldestReturn();
+    const reportAt =
+      oldest === null
+        ? Infinity
+        : Math.max(oldest + RETURNS_OVERDUE_MS, (store.number('returnBacklogDay') + 1) * DAY_MS);
+    const scan = (store.number('returnScannedAt') + WINNER_SCAN_INTERVAL) * 1_000;
+    return Math.min(busy ? Infinity : Math.max(Math.min(due, scan), retry), reportAt);
+  }
+
+  /** When a pass of the returns has a transaction to follow or send, or a proof to make. */
+  function nextReturnAt(now: number) {
+    const at = store.returnWakeAt(now) ?? Infinity;
+    if (!returns?.enabled || store.returnInFlight()) return at;
+    return Math.min(at, store.missingProofAt() ?? Infinity);
   }
 
   function saveSettlementAlarm(at: number) {
@@ -434,13 +520,29 @@ export function createPoolService(ports: Ports) {
           );
       }
       for (const ticket of store.unsaved().filter((ticket) => !progress.has(ticket))) {
-        const { state } = await chain.readPurchase(ticket);
+        const view = await chain.readPurchase(ticket);
+        let { state } = view;
         if (state === 'pending') continue;
+        if (view.state === 'closed') {
+          if (view.slot <= store.unsavedSlot(ticket) + CLOSABLE_SLOTS) throw new RpcFailure('format');
+          state = (await closedOutcome(ticket))?.status ?? state;
+        }
         if (state === 'refunded') stop({ reason: 'refunded', ticket, slots: null });
         store.dropUnsaved(ticket);
       }
     } catch (error) {
       report({ code: 'outcome-unavailable', reason: failureReason(error) });
+    }
+  }
+
+  /** The outcome of a ticket that somebody closed, or null after reporting that the RPC no longer has it. */
+  async function closedOutcome(ticket: string) {
+    try {
+      return (await chain.readOutcome(ticket)).outcome;
+    } catch (error) {
+      if (!(error instanceof RpcFailure) || error.reason !== 'history') throw error;
+      report({ code: 'history-unavailable', ticket });
+      return null;
     }
   }
 
@@ -463,10 +565,23 @@ export function createPoolService(ports: Ports) {
         else store.markJudged(ticket);
         if (verdict === 'slow') report({ code: 'slow-settlement', ticket, slots });
       } catch (error) {
+        // A closed ticket was settled in time to be paid, and its slot is lost with the history.
+        if (error instanceof RpcFailure && error.reason === 'history' && (await isClosed(job.purchase))) {
+          report({ code: 'history-unavailable', ticket });
+          store.markJudged(ticket);
+          continue;
+        }
         report({ code: 'outcome-unavailable', reason: failureReason(error) });
       }
     }
   }
+
+  /** An RPC that has not seen the purchase yet has no accounts either. Only a later slot rules it out. */
+  const isClosed = ({ ticket, deadlineSlot }: Purchase) =>
+    chain.readPurchase(ticket).then(
+      (view) => view.state === 'closed' && view.slot > deadlineSlot + CLOSE_GRACE_SLOTS,
+      () => false,
+    );
 
   /** The state file may lag behind. A failed write is repeated on the next pass. */
   function flushState() {
@@ -519,6 +634,10 @@ export function createPoolService(ports: Ports) {
     unfinished: store.countUnfinished() + (claims ? store.countDeferredRefunds() : 0),
   });
 
+  /** Fees that a sent claim or return may still charge. */
+  const pendingFees = (ticket?: string) =>
+    (store.pendingWinnerFees(ticket) + Number(store.returnInFlight())) * (claims?.feeLamports ?? 0);
+
   function invalidateBalance() {
     balanceVersion++;
     balance = null;
@@ -539,7 +658,7 @@ export function createPoolService(ports: Ports) {
       report({ code: 'winner-claims-overdue', count: winner.n, oldestAt: winner.oldest });
     }
 
-    const refund = !refunding && store.nextDueClaim(now, 'deferred_zero_balance');
+    const refund = !refunding && !returning && store.nextDueClaim(now, 'deferred_zero_balance');
     if (refund) {
       refunding = true;
       ports.background(
@@ -558,12 +677,15 @@ export function createPoolService(ports: Ports) {
       );
     }
 
-    if (settling || claiming || now < store.number('winnerRetryAt')) return;
+    // Both could claim the same ticket.
+    advanceReturns();
+    if (settling || claiming || returning || now < store.number('winnerRetryAt')) return;
     const ticket = store.nextDueClaim(now, 'pending');
     const scan = seconds() >= store.number('winnerScannedAt') + WINNER_SCAN_INTERVAL;
-    if (!ticket && !scan) return;
+    const proof = !ticket && !scan && provesOldDraws() && (store.missingProofAt() ?? Infinity) <= now;
+    if (!ticket && !scan && !proof) return;
     const source = ports.sources[0];
-    let remaining = WINNER_REQUESTS_PER_PASS;
+    let remaining = proof ? RETURN_REQUESTS_PER_PASS : WINNER_REQUESTS_PER_PASS;
     let blocked = false;
     let retryMs = CLAIM_RETRY_MS;
     const fits = () =>
@@ -586,15 +708,14 @@ export function createPoolService(ports: Ports) {
       request() {
         if (!remaining || !fits()) {
           blocked = true;
-          throw new WinnerBudgetExhausted();
+          throw new BudgetExhausted();
         }
         remaining--;
         store.countWinnerRequest(source, day);
       },
       maySend(value, signature) {
         const critical = { ...openPurchases(), reservations: Infinity };
-        const fees = store.pendingWinnerFees(ticket) + 1;
-        const funded = value >= requiredBalance(critical) + fees * claims.feeLamports;
+        const funded = value >= requiredBalance(critical) + pendingFees(ticket) + claims.feeLamports;
         if (!funded) retryMs = CLAIM_LONG_RETRY_MS;
         // A purchase pass goes first, and it takes a moment.
         else if (settling) retryMs = CLAIM_INTERVAL_MS;
@@ -620,6 +741,8 @@ export function createPoolService(ports: Ports) {
             else store.delayClaim(ticket, clock.now() + CLAIM_INTERVAL_MS, { read: !unread });
             // An RPC that does not answer would otherwise use up the day's requests within minutes.
             blocked ||= unread;
+          } else if (proof) {
+            await claims.prove!(run);
           } else if (await claims.recover(run)) {
             store.setNumber('winnerScannedAt', seconds());
           } else {
@@ -629,11 +752,113 @@ export function createPoolService(ports: Ports) {
           }
         } catch (error) {
           blocked = true;
-          if (!(error instanceof WinnerBudgetExhausted))
+          if (!(error instanceof BudgetExhausted))
             report({ code: 'pass-failed', reason: failureReason(error) });
         } finally {
           if (blocked) retry();
           claiming = false;
+          await syncAlarm();
+        }
+      })(),
+    );
+  }
+
+  /** One pass of the returns. It starts only while no other pass could claim one of its tickets. */
+  function advanceReturns() {
+    if (!returns) return;
+    const now = clock.now();
+    const day = utcDay(now);
+    if (returns.enabled && store.number('returnBacklogDay') < day) {
+      const { n: count, oldest, ticket } = store.lateReturns(now - RETURNS_OVERDUE_MS);
+      if (count) {
+        store.setNumber('returnBacklogDay', day);
+        report({ code: 'returns-overdue', count, oldestAt: oldest!, ticket: ticket! });
+      }
+    }
+    if (settling || claiming || refunding || returning || now < store.number('returnRetryAt')) return;
+    const scan = returns.enabled && seconds() >= store.number('returnScannedAt') + WINNER_SCAN_INTERVAL;
+    const inFlight = store.returnInFlight();
+    const next = nextReturnAt(now);
+    if (next > now && !scan) return;
+    const retryAt = (at: number) => store.setNumber('returnRetryAt', at);
+    if (ports.limited()) return retryAt(now + RETURN_LIMITED_MS);
+    if (!returnRequestsFit(store.returnRequests(day), inFlight)) {
+      if (store.number('returnLimitDay') < day) {
+        store.setNumber('returnLimitDay', day);
+        report({
+          code: 'return-limit',
+          requests: store.returnRequests(day),
+          limit: RETURN_REQUESTS_PER_DAY,
+        });
+      }
+      return retryAt((day + 1) * DAY_MS);
+    }
+    let remaining = RETURN_REQUESTS_PER_PASS;
+    let retryMs = 0;
+    let blocked = false;
+    const run: ReturnRun = {
+      request() {
+        const today = utcDay(clock.now());
+        if (!remaining || store.returnRequests(today) >= RETURN_REQUESTS_PER_DAY) {
+          blocked = true;
+          throw new BudgetExhausted();
+        }
+        remaining--;
+        store.countReturnRequest(today);
+      },
+      maySpend(value) {
+        // The fee of this return, and those of sent claims. Its own saved transaction counts once.
+        const fees = store.pendingWinnerFees() + 1;
+        const funded = value >= requiredBalance(openPurchases()) + fees * claims!.feeLamports;
+        if (!funded) retryMs = CLAIM_LONG_RETRY_MS;
+        // Turned off, the lane only watches what was sent before.
+        return returns.enabled && funded;
+      },
+      invalidateBalance,
+    };
+    returning = true;
+    ports.background(
+      (async () => {
+        try {
+          if (next <= now) await returns.advance(run);
+          else {
+            await returns.recover(run);
+            store.setNumber('returnScannedAt', seconds());
+          }
+        } catch (error) {
+          retryMs = CLAIM_RETRY_MS;
+          // The next pass finds out whether the day's requests are used up.
+          if (!blocked) report({ code: 'pass-failed', reason: failureReason(error) });
+        } finally {
+          if (retryMs) retryAt(clock.now() + retryMs);
+          returning = false;
+          await syncAlarm();
+        }
+      })(),
+    );
+  }
+
+  /** Publish saved proofs and read them back. Nothing is closed before that. It needs no RPC. */
+  function advanceProofs() {
+    const { publishProof } = ports;
+    if (!publishProof || publishing) return;
+    const due = store.dueProofs(clock.now());
+    if (!due.length) return;
+    publishing = true;
+    ports.background(
+      (async () => {
+        try {
+          for (const { ticket, purchase, body } of due) {
+            const reason = await publishProof(ticket, purchase, body);
+            if (!reason) {
+              store.markProofPublished(ticket);
+              continue;
+            }
+            store.failProof(ticket, clock.now(), PROOF_WAIT);
+            report({ code: 'proof-unavailable', ticket, reason });
+          }
+        } finally {
+          publishing = false;
           await syncAlarm();
         }
       })(),
@@ -677,8 +902,7 @@ export function createPoolService(ports: Ports) {
 
   /** A pool without enough balance opens again by itself, so it is not an incident. */
   function lowFunds(value: number, except?: string): Stop | null {
-    const required =
-      requiredBalance(openPurchases(except)) + (claims ? store.pendingWinnerFees() * claims.feeLamports : 0);
+    const required = requiredBalance(openPurchases(except)) + pendingFees();
     if (value >= required) {
       store.setNumber('fundsSince', 0);
       return null;
@@ -863,6 +1087,8 @@ export function createPoolService(ports: Ports) {
       const seen = feed.state();
       if (!accepted() && seen && hasNews(seen, poolReadAt)) await watch.soon();
       advanceClaims();
+      reportProofs();
+      advanceProofs();
       if (claims) await syncAlarm();
     },
     /** Restart a pool whose alarm or saved state was lost, and apply a new configuration. */
