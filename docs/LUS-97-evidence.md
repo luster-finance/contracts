@@ -136,13 +136,13 @@ At `43de8d9`, run `ANCHOR_PROVIDER_URL=http://127.0.0.1:19899 bun scripts/measur
 
 ## Reproduce the ECVRF SBF check
 
-Build the [isolated probe](../tests/fixtures/ecvrf-probe) using the repo's SBF platform tools. Start a test validator with distinct dummy program and payer addresses. The probe accepts the key, proof, output and input, and has no write authority.
+Use a checkout of [`1ca5f35`](https://github.com/luster-finance/contracts/tree/1ca5f35728da1359dc3e8b68c92a8a8bcf0b3ffc) for these steps. Build the [isolated probe](https://github.com/luster-finance/contracts/tree/1ca5f35728da1359dc3e8b68c92a8a8bcf0b3ffc/tests/fixtures/ecvrf-probe) with that checkout's SBF platform tools. Start a test validator with distinct dummy program and payer addresses. The probe accepts the key, proof, output and input, and has no write authority.
 
 1. Run `cargo build-sbf --arch v3 --tools-version v1.57 --manifest-path tests/fixtures/ecvrf-probe/Cargo.toml --sbf-out-dir "$scratch" -- --locked` with a temporary scratch directory outside the checkout.
 2. Start `solana-test-validator --bind-address 127.0.0.1 --rpc-port 24609 --gossip-port 24612 --faucet-port 24611 --dynamic-port-range 24613-24663 --ledger "$scratch/ledger" --bpf-program "$program" "$scratch/ecvrf_sbf_probe.so" --mint "$payer"` with the public dummy addresses.
 3. Run `ANCHOR_PROVIDER_URL=http://127.0.0.1:24609 bun scripts/verify-ecvrf-probe.ts "$payer_keyfile" "$program"` with the temporary payer keyfile. The script compares exact simulation errors for bad proof, output, key and input.
 
-At local slots 10–11 the checked-in probe accepted three RFC 9381 vectors and two synthetic ticket proofs in 10,234–10,599 CU and rejected 20 mutations. The independent `@collectorcrypt/ecvrf@0.1.1` implementation reproduced the proof bytes and output. The Gacha suite separately checks the verifier inside settlement and the resulting Core transfer. [RFC 9381 Appendix B.3, examples 16–18](https://www.rfc-editor.org/rfc/rfc9381.html#appendix-B.3)
+At local slots 10–11 the probe at `1ca5f35` accepted three RFC 9381 vectors and two synthetic ticket proofs in 10,234–10,599 CU and rejected 20 mutations. The independent `@collectorcrypt/ecvrf@0.1.1` implementation reproduced the proof bytes and output. The Gacha suite separately checks the verifier inside settlement and the resulting Core transfer. [RFC 9381 Appendix B.3, examples 16–18](https://www.rfc-editor.org/rfc/rfc9381.html#appendix-B.3)
 
 ## Linear acceptance coverage
 

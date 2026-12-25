@@ -10,7 +10,7 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 | `settler/` | Cloudflare Worker that settles fixed-pool purchases. [Operation and settings](SETTLER.md) |
 | `client/` | Public interfaces, generated ESM clients, IDLs, Anchor-generated Web types and cluster records. |
 | `scripts/` | TypeScript operator commands, client generation, and the local validator lifecycle. |
-| `tests/unit/`, `tests/integration/`, `tests/e2e/` | Offline SDK tests, Rust LiteSVM and gacha localnet transactions, live SDK builder checks, and TypeScript marketplace localnet transactions. [Commands and coverage by instruction](CONTRACT-TESTS.md) |
+| `tests/unit/`, `tests/integration/`, `tests/e2e/` | Offline SDK tests with [RFC 9381 vectors](../tests/fixtures/ecvrf-rfc9381-appendix-b3.json), Rust LiteSVM and gacha localnet transactions, live SDK builder checks, and TypeScript marketplace localnet transactions. [Commands and coverage by instruction](CONTRACT-TESTS.md) |
 
 Fixed and weighted draws both use the [ECVRF purchase route](LUS-97-design.md) in [ecvrf.rs](../programs/gacha/src/ecvrf.rs). The [reference prover](../scripts/ecvrf-prover.ts) consumes finalized admissions and waits for the bank hash of the admission slot. The [settlement modules](#fixed-pool-settlement-off-chain) deliver, refund and claim fixed purchases paid in SOL. The indexer projects the versioned purchase and delivery proof.
 

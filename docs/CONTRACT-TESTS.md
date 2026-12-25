@@ -62,7 +62,7 @@ Before scoped checks, pre-push ran `just verify` for every row. Pre-commit runs 
 | Programs, root Cargo manifest or lockfile | `cargo test --workspace --locked` | Keep the Rust tests for payment rounding and selection before pushing program changes. |
 | `Anchor.toml` or `programs/gacha/src/lib.rs` | Script tests and `cargo test --workspace --locked` | `set-gacha-program.test.ts` also reads both files. |
 | `tests/fixtures/ecvrf-invalid-points.rs` | `cargo test --workspace --locked` | The Gacha program's tests include this file. CI also compiles it in the localnet test. |
-| Rust sources, manifests and lockfiles of `tests/fixtures/gacha-cpi` and `tests/fixtures/ecvrf-probe` | None | No quick local check reads these separate workspaces. CI builds `gacha-cpi` for the validator tests. Build `ecvrf-probe` by hand with the [SBF check](LUS-97-evidence.md#reproduce-the-ecvrf-sbf-check). |
+| Rust sources, manifests and lockfiles of `tests/fixtures/gacha-cpi` | None | No quick local check reads this separate workspace. CI builds it for the validator tests. |
 | Rust integration crate and its lockfile | `cargo fmt --check` in `tests/integration` | Use the Rust version pinned for this crate, as `just quality` does. CI builds the ELF and fixtures needed for LiteSVM. |
 | `package.json` or `bun.lock` | `bun install --frozen-lockfile --ignore-scripts`, then type checking, generated client comparison and offline TypeScript suites | Test the dependency versions in the pushed lockfile. |
 | Root TypeScript, Node.js or formatter configuration | Type checking, generated client comparison and offline TypeScript suites | The configuration can affect every TypeScript consumer. |
