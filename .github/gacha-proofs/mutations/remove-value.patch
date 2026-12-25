@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/machine.rs
++++ b/programs/gacha/src/machine.rs
+@@ -80,7 +80,7 @@
+             .checked_sub(1)
+             .ok_or(MachineError::Overflow)?;
+         self.total_value[i] = self.total_value[i]
+-            .checked_sub(prize.declared_value.into())
++            .checked_sub(prize.declared_value.saturating_sub(1).into())
+             .ok_or(MachineError::Overflow)?;
+         self.advance()
+     }

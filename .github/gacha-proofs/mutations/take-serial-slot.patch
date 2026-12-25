@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/settlement.rs
++++ b/programs/gacha/src/settlement.rs
+@@ -14,7 +14,7 @@
+     }
+ 
+     pub(super) fn take_serial(&mut self, serial: u8) {
+-        self.available &= !(1u128 << (serial - 1));
++        self.available &= !(1u128 << serial);
+         self.settled += 1;
+     }
+ }

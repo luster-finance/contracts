@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/settlement.rs
++++ b/programs/gacha/src/settlement.rs
+@@ -35,7 +35,7 @@
+         ticket.declared_value = prize.declared_value;
+         ticket.buyback_amount = ((u128::from(prize.declared_value)
+             * u128::from(self.policy.buyback_bps))
+-            / 10_000) as u64;
++            / 10_000) as u32 as u64;
+         ticket.buyback_until = slot.checked_add(216_000).ok_or(InventoryError::Overflow)?;
+         Ok(())
+     }

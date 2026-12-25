@@ -1,0 +1,15 @@
+--- a/programs/gacha/src/machine.rs
++++ b/programs/gacha/src/machine.rs
+@@ -56,10 +56,10 @@
+     }
+     pub fn insert(&mut self, tier: u8, position: u8, value: u64) -> Result<()> {
+         require!(
+-            usize::from(tier) < TIERS && position < POSITIONS && value > 0,
++            position < POSITIONS && value > 0,
+             MachineError::InvalidPrize
+         );
+-        let i = usize::from(tier);
++        let i = usize::from(tier) % TIERS;
+         let bit = 1u128 << position;
+         require!(self.available[i] & bit == 0, MachineError::InvalidPrize);
+         self.available[i] |= bit;

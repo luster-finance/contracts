@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/ecvrf.rs
++++ b/programs/gacha/src/ecvrf.rs
+@@ -418,7 +418,7 @@
+     t.randomness = a.record.key();
+     t.treasury = treasury;
+     t.deadline_slot = accepted_slot
+-        .checked_add(timeout)
++        .checked_add(timeout + 1)
+         .ok_or(InventoryError::Overflow)?;
+     t.state = TicketState::Pending;
+     let r = &mut a.record;

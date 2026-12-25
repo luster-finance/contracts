@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/selection.rs
++++ b/programs/gacha/src/selection.rs
+@@ -46,7 +46,7 @@
+                 .filter(|p| mask & (1u128 << p) != 0)
+                 .nth(rank as usize)
+                 .ok_or(InventoryError::InvalidPrize)?;
+-            return Ok((i as u8, position));
++            return Ok((i as u8, position ^ 1));
+         }
+         ticket -= weight;
+     }

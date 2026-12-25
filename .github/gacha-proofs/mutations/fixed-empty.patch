@@ -1,0 +1,13 @@
+--- a/programs/gacha/src/selection.rs
++++ b/programs/gacha/src/selection.rs
+@@ -8,7 +8,9 @@
+ // Reject the short prefix of the u32 domain, then map uniformly onto ascending live serials.
+ pub(super) fn fixed_serial(output: &[u8], mask: u128) -> Result<u8> {
+     let n = mask.count_ones();
+-    require!(n > 0, InventoryError::SoldOut);
++    if n == 0 {
++        return Ok(1);
++    }
+     let threshold = n.wrapping_neg() % n;
+     for round in 0u32.. {
+         let hash = hashv(&[b"luster-inventory/select", output, &round.to_le_bytes()]).to_bytes();

@@ -1,0 +1,13 @@
+--- a/programs/gacha/src/selection.rs
++++ b/programs/gacha/src/selection.rs
+@@ -36,7 +36,9 @@
+         .filter(|(_, mask)| *mask != 0)
+         .map(|(w, _)| u64::from(*w))
+         .sum();
+-    require!(total > 0, InventoryError::Empty);
++    if total == 0 {
++        return Ok((0, 0));
++    }
+     let mut ticket = sample(output, b"tier", total)?;
+     for (i, &mask) in available.iter().enumerate().filter(|(_, m)| **m != 0) {
+         let weight = u64::from(weights[i]);
