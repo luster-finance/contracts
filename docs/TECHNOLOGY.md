@@ -15,6 +15,8 @@ The inventory pool owns unsold Core assets and signs issuance and transfer. Weig
 
 Use Agave 4.4.2, SBF platform tools v1.57, Anchor CLI 1.2.2, Rust with rustfmt and Clippy, Bun 1.4.4, Node 24+ and just. `just quality` checks naming, formatting, lint, TypeScript, generated SDKs, the indexer and Rust. `just check` builds the three programs, compares their IDLs and types byte for byte, and runs the host, LiteSVM, Rust gacha localnet and marketplace localnet tests. `just verify` runs both. GitHub Actions runs its two halves at the same time: the job `program (host)` runs `just verify-host`, and `program (programs)` runs `just verify-programs`. The second job publishes the verification log with local transaction signatures and slots. See the [test commands and instruction matrix](CONTRACT-TESTS.md) to run each layer independently. The harness verifies the hash of the Metaplex Core binary and uses ephemeral local wallets.
 
+Kani 0.69.0 checks the selection, stock and payment rules of Gacha for every value within stated bounds. It runs only in the [Gacha proofs workflow](../.github/workflows/gacha-proofs.yml), for a pull request that is not a draft and for `main`, when a program or the proof setup changes. [Properties, limits and how to read a result](../.agents/skills/gacha-formal-verification/SKILL.md)
+
 Anchor writes binaries to `target/deploy`, IDLs to `target/idl` and TypeScript types to `target/types`. Commit the generated IDLs and types under `client/` after an ABI change. Run `bun run generate:clients` to refresh the distributed JavaScript.
 The Gacha build emits `gacha.so`, `gacha.json` and `gacha.ts` under those directories. Reproduce the IDL and address comparison with `bun test tests/unit/gacha-abi.test.ts`.
 

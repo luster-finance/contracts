@@ -6,6 +6,7 @@ The root Anchor and Cargo workspaces share one set of program manifests. Start w
 | --- | --- |
 | `programs/payments/` | Signed quote validation, SOL and SPL transfer, and configuration authority. |
 | `programs/gacha/` | Anchor crate `gacha`. Sealed inventory and FIFO settlement, plus weighted machines, registered Core prizes, ticket escrow and buyback. |
+| `programs/gacha/src/proofs/`, `.github/gacha-proofs/` | Kani harnesses, compiled only for `cfg(kani)`, and the scripts, mutations and certificate that CI uses to run them. [Coverage](../.agents/skills/gacha-formal-verification/SKILL.md#coverage) |
 | `programs/marketplace/` | Anchor Core marketplace. Fixed-price listings, funded item and collection offers, settlement and royalties. |
 | `settler/` | Cloudflare Worker that settles fixed-pool purchases. [Operation and settings](SETTLER.md) |
 | `client/` | Public interfaces, generated ESM clients, IDLs, Anchor-generated Web types and cluster records. |
