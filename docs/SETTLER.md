@@ -447,8 +447,8 @@ The total of the day stays 10,000 requests, and nothing is closed.
 
 1. Set `CLOSE_TICKETS` to `allowlist` and `CLOSE_TICKET_PURCHASES` to the signatures of the test purchases, and run `D`. The log shows no `invalid-setting`. From now on, up to 10,400 requests a day are possible.
 2. For each named purchase, the log shows `returned` with the ticket and, as `sent`, the transaction. Compare that transaction in the explorer: both accounts are closed, and the buyer received the lamports of both.
-3. Check that the proof of each closed ticket still opens, and that every other ticket is still open.
-4. Then purchases can resume for everyone, before stage 3. Keep `CLOSE_TICKETS` at `allowlist` and the signatures of the test purchases in `CLOSE_TICKET_PURCHASES` in every deployment until stage 3. An empty list is an `invalid-setting`: the returns are off, and the old draws get their proofs only from the requests that the winners' claims leave. During `allowlist` they come from the requests for returns. New draws are settled, refunded, claimed and proven as with `off`, and their tickets stay open until stage 3.
+3. Check that the proof of each closed ticket still opens, and that every other ticket is still open. One exception: a ticket whose refund waits because the buyer's account cannot receive it can be closed during `allowlist`, also when it is not in the list.
+4. Then purchases can resume for everyone, before stage 3. Keep `CLOSE_TICKETS` at `allowlist` and the signatures of the test purchases in `CLOSE_TICKET_PURCHASES` in every deployment until stage 3. An empty list is an `invalid-setting`: the returns are off, and the old draws get their proofs only from the requests that the winners' claims leave. During `allowlist` they come from the requests for returns. New draws are settled, refunded, claimed and proven as with `off`, and their tickets stay open until stage 3, with the exception in item 3.
 
 **3. `all`.**
 
@@ -470,16 +470,16 @@ A stop refuses new reservations and survives restarts. Purchases that were alrea
 **To stop reservations now:**
 
 1. Stop the quotes of web first, as in [web's guide](https://github.com/luster-finance/web/blob/40123c1fa9b8d04da57bd2c09fcb2770d2e5d2a9/docs/DEPLOYMENT.md#見積もりを急いで止める). It switches all traffic to a version without quotes that was uploaded in advance, which took 8.9 seconds in one measurement on 2026-12-23. If that version is missing, do not build one, and continue with step 2 at once. Open quotes stay valid for up to 90 seconds. Do not wait for them.
-2. Note the time with `date +%s`. Directly after that, set `MANUAL_STOP` to `1` and run `D`, which is `bunx wrangler --config settler/wrangler.jsonc deploy --no-experimental-provision --durable-objects-code-update-mode immediate`. The old version accepts reservations until [the new one answers](#first-deployment), which took up to 27.9 seconds. Without the last option, this can take up to 300 seconds.
+2. Note the time that `bun -e 'console.log(Date.parse((await fetch("https://testnet.luster.finance/api/gacha/status")).headers.get("date")) / 1000)'` prints. If it fails, do not repeat it, but note `date +%s` and compare the local clock with a correct one later. Directly after that, set `MANUAL_STOP` to `1` and run `D`, which is `bunx wrangler --config settler/wrangler.jsonc deploy --no-experimental-provision --durable-objects-code-update-mode immediate`. The old version accepts reservations until [the new one answers](#first-deployment), which took up to 27.9 seconds. Without the last option, this can take up to 300 seconds.
 3. Do not consider the pool stopped until `status` answers `stopped`. Read it with `curl https://testnet.luster.finance/api/gacha/status`. If the pool was already stopped for another reason, this answer does not show that the manual stop arrived. Confirm the manual stop itself instead.
 
-**To confirm the manual stop itself,** accept only a `manual-stop` in the log or a `manualStopSince` in the state file that is later than the time noted in step 2. Both are in the worker's own time, and `manualStopSince` is in Unix seconds. An older one belongs to an earlier stop. Then check that the log shows no `manual-stop-ended` after it. If a manual stop was already active before the deployment, the worker keeps its older time and logs nothing new, so nothing confirms this deployment.
+**To confirm the manual stop itself,** accept only a `manual-stop` in the log or a `manualStopSince` in the state file that is later than the time noted in step 2. All these times come from Cloudflare, so a wrong local clock does not matter, and `manualStopSince` is in Unix seconds. An older one belongs to an earlier stop. Then check that the log shows no `manual-stop-ended` after it. If a manual stop was already active before the deployment, the worker keeps its older time and logs nothing new, so nothing confirms this deployment.
 
 During a manual stop, deploy only from a file in which `MANUAL_STOP` is `1`. It is empty in `main`, so a deployment from there opens reservations again.
 
 **While web issues quotes to testers only,** the public `status` answers `stopped` to everyone else, whatever the worker does. It then proves neither a stop nor a resume. Confirm the manual stop itself as above. Confirm `open` as a tester: `curl -H "x-draw-buyer: <public address of the tester>" https://testnet.luster.finance/api/gacha/status`. The header changes the answer only after [web #125](https://github.com/luster-finance/web/pull/125) is released. An earlier web answers everyone the same.
 
-**To end the manual stop:** first empty `MANUAL_STOP` and run `D`. When `status` answers `open`, return web to its version with quotes, as in the same guide.
+**To end the manual stop:** first empty `MANUAL_STOP` and run `D`. When `status` answers `open`, return web to its version with quotes, as in the same guide. After the program update of LUS-162, return only to a version whose `QUOTE_REQUEST_ID` is `timed-only`, never to a tag noted before the update.
 
 Each incident has a number, a reason, a time and a ticket. All four appear in the log line `stopped` and in the state file.
 
