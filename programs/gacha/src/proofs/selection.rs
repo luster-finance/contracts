@@ -89,17 +89,6 @@ fn fixed_selects_occupied_serial() {
 
 static RANK: AtomicU8 = AtomicU8::new(0);
 
-/// The number of occupied slots below `slot`. `slots` is the size of the whole pool or tier.
-fn occupied_below(mask: u128, slot: u8, slots: u8) -> u8 {
-    let mut count = 0;
-    for i in 0..slots {
-        if i < slot && mask & (1u128 << i) != 0 {
-            count += 1;
-        }
-    }
-    count
-}
-
 fn digest_of_rank(_: &[&[u8]]) -> Hash {
     kani::assume(DIGESTS.fetch_add(1, Relaxed) == 0);
     let mut digest = [0; 32];
@@ -107,29 +96,80 @@ fn digest_of_rank(_: &[&[u8]]) -> Hash {
     Hash::new_from_array(digest)
 }
 
-// Each rank below the stock is the number of occupied slots below exactly one occupied slot. So
-// this harness covers every rank that a draw can have, and it shows that each rank has a serial.
+fn serial_of_rank(mask: u128, rank: u8) -> Result<u8> {
+    DIGESTS.store(0, Relaxed);
+    RANK.store(rank, Relaxed);
+    let seed: [u8; 32] = kani::any();
+    fixed_serial(&seed, mask)
+}
+
+// The next three harnesses show that each rank below the stock has its own serial. Any stock comes
+// from the empty one in steps: move every serial up by one, then leave serial 1 free or fill it.
+// A free serial 1 changes no rank. A filled one takes rank 0 and raises the other ranks by one.
 #[kani::proof]
 #[kani::unwind(101)]
 #[kani::stub(solana_sha256_hasher::hashv, digest_of_rank)]
 #[kani::stub(u128::count_ones, stock_of_128)]
-fn fixed_finds_the_serial_of_each_rank() {
-    let seed: [u8; 32] = kani::any();
+fn fixed_gives_rank_zero_to_the_first_serial() {
     let mask: u128 = kani::any();
-    let serial: u8 = kani::any();
-    kani::assume(mask & !FULL == 0 && (1..=SIZE).contains(&serial));
-    kani::assume(mask & (1u128 << (serial - 1)) != 0);
-    RANK.store(occupied_below(mask, serial - 1, SIZE), Relaxed);
+    kani::assume(mask & !FULL == 0 && mask & 1 != 0);
     kani::assert(
-        fixed_serial(&seed, mask) == Ok(serial),
-        "fixed selection returns the serial of its rank",
+        serial_of_rank(mask, 0) == Ok(1),
+        "rank zero selects an occupied first serial",
     );
-    kani::cover!(serial == 1, "first rank");
-    kani::cover!(RANK.load(Relaxed) == SIZE - 1, "last rank of a full pool");
+    kani::cover!(mask == 1, "only the first serial");
+    kani::cover!(mask == FULL, "full pool");
+}
+
+/// Any stock that leaves the last serial free, so that every serial can move up by one.
+fn stock_below_last_serial() -> u128 {
+    let mask: u128 = kani::any();
+    kani::assume(mask & !(FULL >> 1) == 0);
+    mask
+}
+
+#[kani::proof]
+#[kani::unwind(101)]
+#[kani::stub(solana_sha256_hasher::hashv, digest_of_rank)]
+#[kani::stub(u128::count_ones, stock_of_128)]
+fn fixed_passes_a_free_first_serial() {
+    let mask = stock_below_last_serial();
+    let rank: u8 = kani::any();
+    kani::assume(rank < SIZE);
+    let before = serial_of_rank(mask, rank);
+    let after = serial_of_rank(mask << 1, rank);
+    if let Ok(serial) = before {
+        kani::assert(
+            after == Ok(serial + 1),
+            "a free first serial keeps each rank",
+        );
+        kani::cover!(serial == 1, "first serial moves up");
+        kani::cover!(rank == SIZE - 2, "last rank moves up");
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(101)]
+#[kani::stub(solana_sha256_hasher::hashv, digest_of_rank)]
+#[kani::stub(u128::count_ones, stock_of_128)]
+fn fixed_counts_an_occupied_first_serial() {
+    let mask = stock_below_last_serial();
+    let rank: u8 = kani::any();
+    kani::assume(rank > 0 && rank < SIZE);
+    let before = serial_of_rank(mask, rank - 1);
+    let after = serial_of_rank(mask << 1 | 1, rank);
+    if let Ok(serial) = before {
+        kani::assert(
+            after == Ok(serial + 1),
+            "an occupied first serial raises each rank by one",
+        );
+        kani::cover!(serial == 1, "first serial moves up");
+        kani::cover!(rank == SIZE - 1, "last rank of a full pool");
+    }
 }
 
 // All sixteen words of two digests, with the real count. The loop over the words uses the mask only
-// through its count and through the search that the two harnesses above cover for every mask. Only a
+// through its count and through the search that the harnesses above cover for every mask. Only a
 // stock of three rejects a word here, and the word is zero.
 #[kani::proof]
 #[kani::unwind(9)]
@@ -339,27 +379,70 @@ fn tier_or_rank(output: &[u8], domain: &[u8], n: u64) -> Result<u64> {
     }
 }
 
-// Each rank below the stock is the number of occupied positions below exactly one occupied position,
-// as in `fixed_finds_the_serial_of_each_rank`.
+fn position_of_rank(weights: &[u32; TIERS], mask: u128, rank: u8) -> Result<(u8, u8)> {
+    RANK.store(rank, Relaxed);
+    let seed: [u8; 32] = kani::any();
+    weighted_position(&seed, weights, &last_tier(mask))
+}
+
+fn weights_with_last_tier() -> [u32; TIERS] {
+    let weights: [u32; TIERS] = kani::any();
+    kani::assume(weights[TIERS - 1] != 0);
+    weights
+}
+
+// These three harnesses show that each rank below the stock has its own position, in the same steps
+// as the three harnesses for the serials.
 #[kani::proof]
 #[kani::unwind(129)]
 #[kani::stub(crate::selection::sample, tier_or_rank)]
-fn weighted_finds_the_position_of_each_rank() {
-    let seed: [u8; 32] = kani::any();
-    let weights: [u32; TIERS] = kani::any();
+fn weighted_gives_rank_zero_to_the_first_position() {
     let mask: u128 = kani::any();
-    let position: u8 = kani::any();
-    kani::assume(weights[TIERS - 1] != 0 && position < POSITIONS);
-    kani::assume(mask & (1u128 << position) != 0);
-    RANK.store(occupied_below(mask, position, POSITIONS), Relaxed);
-    let result = weighted_position(&seed, &weights, &last_tier(mask));
+    kani::assume(mask & 1 != 0);
     kani::assert(
-        result == Ok((TIERS as u8 - 1, position)),
-        "weighted selection returns the position of its rank",
+        position_of_rank(&weights_with_last_tier(), mask, 0) == Ok((TIERS as u8 - 1, 0)),
+        "rank zero selects an occupied first position",
     );
-    kani::cover!(position == 0, "first rank");
-    kani::cover!(
-        RANK.load(Relaxed) == POSITIONS - 1,
-        "last rank of a full tier"
-    );
+    kani::cover!(mask == 1, "only the first position");
+    kani::cover!(mask == u128::MAX, "full tier");
+}
+
+#[kani::proof]
+#[kani::unwind(129)]
+#[kani::stub(crate::selection::sample, tier_or_rank)]
+fn weighted_passes_a_free_first_position() {
+    let weights = weights_with_last_tier();
+    let mask = kani::any::<u128>() >> 1;
+    let rank: u8 = kani::any();
+    kani::assume(rank < POSITIONS);
+    let before = position_of_rank(&weights, mask, rank);
+    let after = position_of_rank(&weights, mask << 1, rank);
+    if let Ok((tier, position)) = before {
+        kani::assert(
+            after == Ok((tier, position + 1)),
+            "a free first position keeps each rank",
+        );
+        kani::cover!(position == 0, "first position moves up");
+        kani::cover!(rank == POSITIONS - 2, "last rank moves up");
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(129)]
+#[kani::stub(crate::selection::sample, tier_or_rank)]
+fn weighted_counts_an_occupied_first_position() {
+    let weights = weights_with_last_tier();
+    let mask = kani::any::<u128>() >> 1;
+    let rank: u8 = kani::any();
+    kani::assume(rank > 0 && rank < POSITIONS);
+    let before = position_of_rank(&weights, mask, rank - 1);
+    let after = position_of_rank(&weights, mask << 1 | 1, rank);
+    if let Ok((tier, position)) = before {
+        kani::assert(
+            after == Ok((tier, position + 1)),
+            "an occupied first position raises each rank by one",
+        );
+        kani::cover!(position == 0, "first position moves up");
+        kani::cover!(rank == POSITIONS - 1, "last rank of a full tier");
+    }
 }

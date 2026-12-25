@@ -21,7 +21,9 @@ remove-count	proofs::inventory::remove_takes_one_prize	remove subtracts one from
 remove-slot	proofs::inventory::remove_takes_one_prize	remove clears only the removed slot
 remove-version	proofs::inventory::remove_takes_one_prize	remove increments version|remove rejects an overflowing version
 remove-duplicate	proofs::inventory::remove_rejects_a_free_slot	remove rejects a free slot
-fixed-serial	proofs::selection::fixed_finds_the_serial_of_each_rank	fixed selection returns the serial of its rank
+fixed-range	proofs::selection::fixed_gives_rank_zero_to_the_first_serial	rank zero selects an occupied first serial
+fixed-range	proofs::selection::fixed_passes_a_free_first_serial	a free first serial keeps each rank
+fixed-range	proofs::selection::fixed_counts_an_occupied_first_serial	an occupied first serial raises each rank by one
 fixed-serial	proofs::selection::fixed_selection_reads_two_digests	fixed serial is in range|fixed serial is in stock
 fixed-retry	proofs::selection::fixed_selection_reads_two_digests	fixed selection returns a serial after accepting a digest
 buyback-value	proofs::inventory::record_win_amount	buyback amount is the rate rounded down
@@ -29,5 +31,7 @@ buyback-deadline	proofs::inventory::record_win_deadline	buyback deadline is exac
 weighted-sample	proofs::selection::weighted_selects_eligible_tier	weighted result requires an eligible tier
 weighted-tier	proofs::selection::weighted_selects_eligible_tier	weighted tier has stock
 weighted-zero-weight	proofs::selection::weighted_selects_eligible_tier	weighted tier has positive weight
-weighted-position	proofs::selection::weighted_finds_the_position_of_each_rank	weighted selection returns the position of its rank
+weighted-range	proofs::selection::weighted_passes_a_free_first_position	a free first position keeps each rank
+weighted-range	proofs::selection::weighted_counts_an_occupied_first_position	an occupied first position raises each rank by one
+weighted-range	proofs::selection::weighted_gives_rank_zero_to_the_first_position	rank zero selects an occupied first position
 ticket-deadline	proofs::admission::ticket_deadline_arithmetic	ticket deadline is exact|request rejects only overflowing deadlines before observation

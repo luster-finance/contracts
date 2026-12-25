@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/selection.rs
++++ b/programs/gacha/src/selection.rs
+@@ -15,7 +15,7 @@
+         for &bytes in hash.as_chunks::<4>().0 {
+             let value = u32::from_le_bytes(bytes);
+             if value >= threshold {
+-                return (1..=SIZE)
++                return (2..=SIZE)
+                     .filter(|i| mask & (1u128 << (i - 1)) != 0)
+                     .nth((value % n) as usize)
+                     .ok_or_else(|| error!(InventoryError::SoldOut));

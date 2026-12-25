@@ -8,8 +8,7 @@ on:
       - ".github/workflows/gacha-proofs.yml"
       - ".github/gacha-proofs/**"
   push:
-    # Remove the feature branch before the pull request opens, or each push runs twice.
-    branches: [main, feature/LUS-231-gacha-proofs]
+    branches: [main]
     paths:
       - "programs/**"
       - "Cargo.toml"
