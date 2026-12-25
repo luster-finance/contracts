@@ -47,6 +47,8 @@ import { marketplace, readCoin } from '../fixtures/web/contracts/marketplace';
 const url = process.env.ANCHOR_PROVIDER_URL!;
 assert.equal(new URL(url).hostname, '127.0.0.1');
 const c = new Connection(url, 'confirmed');
+// web3.js reuses a blockhash for 30 seconds, and with the short slots of this validator it expires sooner.
+Object.assign(c, { _disableBlockhashCaching: true });
 const genesis = Keypair.fromSecretKey(
   Uint8Array.from(JSON.parse(readFileSync(process.env.ANCHOR_WALLET!, 'utf8'))),
 );
