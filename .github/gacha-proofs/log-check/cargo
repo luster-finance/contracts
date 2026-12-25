@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Stands in for Kani in the run that checks the public log. It verifies nothing. The results are
+# made up from the share and the number of calls, and each output carries a marker to search for.
+set -euo pipefail
+marker=LOG-CHECK-MARKER-5b1e7c
+harness='' report=''
+while (( $# )); do
+  case $1 in
+    --harness) harness=$2; shift ;;
+    --export-json) report=$2; shift ;;
+  esac
+  shift
+done
+echo "$marker stdout $harness"
+echo "$marker stderr $harness" >&2
+echo "::error::$marker annotation $harness"
+[[ -z ${GITHUB_STEP_SUMMARY:-} ]] || echo "$marker summary" >>"$GITHUB_STEP_SUMMARY"
+
+counter="$RUNNER_TEMP/log-check-calls"
+calls=$(( $(cat "$counter" 2>/dev/null || echo 0) + 1 ))
+echo "$calls" >"$counter"
+wrong=$(( calls % 2 ))
+case $LOG_CHECK_SHARE in
+  1) wrong=0 ;;
+  3) (( ! wrong )) || sleep 60 ;;
+  4) if (( wrong )); then echo "error: $marker build"; exit 101; fi ;;
+esac
+
+# A mutated copy differs from the checkout. As expected means a failure there and a success here.
+verdict=SUCCESS
+diff -rq programs "$GITHUB_WORKSPACE/programs" >/dev/null || verdict=FAILURE
+if (( wrong )); then
+  if [[ $verdict == SUCCESS ]]; then verdict=FAILURE; else verdict=SUCCESS; fi
+fi
+jq -n --arg harness "$harness" --arg verdict "$verdict" --arg marker "$marker" --rawfile rows "$GITHUB_WORKSPACE/.github/gacha-proofs/mutations.tsv" '
+  {schema_version: "0.1.0", tools: {kani: "0.69.0"}, run_state: "COMPLETE", marker: $marker,
+   harnesses: [{name: $harness, outcome: {kind: "COMPLETED", verdict: $verdict},
+     checks: {success: 1}, covers: {total: 1, satisfied: ["cover.1"]},
+     failed_properties: (if $verdict == "SUCCESS" then [] else
+       [$rows | split("\n")[] | split("\t") | select(.[1] == $harness) | .[2] | split("|")[] |
+         {class: "assertion", status: "FAILURE", description: .}] end)}]}
+' >"$report"
+[[ $verdict == SUCCESS ]]
