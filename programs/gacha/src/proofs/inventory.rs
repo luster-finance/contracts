@@ -288,31 +288,60 @@ fn pending_ticket() -> Ticket {
     }
 }
 
+const BUYBACK_SLOTS: u128 = 216_000;
+
+// `inventory_round_trip` proves that `insert` turns an empty machine into this state.
+fn machine_with_one_prize(buyback_bps: u16, value: u64) -> Machine {
+    let mut machine = empty_machine(policy(buyback_bps), 1);
+    machine.available[0] = 1;
+    machine.remaining[0] = 1;
+    machine.total_value[0] = value.into();
+    machine
+}
+
+// `record_win_deadline` covers every slot. This harness leaves out only the slots for which
+// `record_win` fails, because the transaction then keeps no amount.
 #[kani::proof]
-fn record_win_arithmetic() {
+fn record_win_amount() {
     let value: u64 = kani::any();
     let bps: u16 = kani::any();
     let slot: u64 = kani::any();
     kani::assume(value > 0 && bps <= 10_000);
-    let mut machine = empty_machine(policy(bps), 0);
-    let prize = prize(0, 0, value);
-    machine.insert(prize.tier, prize.position, value).unwrap();
+    kani::assume(u128::from(slot) + BUYBACK_SLOTS <= u128::from(u64::MAX));
+    let mut machine = machine_with_one_prize(bps, value);
     let mut ticket = pending_ticket();
-    let result = machine.record_win(&mut ticket, &prize, slot);
+    let result = machine.record_win(&mut ticket, &prize(0, 0, value), slot);
+    kani::assert(result.is_ok(), "record win accepts the registered prize");
 
-    let deadline = u128::from(slot) + 216_000;
+    // A remainder from 0 through 9,999 means that the amount is the exact quotient rounded down.
+    // The amount is also at most the value, because amount * 10,000 <= value * bps <= value * 10,000.
+    let scaled = u128::from(value) * u128::from(bps);
+    let paid = u128::from(ticket.buyback_amount) * 10_000;
+    kani::assert(
+        paid <= scaled && scaled - paid < 10_000,
+        "buyback amount is the rate rounded down",
+    );
+    kani::cover!(
+        bps == 10_000 && ticket.buyback_amount == u64::MAX,
+        "maximum buyback amount"
+    );
+    kani::cover!(bps == 0, "zero buyback rate");
+    kani::cover!(value == 1 && bps == 9_999, "amount rounded down to zero");
+}
+
+#[kani::proof]
+fn record_win_deadline() {
+    let value: u64 = kani::any();
+    let bps: u16 = kani::any();
+    let slot: u64 = kani::any();
+    kani::assume(value > 0 && bps <= 10_000);
+    let mut machine = machine_with_one_prize(bps, value);
+    let mut ticket = pending_ticket();
+    let result = machine.record_win(&mut ticket, &prize(0, 0, value), slot);
+
+    let deadline = u128::from(slot) + BUYBACK_SLOTS;
     if deadline <= u128::from(u64::MAX) {
         kani::assert(result.is_ok(), "record win accepts representable deadline");
-        let amount = u128::from(ticket.buyback_amount);
-        let scaled = u128::from(value) * u128::from(bps);
-        kani::assert(
-            amount * 10_000 <= scaled && scaled < (amount + 1) * 10_000,
-            "buyback amount is the rate rounded down",
-        );
-        kani::assert(
-            ticket.buyback_amount <= value,
-            "buyback amount is within declared value",
-        );
         kani::assert(
             u128::from(ticket.buyback_until) == deadline,
             "buyback deadline is exact",
@@ -323,11 +352,6 @@ fn record_win_arithmetic() {
             "record win rejects overflowing deadline",
         );
     }
-    kani::cover!(
-        value == u64::MAX && bps == 10_000 && result.is_ok(),
-        "maximum buyback amount"
-    );
-    kani::cover!(bps == 0 && result.is_ok(), "zero buyback amount");
     kani::cover!(
         deadline == u128::from(u64::MAX) && result.is_ok(),
         "last representable buyback deadline"

@@ -22,6 +22,6 @@ remove-count	proofs::inventory::inventory_round_trip	remove subtracts one from s
 remove-slot	proofs::inventory::inventory_round_trip	remove clears only the removed slot
 remove-duplicate	proofs::inventory::inventory_round_trip	second remove rejects the same slot
 remove-version	proofs::inventory::inventory_round_trip	round trip increments version twice
-buyback-value	proofs::inventory::record_win_arithmetic	buyback amount is the rate rounded down
-buyback-deadline	proofs::inventory::record_win_arithmetic	buyback deadline is exact|record win rejects overflowing deadline
+buyback-value	proofs::inventory::record_win_amount	buyback amount is the rate rounded down
+buyback-deadline	proofs::inventory::record_win_deadline	buyback deadline is exact|record win rejects overflowing deadline
 ticket-deadline	proofs::admission::ticket_deadline_arithmetic	ticket deadline is exact|request rejects only overflowing deadlines before observation
