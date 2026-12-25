@@ -330,7 +330,7 @@ fn record_win_arithmetic() {
     kani::cover!(bps == 0 && result.is_ok(), "zero buyback amount");
     kani::cover!(
         deadline == u128::from(u64::MAX) && result.is_ok(),
-        "last representable buyback deadline",
+        "last representable buyback deadline"
     );
     kani::cover!(
         deadline > u128::from(u64::MAX) && result.is_err(),

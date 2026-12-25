@@ -181,11 +181,11 @@ fn weighted_selects_eligible_prize() {
         );
         kani::cover!(
             (0..TIERS).any(|i| weights[i] == 0 && available[i] != 0),
-            "stocked zero-weight tier",
+            "stocked zero-weight tier"
         );
         kani::cover!(
             (0..TIERS).any(|i| weights[i] != 0 && available[i] == 0),
-            "weighted empty tier",
+            "weighted empty tier"
         );
         kani::cover!(
             RETRIES.load(Relaxed) == 2,
