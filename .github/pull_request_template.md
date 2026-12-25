@@ -12,11 +12,8 @@
 
 ## Linked Issue
 
-<!-- Replace the placeholder with the full URL of the related issue. If there is no issue yet, create one first.
-Linear example: https://linear.app/luster-finance/issue/LUS-123
-GitHub example: https://github.com/luster-finance/contracts/issues/123 -->
-
-Fixes https://linear.app/luster-finance/issue/LUS-<number>
+<!-- Paste the full GitHub issue URL here, for example https://github.com/luster-finance/contracts/issues/123. If there is no issue yet, create one first.
+Use Closes <URL> if this PR finishes the issue, or Refs <URL> if work remains. -->
 
 ## Visual Proof
 
