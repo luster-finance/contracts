@@ -1,4 +1,4 @@
-// A new version starts on the storage that caef77b or dfed09c wrote, and could be replaced by them again.
+// A new version starts on the storage that an earlier one wrote, and could be replaced by it again.
 import { expect, test } from 'bun:test';
 import type { DrawOutcome } from '../scripts/ecvrf-check';
 import type { SettlementJob } from '../scripts/ecvrf-settlement';
@@ -70,7 +70,25 @@ const later = [
   `INSERT INTO numbers VALUES ('balanceValue', 10000000), ('balanceAt', ${now * 1_000 - 9_000}),
      ('balanceFinished', 0), ('readsFingerprint', 1), ('targetAt', ${now * 1_000 - 9_000})`,
 ];
-const versions = { caef77b: [], dfed09c: later };
+/** What e60998a adds. Its schema is that of dfed09c. */
+const shares = [
+  ...later,
+  `INSERT INTO numbers VALUES ('savingDay', ${utcDay(now * 1_000)}), ('watchReads:${utcDay(now * 1_000)}', 77),
+     ('logTraffic:${utcDay(now * 1_000)}', 5)`,
+];
+/** What 02e960e adds. */
+const claims = [
+  ...shares,
+  'ALTER TABLE jobs ADD COLUMN claim_state TEXT',
+  'ALTER TABLE jobs ADD COLUMN claim_at INTEGER',
+  'ALTER TABLE jobs ADD COLUMN claim_since INTEGER',
+  'ALTER TABLE jobs ADD COLUMN claim_fee TEXT',
+  'ALTER TABLE jobs ADD COLUMN claim_failures INTEGER NOT NULL DEFAULT 0',
+  `INSERT INTO numbers VALUES ('winnerScannedAt', ${now - 600}), ('claimScheduleReady', 1),
+     ('settlementWakeAt', ${(now + 3) * 1_000}), ('settlementWakeFor', ${(now + 90) * 1_000}),
+     ('winnerRequests:${utcDay(now * 1_000)}', 12)`,
+];
+const versions = { caef77b: [], dfed09c: later, e60998a: shares, '02e960e': claims };
 
 function previous(version: keyof typeof versions = 'dfed09c') {
   const host = openSqliteHost();
@@ -121,25 +139,28 @@ function start(host: ReturnType<typeof previous>, balance: number) {
 }
 const request = (requestId: string) => ({ pool: 'pool', requestId, expiresAt: now + 60 });
 
-test.each(['caef77b', 'dfed09c'] as const)('what %s saved continues', async (version) => {
-  const { store, alarm, service } = start(previous(version), 329_600 + 3 * 30_000);
-  expect(await store.settlement.unfinished()).toEqual([ticket]);
-  expect((await store.settlement.load(ticket)) as unknown).toEqual(job);
-  expect(await store.checks.unpublished()).toEqual([ticket]);
-  expect(await store.checks.readings(ticket)).toHaveLength(1);
-  expect(store.knowsDrill(1)).toBe(true);
-  expect(store.drillSlot(1)).toBeNull();
-  expect(store.requests('settle', utcDay(now * 1_000))).toBe(1_234);
-  await service.kick();
-  expect(alarm.at).toBe((now + 3) * 1_000);
-  // The old reservation keeps its later expiry, and it still counts next to the purchase and a new one.
-  expect(await service.reserve(request(reserved))).toEqual({ state: 'reserved', expiresAt: now + 90 });
-  expect((await service.reserve(request('b'.repeat(32)))).state).toBe('reserved');
-  expect((await service.reserve(request('c'.repeat(32)))).state).toBe('stopped');
-  // Incident numbers continue after the last one.
-  const next = store.addStop({ reason: 'late', ticket: 'new', slots: 73, now: 76 });
-  expect(next.number).toBe(78);
-});
+test.each(['caef77b', 'dfed09c', 'e60998a', '02e960e'] as const)(
+  'what %s saved continues',
+  async (version) => {
+    const { store, alarm, service } = start(previous(version), 329_600 + 3 * 30_000);
+    expect(await store.settlement.unfinished()).toEqual([ticket]);
+    expect((await store.settlement.load(ticket)) as unknown).toEqual(job);
+    expect(await store.checks.unpublished(Date.now())).toEqual([ticket]);
+    expect(await store.checks.readings(ticket)).toHaveLength(1);
+    expect(store.knowsDrill(1)).toBe(true);
+    expect(store.drillSlot(1)).toBeNull();
+    expect(store.requests('settle', utcDay(now * 1_000))).toBe(1_234);
+    await service.kick();
+    expect(alarm.at).toBe((now + 3) * 1_000);
+    // The old reservation keeps its later expiry, and it still counts next to the purchase and a new one.
+    expect(await service.reserve(request(reserved))).toEqual({ state: 'reserved', expiresAt: now + 90 });
+    expect((await service.reserve(request('b'.repeat(32)))).state).toBe('reserved');
+    expect((await service.reserve(request('c'.repeat(32)))).state).toBe('stopped');
+    // Incident numbers continue after the last one.
+    const next = store.addStop({ reason: 'late', ticket: 'new', slots: 73, now: 76 });
+    expect(next.number).toBe(78);
+  },
+);
 
 test('an active stop of the previous version stays until its own number resumes it', async () => {
   const host = previous();
@@ -173,8 +194,9 @@ test('the previous version could start again on the new storage', async () => {
   await service.reserve(request('b'.repeat(32)));
   await service.wake();
   const oldTables = tablesOf(previous());
+  const newTables = new Map(tablesOf(host));
   expect(
-    tablesOf(host).map(([name, columns], i) => [name, columns.slice(0, oldTables[i][1].length)] as const),
+    oldTables.map(([name, columns]) => [name, newTables.get(name)?.slice(0, columns.length)] as const),
   ).toEqual(oldTables);
   // The previous Worker saves with an explicit column list. It can still insert and update jobs.
   host.sql.exec(
@@ -265,6 +287,7 @@ test('a restart resumes only unpaid claims from old saves and a finalized scan',
     async readAdmission() {
       throw new Error('no settlement expected');
     },
+    readOutcome: async () => ({ outcome: { status: 'settled' } }),
     async readTicket({ ticket: id }) {
       return { slot, state: 'settled', claimed: paidTickets.has(id) };
     },
@@ -340,4 +363,183 @@ test('a restart resumes only unpaid claims from old saves and a finalized scan',
     ticket: winner,
   });
   expect(await final.settlement.load(ticket)).toEqual(job);
+});
+
+/** Finished tickets of the previous version: `settled` ones with a landed settlement, and a refund. */
+function finishedHost() {
+  const host = previous();
+  for (const [id, outcome] of [
+    ['old-win', 'settled'],
+    ['old-refund', 'refunded'],
+  ]) {
+    const saved = {
+      ...job,
+      ticket: id,
+      purchase: { ...job.purchase, ticket: id },
+      outcome,
+      finished: true,
+      attempt: null,
+    };
+    host.sql.exec(
+      'INSERT INTO jobs VALUES (?, 4, 1, ?, 0, 1, 1, 1000, NULL, ?)',
+      id,
+      outcome,
+      JSON.stringify(saved),
+    );
+  }
+  return host;
+}
+const everything = { mode: 'all' } as const;
+const proof = { purchase: 'bought', body: '{}', slot: 2_000 };
+const proofs = (host: ReturnType<typeof previous>) =>
+  host.sql.exec('SELECT ticket, proof_state, closed FROM returns ORDER BY ticket').toArray();
+
+test('finished tickets of the previous version get a proof first, and are returned only after it', async () => {
+  const host = finishedHost();
+  const store = createPoolStore(host, everything);
+  // The purchase that is still open is no part of it.
+  expect(proofs(host)).toEqual([
+    { ticket: 'old-refund', proof_state: 'missing', closed: 0 },
+    { ticket: 'old-win', proof_state: 'missing', closed: 0 },
+  ]);
+  const at = now * 1_000;
+  expect(store.returns.due(at)).toEqual([]);
+  expect(store.missingProofAt()).toBe(0);
+  await store.returns.saveProof('old-win', proof, at);
+  expect(store.returns.due(at)).toEqual([]);
+  store.markProofPublished('old-win');
+  expect(store.returns.due(at).map(({ purchase }) => purchase.ticket)).toEqual(['old-win']);
+});
+
+test('the migration to the returns can stop anywhere and run again, and the second start changes nothing', async () => {
+  const host = finishedHost();
+  const interrupted = (statement: string) => () =>
+    createPoolStore({
+      ...host,
+      sql: {
+        exec(query, ...bindings) {
+          if (query.trim().startsWith(statement)) throw new Error('interrupted');
+          return host.sql.exec(query, ...bindings);
+        },
+      },
+    });
+  expect(interrupted('CREATE TABLE IF NOT EXISTS returns')).toThrow('interrupted');
+  expect(interrupted('INSERT OR IGNORE INTO returns')).toThrow('interrupted');
+  const store = createPoolStore(host, everything);
+  await store.returns.saveProof('old-win', proof, now * 1_000);
+  const before = proofs(host);
+  createPoolStore(host, everything);
+  expect(proofs(host)).toEqual(before);
+});
+
+test('the previous version continues after returns were prepared, and what it finishes meanwhile gets a proof', async () => {
+  const host = finishedHost();
+  const store = createPoolStore(host);
+  await store.returns.saveProof('old-win', proof, now * 1_000);
+  store.markProofPublished('old-win');
+  // The previous version reads and writes only its own columns. It settles and publishes the open purchase.
+  const read = host.sql.exec('SELECT finished, outcome, published FROM jobs ORDER BY ticket').toArray();
+  expect(read).toHaveLength(3);
+  host.sql.exec(
+    "UPDATE jobs SET revision = 5, finished = 1, outcome = 'settled', judged = 1, published = 1, job = ? WHERE ticket = ?",
+    JSON.stringify({ ...job, revision: 5, outcome: 'settled', finished: true, attempt: null }),
+    ticket,
+  );
+  const again = createPoolStore(host, everything);
+  expect(proofs(host)).toContainEqual({ ticket, proof_state: 'missing', closed: 0 });
+  expect(proofs(host)).toContainEqual({ ticket: 'old-win', proof_state: 'published', closed: 0 });
+  expect(again.nextDueClaim(now * 1_000, 'pending')).not.toBe('old-win');
+});
+
+/** Finished draws as 02e960e saves them, in each state of a claim. */
+function claimsHost() {
+  const host = previous('02e960e');
+  const claim = { ...job.attempt, purpose: 'claim', signature: 'claim-1' };
+  for (const [id, outcome, finished, state, claimAt, fee, attempt] of [
+    ['paid', 'settled', 1, 'done', null, null, null],
+    ['waiting', 'settled', 1, 'pending', 0, null, null],
+    ['sent', 'settled', 1, 'pending', now * 1_000 + 9_000, 'claim-1', claim],
+    ['unpaid', 'refunded', 0, 'deferred_zero_balance', now * 1_000 + 9_000, null, null],
+    ['refunded', 'refunded', 1, 'done', null, null, null],
+  ] as const) {
+    const purchase = { ...job.purchase, ticket: id };
+    const saved = { ...job, ticket: id, purchase, outcome, finished: !!finished, attempt, claimState: state };
+    host.sql.exec(
+      `INSERT INTO jobs VALUES (?, 5, ?, ?, 0, 1, 1, 1000, NULL, ?, ?, ?, ?, ?, 0)`,
+      id,
+      finished,
+      outcome,
+      JSON.stringify(saved),
+      state,
+      claimAt,
+      state === 'pending' ? now * 1_000 - 60_000 : null,
+      fee,
+    );
+  }
+  return host;
+}
+const jobsOf = (host: ReturnType<typeof previous>) =>
+  host.sql.exec('SELECT * FROM jobs ORDER BY ticket').toArray();
+
+test('the claims of 02e960e continue as they were while returns are off', () => {
+  const host = claimsHost();
+  const before = jobsOf(host);
+  const store = createPoolStore(host);
+  // The migration itself changes no job, so 02e960e could continue at once.
+  expect(jobsOf(host)).toEqual(before);
+  const at = now * 1_000 + 10_000;
+  // The sent claim is followed first, and the refund has its own line.
+  expect(store.nextDueClaim(at, 'pending')).toBe('sent');
+  expect(store.claimQueue(at, 'pending').n).toBe(2);
+  expect(store.nextDueClaim(at, 'deferred_zero_balance')).toBe('unpaid');
+  expect(store.pendingWinnerFees()).toBe(1);
+  expect(store.number('winnerScannedAt')).toBe(now - 600);
+  expect(store.winnerRequests(utcDay(now * 1_000))).toBe(12);
+  expect([store.returnWakeAt(at), store.returnInFlight()]).toEqual([null, false]);
+  expect(proofs(host).map((row) => (row as { ticket: string }).ticket)).toEqual([
+    'paid',
+    'refunded',
+    'sent',
+    'unpaid',
+    'waiting',
+  ]);
+});
+
+test('02e960e continues its claims after returns were prepared, and the returns after it', async () => {
+  const host = claimsHost();
+  const store = createPoolStore(host);
+  const at = now * 1_000;
+  for (const id of ['paid', 'waiting', 'sent']) {
+    await store.returns.saveProof(id, proof, at);
+    store.markProofPublished(id);
+  }
+  store.unpublished(at);
+  store.setNumber('returnScannedAt', now);
+  // 02e960e reads its columns by name and its numbers by full name. It pays the waiting win.
+  const [{ job: saved }] = host.sql.exec("SELECT job FROM jobs WHERE ticket = 'waiting'").toArray() as {
+    job: string;
+  }[];
+  const paid = { ...(JSON.parse(saved) as SettlementJob), revision: 6, claimState: 'done' as const };
+  host.sql.exec(
+    `INSERT INTO jobs (ticket, revision, finished, outcome, halted, accepted_slot, job, claim_state,
+                       claim_at, judged, published)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (ticket) DO UPDATE SET revision = excluded.revision, job = excluded.job,
+       claim_state = excluded.claim_state, claim_at = excluded.claim_at`,
+    'waiting',
+    6,
+    1,
+    'settled',
+    0,
+    1_000,
+    JSON.stringify(paid),
+    'done',
+    null,
+    0,
+    0,
+  );
+  const again = createPoolStore(host, everything);
+  expect(again.returns.due(at).map(({ purchase }) => purchase.ticket)).toEqual(['paid', 'waiting']);
+  // The claim that was sent before can still land, so its ticket waits for it.
+  expect(again.nextDueClaim(at + 10_000, 'pending')).toBe('sent');
 });

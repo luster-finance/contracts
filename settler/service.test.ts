@@ -20,7 +20,7 @@ import {
   type WinnerRun,
 } from './service';
 import { openSqliteHost } from './sqlite-host';
-import { createPoolStore } from './store';
+import { createPoolStore, PUBLISH_OVERDUE_MS, type Closing } from './store';
 
 const fixed = fixtures.find(({ kind }) => kind === 'inventory')!;
 const accepted = 1_000;
@@ -44,7 +44,9 @@ const normal: Config = {
 };
 const id = (n: number) => n.toString(16).padStart(32, '0');
 
-function fixture() {
+type ServicePorts = Parameters<typeof createPoolService>[0];
+
+function fixture(closing?: Closing) {
   const s = {
     now: start * 1_000,
     slot: accepted + 10,
@@ -73,12 +75,14 @@ function fixture() {
     duringBalance: null as null | (() => void | Promise<void>),
     duringAlarm: null as null | (() => void),
     duringRecover: null as null | (() => Promise<void>),
+    duringPass: null as null | (() => Promise<void>),
     background: [] as Promise<void>[],
     feed: null as null | (Omit<NonNullable<FeedState>, 'until'> & { until?: number }),
     feedLostAt: 0,
     feedOpens: 0,
   };
-  const store = createPoolStore(openSqliteHost());
+  const host = openSqliteHost();
+  const store = createPoolStore(host, closing);
   const read =
     <T>(value: () => T) =>
     async () => {
@@ -87,12 +91,17 @@ function fixture() {
       return value();
     };
   /** Start the service on the same storage, as after an eviction or a deployment. */
-  const boot = (config: Partial<Config> = {}, claims?: Parameters<typeof createPoolService>[0]['claims']) =>
+  const boot = (
+    config: Partial<Config> = {},
+    claims?: ServicePorts['claims'],
+    returns?: ServicePorts['returns'],
+  ) =>
     createPoolService({
       pool,
       store,
       clock: { now: () => s.now },
       claims,
+      returns,
       alarm: {
         next: async () => s.alarm,
         async set(at) {
@@ -105,6 +114,7 @@ function fixture() {
         async advanceAll(head) {
           s.passes++;
           s.heads.push(head);
+          await s.duringPass?.();
           return s.progress;
         },
         async recover() {
@@ -191,7 +201,7 @@ function fixture() {
     expiresAt: Math.floor(s.now / 1_000) + seconds,
   });
   const flush = () => Promise.all(s.background.splice(0));
-  return { s, store, boot, save, settle, request, flush };
+  return { s, host, store, boot, save, settle, request, flush };
 }
 
 const stops = (events: ServiceEvent[]) => events.filter(({ code }) => code === 'stopped');
@@ -1908,4 +1918,230 @@ test('an answer that contradicts fresh news of the feed does not end the watch',
     await service.wake();
     expect(s.alarm! - s.now).toBeLessThanOrEqual(3_000);
   }
+});
+
+/** A promise that a test ends itself. */
+function held() {
+  let release = () => {};
+  const promise = new Promise<void>((resolve) => (release = resolve));
+  return { promise, release };
+}
+
+const sentReturn = {
+  signature: 'return-1',
+  transaction: 'c2lnbmVk',
+  lastValidBlockHeight: 2_000,
+  minContextSlot: 1_500,
+  claims: ['win'],
+  sentAt: 0,
+};
+
+/** Every lane at noon UTC, when each has requests left. `running` names the lanes whose work has not ended. */
+async function lanes() {
+  const f = fixture({ mode: 'all' });
+  const day = 86_400_000;
+  f.s.now = (utcDay(f.s.now) + 1) * day + day / 2;
+  f.s.slot = accepted + 1_000;
+  const running = new Set<string>();
+  const started: string[] = [];
+  const holds: Record<string, ReturnType<typeof held>> = {};
+  /** The next work of this lane does not end before `release`. */
+  const hold = (lane: string) => (holds[lane] = held());
+  async function work(lane: string, ticket = '') {
+    // A ticket is in the hands of one lane only.
+    expect([...running].filter((other) => other !== lane)).toEqual([]);
+    running.add(lane);
+    started.push(`${lane} ${ticket}`.trim());
+    await holds[lane]?.promise;
+    running.delete(lane);
+  }
+  const scanned = () => {
+    f.store.setNumber('winnerScannedAt', f.s.now / 1_000);
+    f.store.setNumber('returnScannedAt', f.s.now / 1_000);
+  };
+  scanned();
+  const claims = {
+    advance: async (ticket: string) => void (await work('claim', ticket)),
+    async advanceRefund(ticket: string) {
+      await work('refund', ticket);
+      return { status: 'waiting', for: 'retry' } as const;
+    },
+    recover: async () => true,
+    feeLamports: 5_000,
+  };
+  const returns = {
+    enabled: true,
+    advance: () => work('return', f.store.returns.due(f.s.now)[0]?.purchase.ticket),
+    recover: async () => {},
+  };
+  const win = (ticket: string) =>
+    f.save(ticket, { outcome: 'settled', finished: true, claimState: 'pending' });
+  const refund = (ticket: string) =>
+    f.save(ticket, { outcome: 'refunded', claimState: 'deferred_zero_balance' });
+  /** Publish the proof and the record, so the ticket can be returned. */
+  async function document(ticket: string) {
+    f.store.markJudged(ticket);
+    await f.store.returns.saveProof(ticket, { purchase: 'bought', body: '{}', slot: f.s.slot }, f.s.now);
+    f.store.markProofPublished(ticket);
+    await f.store.checks.markPublished(ticket);
+  }
+  const start = () => f.boot({ dailyRequests: 10_000 }, claims, returns);
+  /** Let everything run that can run, without waiting for what is held. */
+  async function pass(service: ReturnType<typeof start>, ms = 1_000) {
+    f.s.now += ms;
+    await service.wake();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  }
+  return { ...f, started, hold, win, refund, document, start, pass };
+}
+
+test('a return waits while the claim of the same win runs, and follows it', async () => {
+  const { s, store, started, hold, win, document, start, pass } = await lanes();
+  await win('win');
+  store.markJudged('win');
+  const service = start();
+  await pass(service);
+  expect(started).toEqual([]);
+  // Its record was not published for ten minutes, so the claim goes out by itself.
+  const claim = hold('claim');
+  await pass(service, PUBLISH_OVERDUE_MS);
+  expect(started).toEqual(['claim win']);
+  await document('win');
+  expect(store.returns.due(s.now)).toHaveLength(1);
+  await pass(service);
+  await pass(service);
+  expect(started).toEqual(['claim win']);
+  // Nothing asks for a pass that could do nothing.
+  expect(s.alarm).toBeGreaterThan(s.now + 1_000);
+  claim.release();
+  await pass(service);
+  await pass(service);
+  expect(started).toEqual(['claim win', 'return win']);
+});
+
+test('a return waits while the refund of the same ticket runs, and the refund while the return does', async () => {
+  const { started, hold, refund, document, start, pass } = await lanes();
+  await refund('refund');
+  await document('refund');
+  const service = start();
+  const single = hold('refund');
+  await pass(service);
+  await pass(service);
+  expect(started).toEqual(['refund refund']);
+  const combined = hold('return');
+  single.release();
+  await pass(service);
+  await pass(service);
+  expect(started).toEqual(['refund refund', 'return refund']);
+  // The next look at the refund is due, but the return already has the ticket.
+  await pass(service, 60_000);
+  await pass(service, 90 * 60_000);
+  expect(started).toEqual(['refund refund', 'return refund']);
+  combined.release();
+  await pass(service);
+  await pass(service);
+  expect(started.slice(0, 3)).toEqual(['refund refund', 'return refund', 'refund refund']);
+});
+
+test('the claims of winners wait while a return runs', async () => {
+  const { s, store, started, hold, win, document, start, pass } = await lanes();
+  await win('documented');
+  await document('documented');
+  await win('win');
+  store.markJudged('win');
+  const service = start();
+  const combined = hold('return');
+  await pass(service);
+  expect(started).toEqual(['return documented']);
+  await pass(service, PUBLISH_OVERDUE_MS);
+  expect(store.nextDueClaim(s.now, 'pending')).toBe('win');
+  await pass(service);
+  expect(started).toEqual(['return documented']);
+  combined.release();
+  store.returns.postpone('documented', s.now + 3_600_000);
+  await pass(service);
+  await pass(service);
+  expect(started).toEqual(['return documented', 'claim win']);
+});
+
+test('a return waits while a purchase is followed', async () => {
+  const { s, started, win, document, save, start, pass } = await lanes();
+  await win('win');
+  await save('bought');
+  s.progress.set('bought', { status: 'waiting', for: 'finality' });
+  const service = start();
+  const settling = held();
+  s.duringPass = () => settling.promise;
+  s.alarm = s.now;
+  const purchase = service.wake();
+  await document('win');
+  await pass(service);
+  await pass(service);
+  expect(s.passes).toBe(1);
+  expect(started).toEqual([]);
+  s.duringPass = null;
+  settling.release();
+  await purchase;
+  expect(started).toEqual(['return win']);
+});
+
+test.each(['win', 'refund'] as const)(
+  'after a restart, a %s in the transaction of a return is claimed by nobody else',
+  async (kind) => {
+    const { s, host, store, started, start, pass, document, ...add } = await lanes();
+    await add[kind]('ticket');
+    await document('ticket');
+    // The wait for the record is long over, and the transaction was saved before the process ended.
+    store.claimQueue(s.now - 2 * PUBLISH_OVERDUE_MS, 'pending');
+    expect(await store.returns.saveAttempt(['ticket'], sentReturn, s.now + 5_000)).toBe(true);
+    const state = kind === 'win' ? 'pending' : 'deferred_zero_balance';
+    const restarted = createPoolStore(host, { mode: 'all' });
+    expect(restarted.nextDueClaim(s.now + 86_400_000, state)).toBeUndefined();
+    expect(restarted.claimQueue(s.now, state)).toMatchObject({ n: 0, next: null });
+    // Also after the returns were turned off, the transaction may still land.
+    expect(createPoolStore(host).nextDueClaim(s.now + 86_400_000, state)).toBeUndefined();
+    const service = start();
+    await pass(service);
+    expect(started).toEqual([]);
+    await pass(service, 5_000);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toStartWith('return');
+  },
+);
+
+test('a ticket is returned only when its proof, its record and its verdict are done', async () => {
+  const steps = {
+    proof: (f: ReturnType<typeof fixture>) => f.store.markProofPublished('win'),
+    record: (f: ReturnType<typeof fixture>) => f.store.checks.markPublished('win'),
+    verdict: (f: ReturnType<typeof fixture>) => f.store.markJudged('win'),
+  };
+  const names = Object.keys(steps) as (keyof typeof steps)[];
+  for (const missing of [...names, null]) {
+    const f = fixture({ mode: 'all' });
+    await f.save('win', { outcome: 'settled', finished: true, claimState: 'pending' });
+    await f.store.returns.saveProof('win', { purchase: 'bought', body: '{}', slot: 5_000 }, f.s.now);
+    for (const name of names) if (name !== missing) await steps[name](f);
+    const due = f.store.returns.due(f.s.now).map(({ purchase }) => purchase.ticket);
+    expect([missing, due]).toEqual([missing, missing ? [] : ['win']]);
+    expect([missing, f.store.returnWakeAt(f.s.now) === null]).toEqual([missing, missing !== null]);
+  }
+});
+
+test('a reservation needs a balance that also covers the fee of a sent return', async () => {
+  const { s, store, win, document, start, request } = await lanes();
+  await win('win');
+  await document('win');
+  const required = requiredBalance({ reservations: 0, unfinished: 0 });
+  s.balance = required + 4_999;
+  expect((await start().reserve(request(1))).state).toBe('reserved');
+  const other = await lanes();
+  await other.win('win');
+  await other.document('win');
+  await other.store.returns.saveAttempt(['win'], sentReturn, other.s.now + 60_000);
+  other.s.balance = required + 4_999;
+  expect(await other.start().reserve(other.request(1))).toMatchObject({ state: 'stopped', reason: 'funds' });
+  other.s.balance = required + 5_000;
+  other.s.now += 300_000;
+  expect((await other.start().reserve(other.request(1))).state).toBe('reserved');
+  expect(store.returnInFlight()).toBe(false);
 });

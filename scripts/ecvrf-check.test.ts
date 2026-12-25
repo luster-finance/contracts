@@ -10,6 +10,7 @@ import {
   type SlotHashReading,
 } from './ecvrf-check';
 import { newJob, type SettlementJob } from './ecvrf-settlement';
+import type { SavedProof } from './ecvrf-proofs';
 import { RpcFailure } from './ecvrf-settler';
 
 const fixed = fixtures.find(({ kind }) => kind === 'inventory')!;
@@ -68,6 +69,13 @@ function fixture(outcome: DrawOutcome = settled) {
     deployedSlot: 10,
     history: [] as Awaited<ReturnType<CheckChain['readProgramHistory']>>,
     crashAfterPublish: false,
+    proof: null as SavedProof | null,
+    ticketState: 'settled',
+    /** The RPC does not have the transactions of the ticket. */
+    forgotten: false,
+    missed: 0,
+    readAt: 0,
+    saved: [] as SavedProof[],
   };
   const source = (name: string) => ({
     name,
@@ -80,7 +88,11 @@ function fixture(outcome: DrawOutcome = settled) {
   const chain: CheckChain = {
     sources: [source('own'), source('public')],
     finalizedSlot: async () => s.slot,
-    readOutcome: async () => ({ outcome, admission }),
+    async readRecord() {
+      if (s.forgotten) throw new RpcFailure('history');
+      return { outcome, admission, proof: s.proof };
+    },
+    readTicket: async () => ({ state: s.ticketState }),
     readAdmissionBlock: async () => ({ time: 1_790_000_000, leader: 'leader' }),
     readProgramHistory: async () => s.history,
     async readPrograms() {
@@ -95,13 +107,19 @@ function fixture(outcome: DrawOutcome = settled) {
     },
   };
   const store: CheckStore = {
-    unpublished: async () => (s.published ? [] : [ticket]),
+    unpublished: async (now) => (s.published || now < s.readAt ? [] : [ticket]),
+    missedHistory: async () => s.missed,
+    async awaitHistory(_, at) {
+      s.missed++;
+      s.readAt = at;
+    },
     loadJob: async () => s.job,
     readings: async () => s.readings,
     async addReading(_, reading) {
       if (!s.readings.some((saved) => saved.source === reading.source)) s.readings.push(reading);
     },
     loadDraft: async () => s.draft,
+    saveProof: async (_, proof) => void s.saved.push(proof),
     async saveDraft(_, body) {
       s.draft ??= body;
     },
@@ -125,7 +143,8 @@ function fixture(outcome: DrawOutcome = settled) {
     report: (event) => s.events.push(event),
   });
   const key = `ecvrf-checks/genesis/${fixed.program}/${ticket}.json`;
-  return { s, chain, store, checker, key, record: () => JSON.parse(s.files.get(key)!) };
+  const setTime = (at: number) => void (now = at);
+  return { s, chain, store, checker, key, setTime, record: () => JSON.parse(s.files.get(key)!) };
 }
 
 test('a settlement publishes both readings, the recorded hash and the program state', async () => {
@@ -341,4 +360,38 @@ test('a refund drill is named in the public record', async () => {
   s.job = { ...s.job, drill: 3 };
   await checker.check(ticket);
   expect(record().drill).toBe(3);
+});
+
+test('a record whose history is missing stays unpublished, and is read again after longer and longer waits', async () => {
+  const { s, checker, setTime, record } = fixture();
+  Object.assign(s, { slot: accepted + 1_000, forgotten: true, ticketState: 'closed' });
+  const waits: number[] = [];
+  let now = 1_790_000_100_000;
+  for (let missed = 1; missed <= 6; missed++) {
+    setTime(now);
+    await checker.checkAll();
+    waits.push(Math.floor((s.readAt - now) / 60_000));
+    // It is left alone until then.
+    setTime(s.readAt - 10_000);
+    await checker.checkAll();
+    expect(s.missed).toBe(missed);
+    now = s.readAt;
+  }
+  expect(waits).toEqual([1, 8, 64, 512, 1_440, 1_440]);
+  expect(s.published).toBe(false);
+  expect(s.events).toEqual([{ code: 'history-unavailable', ticket }]);
+  s.forgotten = false;
+  setTime(now);
+  await checker.checkAll();
+  expect(s.published).toBe(true);
+  expect(record().outcome.status).toBe('settled');
+});
+
+test('a missing history of an open ticket is no reason to wait', async () => {
+  const { s, checker } = fixture();
+  Object.assign(s, { slot: accepted + 1_000, forgotten: true });
+  await checker.checkAll();
+  await checker.checkAll();
+  expect(s).toMatchObject({ published: false, missed: 0, readAt: 0 });
+  expect(s.events.map(({ code }) => code)).toEqual(['check-unavailable', 'check-unavailable']);
 });

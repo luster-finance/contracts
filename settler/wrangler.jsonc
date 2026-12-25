@@ -12,7 +12,11 @@
   "triggers": { "crons": ["*/10 * * * *"] },
   "durable_objects": { "bindings": [{ "name": "POOL_SETTLER", "class_name": "PoolSettler" }] },
   "migrations": [{ "tag": "pool-settler", "new_sqlite_classes": ["PoolSettler"] }],
-  "r2_buckets": [{ "binding": "ECVRF_CHECKS", "bucket_name": "luster-ecvrf-checks" }],
+  "r2_buckets": [
+    { "binding": "ECVRF_CHECKS", "bucket_name": "luster-ecvrf-checks" },
+    // Web serves this bucket to everyone, so it holds nothing but proofs.
+    { "binding": "ECVRF_PROOFS", "bucket_name": "luster-ecvrf-proofs" },
+  ],
   "observability": {
     "enabled": true,
     // Covers providers with their key in the query. rpc-endpoint.ts moves a QuickNode key to a header.
@@ -38,5 +42,8 @@
     "MANUAL_STOP": "",
     "REFUND_DRILL": "",
     "PROVER_CHECK": "",
+    "PROOF_PUBLIC_URL": "https://testnet.luster.finance/",
+    "CLOSE_TICKETS": "off",
+    "CLOSE_TICKET_PURCHASES": "",
   },
 }

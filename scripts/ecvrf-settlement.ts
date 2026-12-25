@@ -69,6 +69,8 @@ export type SettlementJob = {
   finished: boolean;
   /** Independent of delivery. Older jobs can have finished without recording a winner's claim. */
   claimState?: ClaimState;
+  /** Times that the RPC had no history of a ticket that somebody closed before its outcome was saved. */
+  unrestored?: number;
 };
 
 export type SettlementLimits = {
@@ -93,6 +95,8 @@ export type TicketView = {
   /** Present for a fixed SOL ticket read by the relayer. */
   treasury?: string;
 };
+/** Both accounts are gone. The program allows that only after the outcome and the payment. */
+export type ClosedTicket = { slot: number; state: 'closed' };
 export type SignatureView = { slot: number; error: string | null; rentAccountIndex?: number };
 
 /**
@@ -115,6 +119,8 @@ export type SettlementEvent =
   | { code: 'unsupported' | 'unavailable'; ticket: string; reason: string }
   | { code: 'refund-drill'; ticket: string; drill: number }
   | { code: 'withheld'; ticket: string; reason: string }
+  /** The ticket is closed, and its outcome can no longer be read. It ends without one. */
+  | { code: 'history-unavailable'; ticket: string }
   | { code: 'queue-unavailable' | 'scan-unavailable'; reason: string };
 
 export type Action =
@@ -127,6 +133,8 @@ export type Action =
 
 export type Plan = { job: SettlementJob; action: Action; events: SettlementEvent[] };
 
+/** `close_ecvrf_ticket` succeeds only in a later slot than this many after the deadline. */
+export const CLOSE_GRACE_SLOTS = 256;
 /** `getSignatureStatuses` accepts 256 signatures. A refund can expire many times in a long outage. */
 const PAST_ATTEMPTS = 100;
 /** The longest wait after failed claims of one win, so that it leaves the day's requests to the others. */
@@ -206,6 +214,12 @@ export function countFailure(
     },
     events,
   };
+}
+
+/** End a ticket that somebody closed. `outcome` is null when the history no longer has it. */
+export function endClosed(job: SettlementJob, outcome: SettlementJob['outcome']): SettlementJob {
+  const ended = closeAttempt(job, 'superseded');
+  return { ...ended, outcome, finished: true, claimState: 'done', retryAt: 0 };
 }
 
 function closeAttempt(

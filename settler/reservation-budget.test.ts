@@ -5,16 +5,17 @@ import { PublicKey } from '@solana/web3.js';
 import { gachaProgram, poolAddress, type EcvrfAdmission } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json';
 import type { DrawOutcome } from '../scripts/ecvrf-check';
-import { newJob } from '../scripts/ecvrf-settlement';
-import {
-  createEcvrfSettler,
-  RpcFailure,
-  type PurchaseView,
-  type SettlementChain,
-} from '../scripts/ecvrf-settler';
+import { createEcvrfReturner, type ReturnChain } from '../scripts/ecvrf-returner';
+import { newJob, type TicketView } from '../scripts/ecvrf-settlement';
+import { createEcvrfSettler, RpcFailure, type SettlementChain } from '../scripts/ecvrf-settler';
 import { createPoolFeed, type FeedSocket } from './feed';
-import { LATE_SLOTS, REQUESTS_PER_SETTLEMENT, WINNER_REQUESTS_PER_DAY } from './guard';
-import { createPoolService, utcDay, type WinnerRun } from './service';
+import {
+  LATE_SLOTS,
+  REQUESTS_PER_SETTLEMENT,
+  RETURN_REQUESTS_PER_DAY,
+  WINNER_REQUESTS_PER_DAY,
+} from './guard';
+import { createPoolService, utcDay, type ReturnRun, type WinnerRun } from './service';
 import { openSqliteHost } from './sqlite-host';
 import { createPoolStore } from './store';
 
@@ -39,7 +40,14 @@ const limits = {
  */
 const buyingTime = (buyer: number) => 7_000 + ((buyer * buyer * 7_919) % 30_000);
 
-type Ticket = { id: string; accepted: number; settled: number; refunded: number; claimed: number };
+type Ticket = {
+  id: string;
+  accepted: number;
+  settled: number;
+  refunded: number;
+  claimed: number;
+  closed: number;
+};
 type Feed =
   | 'works'
   /** The connection is refused, as with a 401 or a 429. */
@@ -81,6 +89,12 @@ type Plan = {
   wins?: boolean;
   backlog?: number;
   buyFrom?: number;
+  /** Return the deposits too. */
+  returns?: boolean;
+  /** Hours between which the RPC answers nothing. */
+  outage?: readonly [from: number, to: number];
+  /** Hours until which every transaction of a return is lost. */
+  returnsLostUntil?: number;
   /** Hours after which nobody reserves or buys. */
   quietAfter?: number;
 };
@@ -157,6 +171,9 @@ async function run({
   backlog = 0,
   buyFrom = from,
   quietAfter = Infinity,
+  returns = false,
+  outage,
+  returnsLostUntil = 0,
   buyAt,
   lost = [],
   ends,
@@ -177,15 +194,23 @@ async function run({
   const pending: Promise<void>[] = [];
   const tickets: Ticket[] = [];
   const statuses = new Map<string, { slot: number; error: null }>();
-  const store = createPoolStore(openSqliteHost());
-  const count = (requests = 1) => {
+  const store = createPoolStore(openSqliteHost(), { mode: returns ? 'all' : 'off' });
+  const countTraffic = (requests = 1) => {
     for (let i = 0; i < requests; i++) store.countRequest('settle', utcDay(now));
+  };
+  const hour = () => (now - begin) / 3_600_000;
+  function up() {
+    if (outage && hour() >= outage[0] && hour() < outage[1]) throw new RpcFailure('transport');
+  }
+  const count = (requests = 1) => {
+    countTraffic(requests);
+    up();
   };
   const slotAt = (time: number) => 1_000 + Math.floor((time - start) / SLOT_MS);
   const slot = () => slotAt(now);
   const finalized = () => slot() - FINALITY;
   const find = (id: string) => tickets.find((ticket) => ticket.id === id)!;
-  const stateAt = ({ settled, refunded }: Ticket, at: number): PurchaseView['state'] =>
+  const stateAt = ({ settled, refunded }: Ticket, at: number): TicketView['state'] =>
     settled <= at ? 'settled' : refunded <= at ? 'refunded' : 'pending';
   const headAt = (at: number) =>
     tickets.slice(-3).find((ticket) => ticket.accepted <= at && stateAt(ticket, at) === 'pending')?.id ??
@@ -207,11 +232,12 @@ async function run({
       settled: i + 20,
       refunded: Infinity,
       claimed: Infinity,
+      closed: Infinity,
     };
     tickets.push(ticket);
     await store.settlement.save(
       { ...newJob(view(ticket).purchase), finished: true, outcome: 'settled', claimState: 'pending' },
-      { recoveredWin: true },
+      { recovered: true },
     );
   }
 
@@ -222,7 +248,9 @@ async function run({
       return view(find(id));
     },
     readAdmission: async (ticket) => ({ admission: { ticket } as EcvrfAdmission, withheld: null }),
+    readOutcome: async () => ({ outcome: { status: 'settled' } }),
     async readTicket({ ticket }) {
+      up();
       const { claimed } = find(ticket);
       const { state } = view(find(ticket));
       return { slot: finalized(), state, claimed: claimed <= finalized(), treasury: 'treasury' };
@@ -259,6 +287,75 @@ async function run({
   };
 
   /** The same calls for winners' claims, each with the requests that pool.ts and the relayer send for it. */
+  function returnCalls() {
+    let run: ReturnRun;
+    let cluster = false;
+    const request = () => (run.request(), up());
+    const claims = new Map<string, { ticket: Ticket; claim: boolean }[]>();
+    const calls: ReturnChain = {
+      async readDeposits(asked) {
+        request();
+        return {
+          slot: finalized(),
+          clock: { slot: finalized(), time: Math.floor(now / 1_000) },
+          deposits: asked.map(({ ticket, deadlineSlot }) => {
+            const { closed, claimed } = find(ticket);
+            if (closed <= finalized()) return { state: 'closed' };
+            const open = { recipient: 'treasury', closableAfter: deadlineSlot + 256, expiry: -1n };
+            return { state: 'open', claimed: claimed <= finalized(), ...open };
+          }),
+        };
+      },
+      async feePayerBalance() {
+        request();
+        return 100_000_000;
+      },
+      async buildReturn(items) {
+        if (!cluster) request();
+        cluster = true;
+        request();
+        const signature = `return ${sent++}`;
+        claims.set(
+          signature,
+          items.map(({ purchase, claimTo }) => ({ ticket: find(purchase.ticket), claim: !!claimTo })),
+        );
+        return { signature, transaction: signature, lastValidBlockHeight: slot() + 149, minContextSlot: 0 };
+      },
+      async send({ signature }) {
+        request();
+        if (hour() < returnsLostUntil) return { status: 'unknown', reason: 'transport' };
+        const at = slot() + 1;
+        for (const { ticket, claim } of claims.get(signature)!) {
+          // The contract refuses a second claim, a close of an unclaimed ticket and one that is too early.
+          expect(at).toBeGreaterThan(ticket.accepted + 96 + 256);
+          expect(ticket.claimed < Infinity).toBe(!claim);
+          if (claim) ticket.claimed = at;
+          ticket.closed = at;
+        }
+        statuses.set(signature, { slot: at, error: null });
+        return { status: 'accepted' };
+      },
+      async finalizedBlockHeight() {
+        request();
+        return finalized();
+      },
+      async readStatuses(ids) {
+        request();
+        return chain.readStatuses(ids);
+      },
+      async readProof(id) {
+        // An old draw needs its slot, its purchase and its settlement.
+        for (let i = 0; i < 3; i++) request();
+        return { purchase: id, body: '{}', slot: finalized() };
+      },
+      readPurchase: chain.readPurchase,
+      async unreturned() {
+        request();
+        return [];
+      },
+    };
+    return { calls, use: (next: ReturnRun) => void (run = next), run: () => run };
+  }
   function winnerCalls() {
     let run: WinnerRun;
     let cluster = false;
@@ -366,6 +463,17 @@ async function run({
       report() {},
       winnerChain: winner.calls,
     });
+    const deposits = returnCalls();
+    const returner = createEcvrfReturner({
+      chain: deposits.calls,
+      store: store.returns,
+      clock,
+      maySpend: (balance) => deposits.run().maySpend(balance),
+      onSpend: () => deposits.run().invalidateBalance(),
+      report({ code }) {
+        if (code !== 'returned') events.push({ at: now, code });
+      },
+    });
     const service: ReturnType<typeof createPoolService> = createPoolService({
       pool: 'pool',
       store,
@@ -390,9 +498,21 @@ async function run({
           feeLamports: 5_000,
         } satisfies NonNullable<Parameters<typeof createPoolService>[0]['claims']>,
       }),
+      ...(returns && {
+        returns: {
+          enabled: true,
+          advance: (run) => (deposits.use(run), returner.advance()),
+          recover: (run) => (deposits.use(run), returner.recover()),
+        } satisfies NonNullable<Parameters<typeof createPoolService>[0]['returns']>,
+        publishProof: async () => null,
+      }),
       async checkAll() {
-        for (const id of await store.checks.unpublished())
-          if ((await store.settlement.load(id))?.finished) await store.checks.markPublished(id);
+        for (const id of await store.checks.unpublished(Date.now())) {
+          if (!(await store.settlement.load(id))?.finished) continue;
+          if (returns)
+            await store.returns.saveProof(id, { purchase: id, body: '{}', slot: finalized() }, now);
+          await store.checks.markPublished(id);
+        }
       },
       chain: {
         rightCluster: async () => (count(), true),
@@ -418,7 +538,7 @@ async function run({
           if (event.code === 'feed-lost' && event.reason === 'contradicted') contradictions++;
         },
         onChange: () => (wins ? void service.notifyPurchase() : void (alarm = now)),
-        onTraffic: count,
+        onTraffic: countTraffic,
         logTraffic: {
           count: () => store.countLogTraffic(utcDay(now)),
           today: () => store.logTraffic(utcDay(now)),
@@ -466,6 +586,8 @@ async function run({
   let refused = 0;
   let alarms = 0;
   let requests = 0;
+  const returnRequests: number[] = [];
+  const hourOf = (slot: number) => ((slot - 1_000) * SLOT_MS - from) / 3_600_000;
   while (true) {
     // While the feed is open, every slot of the provider arrives on its own.
     const slots = socket ? now + SLOT_MS : Infinity;
@@ -484,6 +606,7 @@ async function run({
     const day = utcDay(now);
     now = Math.max(now, next);
     if (utcDay(now) === day) requests = Math.max(requests, store.requests('settle', day));
+    returnRequests[utcDay(now) - utcDay(begin)] = store.returnRequests(utcDay(now));
     // An idle Durable Object loses its memory after ten seconds, unless it has an open connection.
     if (now - lastEvent > 10_000 && !socket) service = boot();
     lastEvent = now;
@@ -514,6 +637,7 @@ async function run({
         settled: never,
         refunded: never,
         claimed: never,
+        closed: never,
       });
     } else if (nextStatus <= now) {
       await service.status('pool');
@@ -523,6 +647,7 @@ async function run({
       nextCron += 600_000;
     } else if (alarm !== null && alarm <= now) {
       alarms++;
+      if (alarms > 60_000) throw new Error('The alarm repeats without progress');
       await service.wake();
     }
     while (pending.length) await Promise.all(pending.splice(0));
@@ -542,6 +667,21 @@ async function run({
     admitted,
     claimed: tickets.filter(({ claimed }) => claimed < Infinity).length,
     claimRequests: store.winnerRequests(utcDay(now)),
+    returnRequests,
+    /** In the order of their returns. */
+    returned: tickets
+      .filter(({ closed }) => closed < Infinity)
+      .toSorted((a, b) => a.closed - b.closed || a.accepted - b.accepted)
+      .map(({ id }) => id),
+    /** Seconds from the purchase to its return, without the older tickets. */
+    returnedAfter: tickets
+      .slice(backlog)
+      .filter(({ closed }) => closed < Infinity)
+      .map(({ closed, accepted }) => ((closed - accepted) * SLOT_MS) / 1_000)
+      .toSorted((a, b) => a - b),
+    accepted: tickets.length - backlog,
+    lastAccepted: tickets.at(-1) ? hourOf(tickets.at(-1)!.accepted) : null,
+    codes: events.map(({ code }) => code),
     /** Hours until the first claim landed. Infinity when none did. */
     firstClaimAfter: Math.min(...tickets.map(({ claimed }) => claimed)) / (4 * 3_600),
     refused,
@@ -631,6 +771,56 @@ test('wins that a full day left unpaid are paid on the next quiet one, the oldes
     });
   // An old claim takes six requests: its ticket, the genesis hash, a blockhash, a balance, a send and the ticket.
   expect(both.paid.length).toBeGreaterThan(25);
+}, 60_000);
+
+/** The older tickets of Devnet, of which two were claimed. */
+const OPEN = 11;
+test.each([
+  ['even', { buyEvery }],
+  ['last hour', { buyEvery: 75, buyFrom: 22.8 * 3_600_000 }],
+  ['first hour', { buyEvery: 75, quietAfter: 1.16 }],
+  ['highest requests', { ...PAUSES, buyEvery, feed: 'refused' }],
+  ['even, ten who never buy', { ...TEN, buyEvery }],
+  ['RPC fails for two hours', { ...PAUSES, buyEvery, outage: [6.01, 8.01] }],
+] satisfies [string, Plan][])(
+  'returns change no purchase: %s',
+  async (name, plan) => {
+    const without = await run({ ...plan, wins: true, backlog: OPEN });
+    const result = await run({ ...plan, wins: true, backlog: OPEN, returns: true });
+    if (process.env.SHOW_BUDGET) {
+      const { requests, returnRequests, admitted, returned, returnedAfter, slots } = result;
+      const middle = returnedAfter[Math.floor(returnedAfter.length / 2)];
+      const cells = [name, admitted.length, without.admitted.length, returned.length, middle];
+      console.log(
+        `| ${[...cells, returnedAfter.at(-1), requests, without.requests, returnRequests, slots, without.slots].join(' | ')} |`,
+      );
+    }
+    expect(result.admitted).toEqual(without.admitted);
+    expect(result.refused).toBe(without.refused);
+    expect(result.refunds).toBe(without.refunds);
+    expect(result.slots!).toBeLessThanOrEqual(without.slots!);
+    expect(result.requests).toBeLessThanOrEqual(10_000);
+    for (const used of result.returnRequests) expect(used).toBeLessThanOrEqual(RETURN_REQUESTS_PER_DAY);
+    // Only the purchases of the last two minutes can still wait.
+    expect(result.returned.length).toBeGreaterThanOrEqual(OPEN + result.accepted - 2);
+    if (!('outage' in plan)) expect(result.returnedAfter.at(-1)!).toBeLessThan(180);
+  },
+  60_000,
+);
+
+test('a day on which every return is lost changes no purchase, and the next one begins with the oldest', async () => {
+  const plan: Plan = { ...PAUSES, buyEvery, feed: 'refused', wins: true, backlog: OPEN, hours: 48 };
+  const without = await run(plan);
+  const result = await run({ ...plan, returns: true, returnsLostUntil: 24 });
+  expect(result.admitted).toEqual(without.admitted);
+  expect(result.slots!).toBeLessThanOrEqual(without.slots!);
+  expect(result.refunds).toBe(0);
+  expect(result.returnRequests[0]).toBeGreaterThan(RETURN_REQUESTS_PER_DAY - 6);
+  expect(result.returnRequests[0]).toBeLessThanOrEqual(RETURN_REQUESTS_PER_DAY);
+  expect(result.codes.filter((code) => code === 'return-limit')).toHaveLength(1);
+  // The first transaction of the second day returns the seven oldest tickets.
+  expect(result.returned.slice(0, 7)).toEqual(Array.from({ length: 7 }, (_, i) => `old${i}`));
+  expect(result.returned.length).toBeGreaterThanOrEqual(OPEN + result.accepted - 2);
 }, 60_000);
 
 const opens = { limitAfter: null, stoppedAfter: null, refused: 0, refunds: 0, open: 0 };
