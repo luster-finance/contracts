@@ -41,21 +41,6 @@ fn prize(tier: u8, position: u8, declared_value: u64) -> Prize {
     }
 }
 
-fn check_inventory_bounds(machine: &Machine) {
-    for (i, mask) in machine.available.into_iter().enumerate() {
-        let count = mask.count_ones();
-        let value = machine.total_value[i];
-        kani::assert(
-            u32::from(machine.remaining[i]) == count,
-            "stock matches occupied slots",
-        );
-        kani::assert(
-            value >= u128::from(count) && value <= u128::from(count) * u128::from(u64::MAX),
-            "total is within the range of the occupied prizes",
-        );
-    }
-}
-
 #[kani::proof]
 fn advance_version() {
     let old: u64 = kani::any();
@@ -86,7 +71,7 @@ fn advance_version() {
     kani::cover!(old == u64::MAX && result.is_err(), "version overflow");
 }
 
-// These bounds hold for every state that `check_inventory_bounds` accepts, and for more states.
+// `insert_keeps_stock_equal_to_slots` shows that these bounds hold for every state of a real machine.
 #[kani::proof]
 fn insert_accepts_only_valid_prizes() {
     let tier: u8 = kani::any();
@@ -148,117 +133,186 @@ fn insert_accepts_only_valid_prizes() {
     kani::cover!(occupied && value > 0, "occupied slot");
 }
 
-#[kani::proof]
-fn inventory_round_trip() {
-    let tier: u8 = kani::any();
-    let position: u8 = kani::any();
-    let value: u64 = kani::any();
-    let version: u64 = kani::any();
-    kani::assume(usize::from(tier) < TIERS && position < POSITIONS && value > 0);
+// The four harnesses below cover an insert, the removal of that prize and a second removal. Each one
+// starts from every state that the step before it can leave, so no step has to run after another.
+
+/// A machine whose slot at `tier` and `position` is free. `insert` and `remove` change only that
+/// tier, so nothing is assumed about the other tiers.
+fn machine_with_free_slot(tier: u8, position: u8) -> Machine {
+    kani::assume(usize::from(tier) < TIERS && position < POSITIONS);
+    let mut machine = empty_machine(policy(0), kani::any());
+    machine.available = kani::any();
+    machine.remaining = kani::any();
+    machine.total_value = kani::any();
     let i = usize::from(tier);
-    let bit = 1u128 << position;
+    let most = u16::from(POSITIONS) - 1;
+    kani::assume(machine.available[i] & (1u128 << position) == 0);
+    kani::assume(machine.remaining[i] <= most);
+    kani::assume(machine.total_value[i] <= largest_total(most));
+    machine
+}
 
-    let available: [u128; TIERS] = kani::any();
-    kani::assume(available[i] & bit == 0);
-    let remaining = available.map(|mask| u16::try_from(mask.count_ones()).unwrap());
-    let total_value: [u128; TIERS] = kani::any();
-    for (total, count) in total_value.into_iter().zip(remaining) {
-        let count = u128::from(count);
-        kani::assume(total >= count && total <= count * u128::from(u64::MAX));
-    }
-    let mut machine = empty_machine(policy(0), version);
-    machine.available = available;
-    machine.remaining = remaining;
-    machine.total_value = total_value;
+/// `count` times the largest `u64`, without a multiplication.
+fn largest_total(count: u16) -> u128 {
+    (u128::from(count) << 64) - u128::from(count)
+}
 
-    let mut inserted_available = available;
-    let mut inserted_remaining = remaining;
-    let mut inserted_total_value = total_value;
-    inserted_available[i] |= bit;
-    inserted_remaining[i] += 1;
-    inserted_total_value[i] += u128::from(value);
+/// `before` with one more prize. This does not call `insert`.
+fn with_prize(before: &Machine, prize: &Prize) -> Machine {
+    let i = usize::from(prize.tier);
+    let mut machine = before.clone();
+    machine.available[i] |= 1u128 << prize.position;
+    machine.remaining[i] += 1;
+    machine.total_value[i] += u128::from(prize.declared_value);
+    machine
+}
 
-    let inserted = machine.insert(tier, position, value);
-    if version == u64::MAX {
-        kani::cover!(inserted.is_err(), "insert at maximum version");
+fn any_prize() -> Prize {
+    let prize = prize(kani::any(), kani::any(), kani::any());
+    kani::assume(prize.declared_value > 0);
+    prize
+}
+
+#[kani::proof]
+fn insert_adds_one_prize() {
+    let prize = any_prize();
+    let before = machine_with_free_slot(prize.tier, prize.position);
+    let expected = with_prize(&before, &prize);
+    let mut machine = before.clone();
+    let result = machine.insert(prize.tier, prize.position, prize.declared_value);
+
+    let count = before.remaining[usize::from(prize.tier)];
+    if before.version == u64::MAX {
+        kani::cover!(result.is_err(), "insert at maximum version");
         kani::assert(
-            inserted == Err(InventoryError::Overflow.into()),
+            result == Err(InventoryError::Overflow.into()),
             "insert rejects an overflowing version",
         );
         return;
     }
     kani::assert(
-        inserted.is_ok(),
+        result.is_ok(),
         "insert accepts a free slot and positive value",
     );
     kani::assert(
-        machine.available == inserted_available,
+        machine.available == expected.available,
         "insert adds only the new slot",
     );
     kani::assert(
-        machine.remaining == inserted_remaining,
+        machine.remaining == expected.remaining,
         "insert adds one to stock",
     );
     kani::assert(
-        machine.total_value == inserted_total_value,
+        machine.total_value == expected.total_value,
         "insert adds the declared value",
     );
-    kani::assert(machine.version == version + 1, "insert increments version");
-    check_inventory_bounds(&machine);
+    kani::assert(
+        machine.version == before.version + 1,
+        "insert increments version",
+    );
+    kani::cover!(count == 0, "first prize of a tier");
+    kani::cover!(
+        count == 127 && prize.declared_value == u64::MAX,
+        "last free slot with maximum value"
+    );
+}
 
-    let prize = prize(tier, position, value);
-    let removed = machine.remove(&prize);
-    if version == u64::MAX - 1 {
-        kani::cover!(removed.is_err(), "remove at maximum version");
+#[kani::proof]
+fn insert_keeps_stock_equal_to_slots() {
+    let prize = any_prize();
+    let mut machine = machine_with_free_slot(prize.tier, prize.position);
+    let i = usize::from(prize.tier);
+    let count = machine.remaining[i];
+    kani::assume(u32::from(count) == machine.available[i].count_ones());
+    kani::assume(machine.total_value[i] >= u128::from(count));
+    kani::assume(machine.total_value[i] <= largest_total(count));
+
+    if machine
+        .insert(prize.tier, prize.position, prize.declared_value)
+        .is_ok()
+    {
+        let count = machine.remaining[i];
+        let total = machine.total_value[i];
         kani::assert(
-            removed == Err(InventoryError::Overflow.into()),
+            u32::from(count) == machine.available[i].count_ones(),
+            "stock matches occupied slots",
+        );
+        kani::assert(
+            total >= u128::from(count) && total <= largest_total(count),
+            "total is within the range of the occupied prizes",
+        );
+        kani::cover!(count == 1, "one occupied slot");
+        kani::cover!(
+            count == 128 && total == largest_total(128),
+            "full tier with maximum values"
+        );
+    }
+}
+
+#[kani::proof]
+fn remove_takes_one_prize() {
+    let prize = any_prize();
+    let others = machine_with_free_slot(prize.tier, prize.position);
+    let mut machine = with_prize(&others, &prize);
+    let result = machine.remove(&prize);
+
+    let count = others.remaining[usize::from(prize.tier)];
+    if others.version == u64::MAX {
+        kani::cover!(result.is_err(), "remove at maximum version");
+        kani::assert(
+            result == Err(InventoryError::Overflow.into()),
             "remove rejects an overflowing version",
         );
         return;
     }
-    kani::assert(removed.is_ok(), "remove accepts the registered prize");
+    kani::assert(result.is_ok(), "remove accepts the registered prize");
     kani::assert(
-        machine.available == available,
+        machine.available == others.available,
         "remove clears only the removed slot",
     );
     kani::assert(
-        machine.remaining == remaining,
+        machine.remaining == others.remaining,
         "remove subtracts one from stock",
     );
     kani::assert(
-        machine.total_value == total_value,
+        machine.total_value == others.total_value,
         "remove subtracts the declared value",
     );
     kani::assert(
-        machine.version == version + 2,
-        "round trip increments version twice",
+        machine.version == others.version + 1,
+        "remove increments version",
     );
-    check_inventory_bounds(&machine);
+    kani::cover!(count == 0, "last prize of a tier");
+    kani::cover!(
+        count == 127 && prize.declared_value == u64::MAX,
+        "full tier with maximum value"
+    );
+}
 
-    let duplicate = machine.remove(&prize);
+#[kani::proof]
+fn remove_rejects_a_free_slot() {
+    let prize = any_prize();
+    let before = machine_with_free_slot(prize.tier, prize.position);
+    let mut machine = before.clone();
+    let result = machine.remove(&prize);
     kani::assert(
-        duplicate == Err(InventoryError::InvalidPrize.into()),
-        "second remove rejects the same slot",
+        result == Err(InventoryError::InvalidPrize.into()),
+        "remove rejects a free slot",
     );
     kani::assert(
-        machine.available == available
-            && machine.remaining == remaining
-            && machine.total_value == total_value
-            && machine.version == version + 2,
-        "second remove leaves inventory and version unchanged",
-    );
-
-    kani::cover!(
-        remaining[i] == 0 && inserted.is_ok() && removed.is_ok(),
-        "first and last prize"
+        machine.available == before.available
+            && machine.remaining == before.remaining
+            && machine.total_value == before.total_value
+            && machine.version == before.version,
+        "a rejected removal leaves inventory and version unchanged",
     );
     kani::cover!(
-        remaining[i] == 127 && value == u64::MAX && inserted.is_ok(),
-        "last free slot with maximum value"
+        before.remaining[usize::from(prize.tier)] > 0,
+        "free slot in a stocked tier"
     );
     kani::cover!(
-        remaining[i] > 0 && duplicate.is_err(),
-        "duplicate in a nonempty tier"
+        before.available == [0; TIERS] && before.version == u64::MAX,
+        "empty machine at maximum version"
     );
 }
 
@@ -290,7 +344,7 @@ fn pending_ticket() -> Ticket {
 
 const BUYBACK_SLOTS: u128 = 216_000;
 
-// `inventory_round_trip` proves that `insert` turns an empty machine into this state.
+// `insert_adds_one_prize` proves that `insert` turns an empty machine into this state.
 fn machine_with_one_prize(buyback_bps: u16, value: u64) -> Machine {
     let mut machine = empty_machine(policy(buyback_bps), 1);
     machine.available[0] = 1;
