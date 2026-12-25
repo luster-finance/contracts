@@ -22,6 +22,8 @@ Kani runs only on GitHub Actions. A result holds only for the commit of its run.
 
    `passed` means that every assertion held and every cover was satisfied. `caught` means that a deliberate mistake from [mutations.tsv](../../../.github/gacha-proofs/mutations.tsv) made each assertion on its row fail. `no result` means that Kani did not build or finish the harness.
 
+   After any failure the line says `failed at least 1` and `passed not shown`. The harnesses of a job can be read from the repository, so an exact count could name them. `missed` works in the same way.
+
 ### Find the proof that failed
 
 A failed job saves one artifact for one day, named after its share and attempt. It holds the full log, encrypted for [log-certificate.pem](../../../.github/gacha-proofs/log-certificate.pem). Only the holder of the private key can read it, so ask the maintainer. Use OpenSSL 3 and a folder outside the checkout.

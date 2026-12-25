@@ -99,7 +99,17 @@ for harness in "${harnesses[@]}"; do
   done
 done
 
+# The repository shows which harnesses a share has, so "all of them failed" would name each one. The
+# same words for any failure keep that case from standing out.
+show() { # <line> <word for good> <good> <word for bad> <bad> <late> <none>
+  local good="$2 $3" bad="$4 $5"
+  if (( $5 > 0 )); then
+    good="$2 not shown"
+    bad="$4 at least 1"
+  fi
+  echo "$1: $good, $bad, timed out $6, no result $7" >&3
+}
 finished=1
-echo "proofs: passed ${proofs[good]}, failed ${proofs[bad]}, timed out ${proofs[late]}, no result ${proofs[none]}" >&3
-echo "mutations: caught ${mutations[good]}, missed ${mutations[bad]}, timed out ${mutations[late]}, no result ${mutations[none]}" >&3
+show proofs passed "${proofs[good]}" failed "${proofs[bad]}" "${proofs[late]}" "${proofs[none]}"
+show mutations caught "${mutations[good]}" missed "${mutations[bad]}" "${mutations[late]}" "${mutations[none]}"
 (( proofs[bad] + proofs[late] + proofs[none] + mutations[bad] + mutations[late] + mutations[none] == 0 ))
