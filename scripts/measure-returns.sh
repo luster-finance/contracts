@@ -18,7 +18,7 @@ solana-keygen new --no-bip39-passphrase --silent -o "$scratch/payer.json" >/dev/
 payer=$(solana-keygen pubkey "$scratch/payer.json")
 payments=$(bun -p "(await Bun.file('client/idl/payments.json').json()).address")
 gacha=$(bun -p "(await Bun.file('client/idl/gacha.json').json()).address")
-# About the slot length of Devnet, as in scripts/settlement-slots.ts.
+# About 202 ms per slot, as measured in docs/settlement-slots/second-run/.
 solana-test-validator --quiet --ticks-per-slot 30 --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" \
   --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" --mint "$payer" \
   --upgradeable-program "$payments" target/deploy/payments.so "$payer" \
