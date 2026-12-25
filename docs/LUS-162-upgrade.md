@@ -162,7 +162,7 @@ Stop the command, check that no `solana` process is left, and repeat the block w
 - It lets connections wait and does not refuse them, and it drops those that the client has given up. Otherwise they use up the rate.
 - Only one writer runs. Two at once share the limit and pay for the same writes twice.
 
-At 1.2 connections a second about 13 transactions landed in a minute. At 1.8 and more, the writes stalled or were refused again. A whole build needs about 300 transactions, so plan about 23 minutes for the recovery build. This is calculated from the measured rate. Write the buffer before purchases stop, and wait at least one minute after the last write before `upgrade`, so that the limit is free again.
+At 1.2 connections a second, 295 transactions landed in 11 minutes, about 27 a minute. At 1.8 and more, the writes stalled or were refused again. One transaction writes 960 bytes, so the update took 600 transactions in total, and the recovery build of 558,392 bytes needs about 583. Plan about 23 minutes for it. This is calculated from the measured rate. Write the buffer before purchases stop, and wait at least one minute after the last write before `upgrade`, so that the limit is free again.
 
 Check the content and the authority separately:
 
