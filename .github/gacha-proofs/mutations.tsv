@@ -23,7 +23,7 @@ remove-version	proofs::inventory::remove_takes_one_prize	remove increments versi
 remove-duplicate	proofs::inventory::remove_rejects_a_free_slot	remove rejects a free slot
 fixed-serial	proofs::selection::fixed_finds_the_serial_of_each_rank	fixed selection returns the serial of its rank
 fixed-serial	proofs::selection::fixed_selection_reads_two_digests	fixed serial is in range|fixed serial is in stock
-fixed-retry	proofs::selection::fixed_selection_reads_two_digests	internal error: entered unreachable code
+fixed-retry	proofs::selection::fixed_selection_reads_two_digests	fixed selection returns a serial after accepting a digest
 buyback-value	proofs::inventory::record_win_amount	buyback amount is the rate rounded down
 buyback-deadline	proofs::inventory::record_win_deadline	buyback deadline is exact|record win rejects overflowing deadline
 weighted-sample	proofs::selection::weighted_selects_eligible_tier	weighted result requires an eligible tier

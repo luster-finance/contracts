@@ -13,6 +13,11 @@ fi
 root=$(git rev-parse --show-toplevel)
 spec="$root/.github/gacha-proofs"
 saved="$RUNNER_TEMP/share-$1-attempt-${GITHUB_RUN_ATTEMPT:-1}.p7m"
+# With an empty third column, verify-harness.sh would run the mutated program as if it were a proof.
+if ! awk -F '\t' 'NF != 3 || $1 == "" || $2 == "" || $3 == "" { bad = 1 } END { exit bad || NR == 0 }' "$spec/mutations.tsv"; then
+  echo "Each line of mutations.tsv needs a mutation, a harness and assertions, separated by tabs." >&2
+  exit 1
+fi
 mapfile -t rows < "$spec/mutations.tsv"
 mapfile -t all < <(cut -f 2 "$spec/mutations.tsv" | awk '!seen[$0]++')
 mapfile -t harnesses < <(printf '%s\n' "${all[@]}" | awk -v share="$1" -v shares="$2" 'NR % shares == share % shares')

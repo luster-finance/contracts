@@ -129,7 +129,8 @@ fn fixed_finds_the_serial_of_each_rank() {
 }
 
 // All sixteen words of two digests, with the real count. The loop over the words uses the mask only
-// through its count and through the search that the two harnesses above cover for every mask.
+// through its count and through the search that the two harnesses above cover for every mask. Only a
+// stock of three rejects a word here, and the word is zero.
 #[kani::proof]
 #[kani::unwind(9)]
 #[kani::stub(solana_sha256_hasher::hashv, two_digests)]
@@ -282,8 +283,9 @@ fn weighted_selects_eligible_tier() {
             "tier and position selection both retry"
         );
     }
+    // Comparing whole arrays would loop over their 64 bytes and exceed the unwind limit.
     kani::cover!(
-        available != [0; TIERS] && result.is_err(),
+        available.iter().any(|mask| *mask != 0) && result.is_err(),
         "stock with no eligible tier"
     );
 }
