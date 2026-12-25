@@ -13,6 +13,9 @@ fi
 report=$(mktemp)
 trap 'rm -f -- "$report"' EXIT
 limit=${GACHA_PROOF_LIMIT:-20m}
+# A runner has 16 GiB. One that runs out loses its job, its log and the harnesses that were left.
+# Within 13 GiB, CBMC reports that it is out of memory, and this harness alone has no result.
+ulimit -v $((13 * 1024 * 1024))
 lock_digest=$(sha256sum Cargo.lock)
 export CARGO_NET_OFFLINE=true
 export CARGO_TERM_COLOR=never
