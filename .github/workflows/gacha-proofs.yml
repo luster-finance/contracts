@@ -1,4 +1,4 @@
-name: Gacha proof log check
+name: Gacha proofs
 on:
   pull_request:
     paths:
@@ -22,27 +22,34 @@ concurrency:
   group: gacha-proofs-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
-  # No proof runs here. The results are made up to check what the public log shows.
-  made-up-results:
+  proofs:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
         share: [1, 2, 3, 4]
     env:
-      GACHA_PROOF_LIMIT: 5s
-      LOG_CHECK_SHARE: ${{ matrix.share }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Count the made-up results
+      - name: Install Kani 0.69.0
+        timeout-minutes: 20
         run: |
-          export PATH="$GITHUB_WORKSPACE/.github/gacha-proofs/log-check:$PATH"
-          bash .github/gacha-proofs/check-proofs.sh ${{ matrix.share }} 4
+          cargo +stable install --locked kani-verifier --version 0.69.0
+          cargo kani setup
+          cargo kani --version
+          cargo +stable fetch --locked
+      # This step compiles the harnesses and verifies nothing, so its errors can be public.
+      - name: Build the harnesses
+        timeout-minutes: 40
+        run: cargo kani --only-codegen -Z stubbing -p gacha --lib
+      - name: Count the results
+        run: bash .github/gacha-proofs/check-proofs.sh ${{ matrix.share }} 4
       - name: Save the encrypted log of a failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -51,3 +58,22 @@ jobs:
           path: ${{ runner.temp }}/share-${{ matrix.share }}-attempt-${{ github.run_attempt }}.p7m
           if-no-files-found: ignore
           retention-days: 1
+  same-gacha-binary:
+    if: endsWith(github.head_ref || github.ref_name, '-gacha-proofs')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned SBF builder distribution
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o agave.tar.bz2
+          echo '165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  agave.tar.bz2' | sha256sum -c -
+          tar -xjf agave.tar.bz2
+          echo "$RUNNER_TEMP/solana-release/bin" >> "$GITHUB_PATH"
+      - name: Compare Gacha SBF binaries
+        run: bash .github/gacha-proofs/compare-sbf.sh "$(git merge-base origin/main HEAD)" HEAD
