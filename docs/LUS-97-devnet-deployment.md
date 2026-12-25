@@ -2,7 +2,7 @@
 
 This runbook puts the ECVRF program under a new program ID. It runs in two stages. Stage 1 creates the program, the pool and 100 coins. Stage 2 connects the settlement worker, registers its public key and makes six trial purchases. Each stage needs the owner's approval.
 
-**Both stages were carried out on 2026-12-23. Do not repeat them.** The results are [below](#values-to-publish-after-each-stage). The settings of the running worker are in [wrangler.jsonc](../settler/wrangler.jsonc), and its operation is in [its guide](SETTLER.md).
+**Both stages were carried out on 2026-12-23. Do not repeat them.** The results are [below](#values-to-publish-after-each-stage). The program was upgraded on 2026-12-25, and [that record](#upgrade-of-2026-12-25) describes the build that runs now. The settings of the running worker are in [wrangler.jsonc](../settler/wrangler.jsonc), and its operation is in [its guide](SETTLER.md).
 
 | Identity | Address |
 | --- | --- |
@@ -204,6 +204,46 @@ Stage 1 ran from 13:25:29 to 13:29:30 JST without a stop or a rerun. Every cost 
 
 The finalized slot just before the deployment was 536103571. An indexer for this deployment starts there. At slot 536104456 the names, URIs and collection of all 100 coins matched the live metadata, the pool held all of them, and its root was the approved inventory hash. Purchases were closed with the reason `unconfigured`. The published values are [below](#after-stage-1).
 
+### Upgrade of 2026-12-25
+
+The upgrade of LUS-162 followed [its runbook](LUS-162-upgrade.md). It adds the instruction that closes a finished ticket and returns the deposit to the buyer. The program ID, the pool, the coins, the registered key and the Payments program did not change. The rows of the first deployment stay [below](#after-stage-1), but their SHA-256 no longer describes the running program.
+
+| Value | Result |
+| --- | --- |
+| Program ID | `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6` |
+| Source commit | `a1fce2e5d0a93d4821af5291708845934e5890d6` |
+| SHA-256 of `gacha.so` | `8c0ac0ffa6b2b152fba638c2d2d3ede97b836beed7b25bb81a94e0a2c869f871`, 569,824 bytes |
+| SHA-256 of `gacha-recovery.so`, built and not installed | `d5917131e51cce7f1ef3933a79a80857c46721bf2fd5c54b133d7be3bf80afc7`, 558,392 bytes |
+| SHA-256 of the IDL, `client/idl/gacha.json` | `0c0bc0f1d904aed3313335fd593bc25cfcb013298dabf0552f5e231ba751a02d` |
+| Build command and tools | `just --no-dotenv build build-gacha-recovery`, Agave 4.4.2, on macOS on arm64 |
+| Upgrade transaction and slot | `tjo6RdbsfAWBMssdqjUbV5yXBdTQ8WF9kPff2ZbidgCkxXjeHfwkN9LU3nr2MyXFZTXZR2zUW3Jx9kY3zPpmnJC`, 536888631 |
+| Upgrade authority | `2KTk6hE1Gvp8WEF8bqY74D74Xxdk4N9yAMz2xwLYxjWo`, as before |
+| Comparison with the build | `deploy-gacha.ts verify` matched the finalized bytes at 17:41 and 18:36 JST. No buffer was left. |
+
+| Cost | Lamports |
+| --- | --- |
+| Buffer | 1,467,721,675, used up by the upgrade |
+| Returned by the upgrade (`spill`) | 1,431,033,075 |
+| Rent of the program data, before and after | 1,431,053,675 and 1,467,742,275 |
+| Fees of the buffer | 3,037,403 |
+| Fee of the upgrade | 5,000 |
+| Spent for good or held by the larger program | 39,731,003 |
+
+| Step | Time (JST) |
+| --- | --- |
+| Write the buffer. The public RPC [refused many writes](LUS-162-upgrade.md#when-the-public-rpc-refuses-the-writes), and the write was interrupted and resumed several times. | 15:28:30 to 17:27:37 |
+| Purchases stopped | 17:36:03 |
+| Worker stopped, then no quote and no ticket was open | 17:36:17, 17:40:55 |
+| Upgrade verified | 17:41:03 |
+| Worker resumed, testers could buy | 17:41:49, 17:42:08 |
+| Test purchases: one win, and one refund with the drill | 17:43 and 17:46 |
+| Stage 2 of [the returns](SETTLER.md#turn-on-the-returns): both tickets closed by `27RNVEY12d36omtWm8QWAK2aUeyKQnBdQqTTRePnrPzPuWYfzzBvG8TzMrk3YDzbNA3TGaKYFs6gU9x2ZRhFbvsK` | 17:47:40 |
+| Purchases open for everyone again, 12.5 minutes after the stop | 17:48:34 |
+| Stage 3: the 23 older tickets closed in four transactions, each once and the oldest first | 18:10:52 to 18:11:38 |
+| One more win, returned by itself 93 seconds after its purchase | 18:35:27 |
+
+Each closed ticket returned 2,940,650 lamports to the buyer on the ticket, and its public proof still verified afterwards.
+
 ## If stage 1 fails
 
 "Rerun" means the deploy command of step 3 with the same two paths. It reads the chain and continues. After an interruption it waits for a safe point. When it stops, it prints the current upgrade authority, the buffer address and the lamports in the buffer.
@@ -323,7 +363,7 @@ console.log({
 | ECVRF configuration address | `CtCivb3rFqBu9gat9rPsa8uRAwkaUd6EH6jZyQTk3coP`, created in stage 2 |
 | Inventory root (`inventoryRoot`) | `102751c72402de97d7a52c481f964ce196964ffa1b8f96864860d80337530251` |
 | Source commit | `5f2c8e35a773c09220bad0a7f049ccc28956f321` |
-| SHA-256 of `gacha.so` | `d499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407`, 555,576 bytes |
+| SHA-256 of `gacha.so` until [the upgrade of 2026-12-25](#upgrade-of-2026-12-25) | `d499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407`, 555,576 bytes |
 | Comparison with the source: commands, time and result | The build of the source commit at 12:47 JST has this SHA-256. `deploy-gacha.ts verify` matched it with the finalized bytes at 13:26:59 JST. At 13:29:29 JST the file from `solana program dump` was identical to the build under `cmp`. The build machine was macOS on arm64. |
 
 To compare with the source, build the recorded commit as in step 1 of stage 1 and run `shasum -a 256 target/deploy/gacha.so`. Then run the `verify` command above with that hash. It reads the deployed bytes from the chain. State which machine type built it, because a second machine has not been checked.

@@ -225,33 +225,30 @@ impl Currency {
             get_associated_token_address_with_program_id(&owner, &self.mint(), &program)
         })
     }
+    pub fn create_ata_ix(self, net: &Localnet, owner: Pubkey) -> Instruction {
+        create_associated_token_account_idempotent(
+            &net.admin(),
+            &owner,
+            &self.mint(),
+            &self.program().unwrap(),
+        )
+    }
     pub fn create_ata(self, net: &Localnet, owner: Pubkey) {
-        let program = self.program().unwrap();
-        net.send(
-            &net.admin,
+        net.send(&net.admin, &[], &[self.create_ata_ix(net, owner)]);
+    }
+    pub fn mint_to_ix(self, net: &Localnet, owner: Pubkey, amount: u64) -> Instruction {
+        spl_token_2022_interface::instruction::mint_to(
+            &self.program().unwrap(),
+            &self.mint(),
+            &self.ata(owner).unwrap(),
+            &net.admin(),
             &[],
-            &[create_associated_token_account_idempotent(
-                &net.admin(),
-                &owner,
-                &self.mint(),
-                &program,
-            )],
-        );
+            amount,
+        )
+        .unwrap()
     }
     pub fn mint_to(self, net: &Localnet, owner: Pubkey, amount: u64) {
-        net.send(
-            &net.admin,
-            &[],
-            &[spl_token_2022_interface::instruction::mint_to(
-                &self.program().unwrap(),
-                &self.mint(),
-                &self.ata(owner).unwrap(),
-                &net.admin(),
-                &[],
-                amount,
-            )
-            .unwrap()],
-        );
+        net.send(&net.admin, &[], &[self.mint_to_ix(net, owner, amount)]);
     }
     pub fn balance(self, net: &Localnet, owner: Pubkey, commitment: &str) -> u64 {
         match self {
