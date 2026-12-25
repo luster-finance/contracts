@@ -170,7 +170,7 @@ The person who releases web registers four versions before this step and switche
 After the upgrade in step 5, never switch to version 1 or to another version that issues quotes for request IDs of the old form. The new program refuses those purchases with `InvalidRequestId`. To stop the quotes again, use version 2.
 
 1. Let web switch to version 2, which issues no quotes.
-2. Note the time with `date +%s`. Directly after that, set `MANUAL_STOP` to `1` in the settlement worker and deploy it, as in [its guide](SETTLER.md#automatic-stop-and-resume).
+2. Note the time that `bun -e 'console.log(Date.parse((await fetch("https://testnet.luster.finance/api/gacha/status")).headers.get("date")) / 1000)'` prints. It is from the clock of Cloudflare, where the worker runs, because a local clock can be ahead. Directly after that, set `MANUAL_STOP` to `1` in the settlement worker and deploy it, as in [its guide](SETTLER.md#automatic-stop-and-resume).
 3. Continue only when web issues no quote and the worker itself shows the manual stop: after the noted time, `manual-stop` is in its log, or `manualStopSince` in its state file is later than that time. An older entry belongs to an earlier stop. The log must also show no `manual-stop-ended` after it. If a manual stop was already active before the deployment, the worker keeps its older time and logs nothing new. Then empty `MANUAL_STOP`, deploy, wait for `manual-stop-ended` and repeat item 2. Read the file with `bunx wrangler r2 object get luster-ecvrf-checks/settler-state/EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG/GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6/FsgT28siLi3KPdoowNciQfgfVtBXXs9QV3n6xmxVXUMw.json --remote --file settler-state.json`. The public `status` is not enough, because it also answers `stopped` to everyone while web issues quotes to testers only.
 
 The worker accepts no quote that expires more than 120 seconds ahead, so this is an upper bound for the newest one. The other 60 seconds are a margin, because a local clock that is behind the clock of the worker would end the wait too early.
@@ -202,7 +202,7 @@ echo "$upgrade_slot"
 
 `Verified upgrade` gives the slot and the returned lamports (`spill`), and `Upgrade signature` the transaction. `upgrade_slot` is the last value of the line `Verified at finalized`, and the count below starts there. If `upgrade` was interrupted, repeat the block. When the program already has the build, it sends nothing.
 
-If the answer to `upgrade` was lost, the repeated command prints `Upgrade signature unknown` and no returned lamports. Read both from the finalized history. This needs no key and sends nothing:
+If the answer to `upgrade` was lost, the repeated command prints `Upgrade signature unknown` and no returned lamports. Read both from the finalized history. This needs no key and sends nothing. Replace `<buffer address>` with the public address that you recorded in step 1:
 
 ```sh
 bun --env-file=/dev/null -e "
@@ -215,19 +215,19 @@ const landed = history.filter((entry) => entry.err === null && entry.slot === Nu
 if (landed.length !== 1) throw new Error('Found ' + landed.length + ' transactions of the buffer in this slot');
 const [{ signature }] = landed;
 const transaction = await connection.getTransaction(signature, { maxSupportedTransactionVersion: 0 });
-if (!transaction?.meta) throw new Error('The RPC did not return ' + signature);
+if (transaction?.meta == null) throw new Error('The RPC did not return ' + signature);
 const { preBalances, postBalances, fee } = transaction.meta;
 console.log({ signature, slot, returned: postBalances[0] - preBalances[0] + fee });
-" "$(solana-keygen pubkey "$GACHA_BUFFER")" "$upgrade_slot"
+" "<buffer address>" "$upgrade_slot"
 ```
 
-The upgrade uses up the buffer, so it is the transaction of the buffer in `upgrade_slot`. `returned` is what the admin received, without the fee, and equals `spill`. For the recovery build, use the slot that its `verify` prints instead of `$upgrade_slot`.
+The upgrade uses up the buffer, so it is the transaction of the buffer in `upgrade_slot`. `returned` is what the admin received, without the fee, and equals `spill`. For the recovery build, use the address of its buffer and the slot that its `verify` prints instead of `$upgrade_slot`.
 
 If the upgrade cannot be completed, [recover the buffer](#recover-an-unfinished-buffer).
 
 ### 6. Test, close and count
 
-1. Empty `MANUAL_STOP` and deploy the worker, as in [its guide](SETTLER.md#automatic-stop-and-resume). Its log must show `manual-stop-ended`.
+1. Empty `MANUAL_STOP` and deploy the worker, as in [its guide](SETTLER.md#automatic-stop-and-resume). Its log must show `manual-stop-ended`. Do not return web here. Item 2 switches it.
 2. Let web switch to [version 3](#4-stop-purchases-and-wait), which issues quotes to the testers only. Everyone else still gets none. `curl -H "x-draw-buyer: <public address of the tester>" https://testnet.luster.finance/api/gacha/status` must answer `open`. Without the header it answers `stopped` until purchases resume for everyone. The header changes the answer only after [web #125](https://github.com/luster-finance/web/pull/125) is released. An earlier web answers everyone the same, so its answer does not confirm this step.
 3. Make the test purchases and confirm a win and a refund. The refund uses [the refund drill](SETTLER.md#refund-drill), which also stops the pool. After the refund is paid, empty `REFUND_DRILL`, set `RESUME_STOP` to the number of the incident and deploy the worker, as in [Automatic stop and resume](SETTLER.md#automatic-stop-and-resume). The same command with the header must answer `open` again.
 4. Set `CLOSE_TICKETS` to `allowlist` and `CLOSE_TICKET_PURCHASES` to the signatures of these purchases, and deploy the worker, as in [stage 2 of the returns](SETTLER.md#turn-on-the-returns). Confirm that both accounts of each ticket are closed.
@@ -247,9 +247,10 @@ The command exits with status 2 if the RPC does not serve Devnet, if a transacti
 When the test purchases are closed and their proofs open, resume purchases for everyone. This does not wait for the proofs of the older tickets:
 
 1. Keep `CLOSE_TICKETS` at `allowlist` and `CLOSE_TICKET_PURCHASES` at the signatures of the test purchases, also in every later deployment of the worker. An empty list is an `invalid-setting` and turns the returns off, so the proofs of the older tickets come later.
-2. Let web switch to [version 4](#4-stop-purchases-and-wait). `status` must now answer `open` without the header. New draws are settled, refunded, claimed and proven as before. Their deposits stay in the open tickets, and web does not promise their return yet.
-3. Set `CLOSE_TICKETS` to `all` in [stage 3 of the returns](SETTLER.md#turn-on-the-returns), after every older ticket has its public proof. The worker then also closes the tickets that were bought in the meantime, and the deposits go to their buyers.
-4. When a day has passed without a new `returns-overdue`, web can set `DRAW_RENT_RETURN` to `1`, and the user documentation can describe the return.
+2. Let web switch to [version 4](#4-stop-purchases-and-wait). `status` must now answer `open` without the header. New draws are settled, refunded, claimed and proven as before. Their deposits stay in the open tickets, and web does not promise their return yet. One exception: a ticket whose refund waits because the buyer's account cannot receive it can be closed during `allowlist`, also when it is not in the list.
+3. Before the next release of web, commit `"QUOTE_REQUEST_ID": "timed-only"` to the `vars` in web's `wrangler.jsonc`. Without it, that release accepts request IDs of the old form again.
+4. Set `CLOSE_TICKETS` to `all` in [stage 3 of the returns](SETTLER.md#turn-on-the-returns), after every older ticket has its public proof. The worker then also closes the tickets that were bought in the meantime, and the deposits go to their buyers.
+5. When a day has passed without a new `returns-overdue`, web can set `DRAW_RENT_RETURN` to `1`, and the user documentation can describe the return.
 
 At the end, add the new build to the [deployment record](LUS-97-devnet-deployment.md#6-record-the-deployment) and keep the rows of the previous one: the commit, both hashes and sizes, the upgrade signature, `upgrade_slot`, the upgrade authority and the returned lamports. The hash `d499659a…` in that record then no longer describes the running program.
 
