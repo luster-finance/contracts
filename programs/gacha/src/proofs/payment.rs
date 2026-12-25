@@ -661,12 +661,7 @@ fn the_deadline_separates_settlement_and_refund() {
     kani::cover!(open && ticket.deadline_slot == 0, "deadline at slot zero");
 }
 
-#[kani::proof]
-#[kani::unwind(33)]
-#[kani::stub(<Clock as SolanaSysvar>::get, clock)]
-#[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
-fn refund_rejects_a_repeat() {
-    let weighted: bool = kani::any();
+fn check_one_refund(weighted: bool) {
     SLOT.store(kani::any(), Relaxed);
     let mut stored_ticket = Stored::<TICKET_LEN>::new(TICKET, 1);
     let mut stored_record = Stored::<RECORD_LEN>::new(RECORD, 1);
@@ -692,9 +687,10 @@ fn refund_rejects_a_repeat() {
         bumps: RefundEcvrfBumps::default(),
     });
     kani::assume(first.is_ok());
-    // Put the ticket back in the pool, so only the ticket itself can reject the second call.
+    // Put the ticket back in the pool, so only the ticket itself can reject the second call. A new
+    // list has a length that Kani knows, which keeps the check small.
     if let Some(pool) = &mut accounts.inventory {
-        pool.queue.push(TICKET);
+        pool.queue = vec![TICKET];
     }
     if let Some(pool) = &mut accounts.machine {
         pool.pending = Some(TICKET);
@@ -710,8 +706,23 @@ fn refund_rejects_a_repeat() {
         is_error(&second, InventoryError::InvalidState),
         "a refunded ticket cannot be refunded again",
     );
-    kani::cover!(weighted, "repeat on a weighted pool");
-    kani::cover!(!weighted, "repeat on a fixed pool");
+    kani::cover!(first.is_ok(), "repeat after a refund");
+}
+
+#[kani::proof]
+#[kani::unwind(33)]
+#[kani::stub(<Clock as SolanaSysvar>::get, clock)]
+#[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
+fn a_fixed_refund_rejects_a_repeat() {
+    check_one_refund(false);
+}
+
+#[kani::proof]
+#[kani::unwind(33)]
+#[kani::stub(<Clock as SolanaSysvar>::get, clock)]
+#[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
+fn a_weighted_refund_rejects_a_repeat() {
+    check_one_refund(true);
 }
 
 // The functions below let a settlement run to its end. Each returns a success of the real function.
@@ -778,9 +789,16 @@ fn check_settled(result: &Result<()>, before: &Ticket, after: &Ticket, record: &
 /// pool, so only the ticket and its record can reject the refund.
 fn check_no_refund(mut accounts: SettleEcvrf) {
     SLOT.store(kani::any(), Relaxed);
-    // The settlement leaves the ticket in the queue and moves the head past it.
+    // The settlement leaves the ticket in the queue and moves the head past it. As above, the
+    // list is a new one.
     if let Some(pool) = &mut accounts.inventory {
-        pool.queue.push(TICKET);
+        kani::assert(
+            pool.settled == 1,
+            "a settlement moves the head of the queue by one",
+        );
+        // The same value as a constant, so that Kani also knows the position of the ticket.
+        pool.settled = 1;
+        pool.queue = vec![TICKET, TICKET];
     }
     if let Some(pool) = &mut accounts.machine {
         pool.pending = Some(TICKET);

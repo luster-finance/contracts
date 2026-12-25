@@ -46,7 +46,8 @@ settle-late	proofs::payment::the_deadline_separates_settlement_and_refund	no slo
 refund-early	proofs::payment::the_deadline_separates_settlement_and_refund	no slot allows both a settlement and a refund
 refund-late	proofs::payment::the_deadline_separates_settlement_and_refund	a refund is open exactly from the deadline
 refund-unmarked	proofs::payment::the_deadline_separates_settlement_and_refund	only a refund marks the ticket refunded
-refund-unmarked	proofs::payment::refund_rejects_a_repeat	a refunded ticket cannot be refunded again
+refund-unmarked	proofs::payment::a_fixed_refund_rejects_a_repeat	a refunded ticket cannot be refunded again
+refund-unmarked	proofs::payment::a_weighted_refund_rejects_a_repeat	a refunded ticket cannot be refunded again
 refund-settled	proofs::payment::a_fixed_settlement_ends_the_purchase	a settled ticket cannot be refunded
 refund-settled	proofs::payment::a_weighted_settlement_ends_the_purchase	a settled ticket cannot be refunded
 settle-unmarked	proofs::payment::a_fixed_settlement_ends_the_purchase	a settled ticket is won
