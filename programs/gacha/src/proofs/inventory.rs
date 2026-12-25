@@ -316,7 +316,7 @@ fn remove_rejects_a_free_slot() {
     );
 }
 
-fn pending_ticket() -> Ticket {
+pub(super) fn pending_ticket() -> Ticket {
     Ticket {
         pool: Pubkey::default(),
         buyer: Pubkey::default(),
@@ -345,7 +345,7 @@ fn pending_ticket() -> Ticket {
 const BUYBACK_SLOTS: u128 = 216_000;
 
 // `insert_adds_one_prize` proves that `insert` turns an empty machine into this state.
-fn machine_with_one_prize(buyback_bps: u16, value: u64) -> Machine {
+pub(super) fn machine_with_one_prize(buyback_bps: u16, value: u64) -> Machine {
     let mut machine = empty_machine(policy(buyback_bps), 1);
     machine.available[0] = 1;
     machine.remaining[0] = 1;

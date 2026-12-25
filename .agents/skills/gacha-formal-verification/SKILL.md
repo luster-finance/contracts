@@ -1,6 +1,6 @@
 ---
 name: gacha-formal-verification
-description: Maintain the Gacha Kani proofs when changing selection, machine inventory, policy validation, or ticket and buyback arithmetic.
+description: Maintain the Gacha Kani proofs when changing selection, machine inventory, policy validation, ticket and buyback arithmetic, or the settlement, refund, claim and close of a purchase.
 ---
 
 # Gacha formal verification
@@ -11,9 +11,9 @@ Use the [coverage table](#coverage) when a diff changes a listed function, its i
 
 Kani runs only on GitHub Actions. A result holds only for the commit of its run. This repository and its Actions logs are public, so the public log has only the number of each result.
 
-1. Start the [Gacha proofs workflow](../../../.github/workflows/gacha-proofs.yml). Its `on:` block names the events, branches and paths that start it, so push a commit that matches them. Use `gh run rerun <run id>` to repeat a run.
+1. Start the [Gacha proofs workflow](../../../.github/workflows/gacha-proofs.yml). Its `on:` block names the events, branches and paths that start it, so push a commit that matches them. A draft pull request runs no proof, and marking it ready starts them. Use `gh run rerun <run id>` to repeat a run.
 2. Read the build step first. It compiles the harnesses and verifies nothing. Its errors are public.
-3. Read the last two lines of `Count the results` in each of the four jobs. The job fails unless every count except `passed` and `caught` is zero.
+3. Read the last two lines of `Count the results` in each of the seven jobs. The job fails unless every count except `passed` and `caught` is zero.
 
    ```text
    proofs: passed N, failed N, timed out N, no result N
@@ -30,24 +30,24 @@ Kani runs only on GitHub Actions. A result holds only for the commit of its run.
 
 ### Find the proof that failed
 
-A failed job saves one artifact for one day, named after its share and attempt. It holds the full log, encrypted for [log-certificate.pem](../../../.github/gacha-proofs/log-certificate.pem). Only the holder of the private key can read it, so ask the maintainer. Use OpenSSL 3 and a folder outside the checkout.
+A failed job saves one artifact for one day, named after its share and attempt. It holds the full log, encrypted for [log-certificate.pem](../../../.github/gacha-proofs/log-certificate.pem). Only the holder of the private key can read it, so ask the maintainer. Use OpenSSL 3 and a folder outside the checkout. List the artifacts, then handle them one at a time:
 
 ```sh
-gh run download <run id> --repo luster-finance/contracts --dir <private folder>
-gh api repos/luster-finance/contracts/actions/runs/<run id>/artifacts --jq '.artifacts[].id'
-gh api -X DELETE repos/luster-finance/contracts/actions/artifacts/<artifact id>
-openssl cms -decrypt -inform DER -in <file>.p7m -recip .github/gacha-proofs/log-certificate.pem -inkey <private key> | tr -d '\0' > <private folder>/share.log
-grep -a '^RESULT' <private folder>/share.log
+gh api repos/luster-finance/contracts/actions/runs/<run id>/artifacts --jq '.artifacts[] | [.id, .name] | @tsv'
+gh run download <run id> --repo luster-finance/contracts --name <name> --dir <private folder>
+openssl cms -decrypt -inform DER -in <private folder>/<name>.p7m -recip .github/gacha-proofs/log-certificate.pem -inkey <private key> -out <private folder>/<name>.raw \
+  && tr -d '\0' < <private folder>/<name>.raw > <private folder>/<name>.log && grep -a '^RESULT' <private folder>/<name>.log
+gh api -X DELETE repos/luster-finance/contracts/actions/artifacts/<id>
 ```
 
-Delete every artifact of the run as soon as it is on your disk, then run the second command again and check that it prints nothing. A log that was changed does not decrypt. Discard the output when `openssl` reports an error.
+Delete an artifact only after the third command printed the `RESULT` lines of that same name, and pass only its ID. The log exists nowhere else. When `openssl` reports an error, discard its output, keep the artifact and download it again. A log that was changed does not decrypt. After the last one, run the first command again and check that it prints nothing.
 
 Never print a name, a trace or a time from that log in a commit, issue, pull request or workflow. To repeat one harness, use a private Linux machine with Kani 0.69.0. Run `cargo +stable fetch --locked`, apply a patch from `.github/gacha-proofs/mutations/` when you want its mutation, and run `bash .github/gacha-proofs/verify-harness.sh <harness> [<assertions>]`. That script prints every detail, so a workflow must call it only through `check-proofs.sh`.
 
-To replace the key, create a new pair outside the checkout and commit only the certificate:
+The certificate has the name `LUS-231 CI exploration` and ends on 2027-01-23. A log can still be encrypted and read after that day. To replace the key, create a new pair outside the checkout and commit only the certificate. This command gives the same name and length of 30 days:
 
 ```sh
-openssl req -x509 -newkey rsa:3072 -nodes -days 365 -subj /CN=gacha-proofs -keyout <private key> -out .github/gacha-proofs/log-certificate.pem
+openssl req -x509 -newkey rsa:3072 -nodes -days 30 -subj '/CN=LUS-231 CI exploration' -keyout <private key> -out .github/gacha-proofs/log-certificate.pem
 ```
 
 ### Compare the program binary
@@ -63,7 +63,7 @@ openssl req -x509 -newkey rsa:3072 -nodes -days 365 -subj /CN=gacha-proofs -keyo
 
 Do not put a suspected defect in a commit, issue, pull request or public log. Send the failing inputs and the code steps in a direct message to the maintainer or to the person who gave you the task. This repository has no private report form.
 
-When you add a harness, add at least one mutation for it. Kani stops a path at its first failed assertion, so name a second assertion on a row only when some input passes the first one. Each job runs every fourth harness in the order of `mutations.tsv`. Keep at least three harnesses in each job, because the counts of a smaller job can name the proof.
+When you add a harness, add at least one mutation for it. Kani stops a path at its first failed assertion, so name a second assertion on a row only when some input passes the first one. One run is a proof or a mutation, and stops after 20 minutes. `check-proofs.sh` gives the harnesses with the most runs out first, each to the job with the fewest runs so far. It stops before the first proof when a job has fewer than three harnesses, because its counts could name the proof, or when its runs and the 60 minutes of setup could pass the 350 minutes of the job. Then change the number of shares in the workflow, in both places. At most four jobs run at the same time.
 
 ## Coverage
 
@@ -91,6 +91,13 @@ Source sync commit `1ca5f35728da1359dc3e8b68c92a8a8bcf0b3ffc`. This identifies t
 | Buyback amount times 10,000 is at most value times basis points, and the difference is below 10,000 | `Machine::record_win`, `settlement.rs` | `proofs::inventory::record_win_amount` | One registered prize with any positive `u64` value, 0 through 10,000 bps, and any slot whose buyback deadline fits in `u64`. The harness sets the state after the insert itself. | A buyer could receive the wrong offer. |
 | Buyback deadline is 216,000 slots after the draw or reports overflow | `Machine::record_win`, `settlement.rs` | `proofs::inventory::record_win_deadline` | The same prize, values and bps, and any `u64` slot. | A buyer could get the wrong window to accept the offer. |
 | Ticket deadline equals admission slot plus timeout or reports overflow | `request`, `ecvrf.rs` | `proofs::admission::ticket_deadline_arithmetic` | Admitted fixed or weighted pool, any `u64` clock slot, fixed timeout of 96 slots or a policy timeout from 10 through 256. Observe the ticket at the snapshot call before quote validation. Unwind 33, enough to compare a 32-byte key. | Settlement and refund could open or close at the wrong slot. |
+| SOL of a claim goes only to the wallet fixed for the outcome: the buyer after a refund, the proceeds wallet otherwise. Exactly the price moves, and no other balance changes. | `claim`, `tickets.rs` | `proofs::payment::claim_pays_sol_to_the_recorded_recipient` | Any state, `claimed` flag, price, buyer, proceeds wallet, balances and passed recipient. No token accounts. The two balances fit in a `u64` together. Unwind 33. | A payment could go to another wallet. |
+| Tokens of a claim go only to the token account of that wallet. The whole escrow moves, and its rent returns to the buyer. | `claim`, `tickets.rs` | `proofs::payment::claim_pays_tokens_to_the_recorded_recipient` | As above, with any mint, both token programs, any addresses, owner and amounts of the token accounts, and any of them left out. See [the token stubs](#how-the-payment-rows-work). Unwind 33. | A payment could go to another wallet. |
+| A ticket that was paid cannot be claimed again | `claim`, `tickets.rs` | `proofs::payment::claim_rejects_a_repeat` | Any SOL ticket whose first claim succeeds, then a second claim with any recipient. The two rows above cover the flag for every ticket. Unwind 33. | One purchase could be paid out twice. |
+| A settlement is open exactly before the deadline and a refund exactly from it, for a pending ticket without a settlement. No slot allows both. | `settle` and `refund`, `ecvrf.rs` | `proofs::payment::the_deadline_separates_settlement_and_refund` | Both handlers with the same ticket. Any state, deadline, slot and record, on either pool with the ticket at its head. `settle` stops at the slot hash, right after this check. Unwind 33. | A buyer could get both the prize and the money, or neither. |
+| A refunded ticket cannot be refunded again | `refund`, `ecvrf.rs` | `proofs::payment::refund_rejects_a_repeat` | Any ticket whose first refund succeeds, put back in the pool, at any later or earlier slot. Unwind 33. | The history of one purchase could show two refunds. |
+| A settlement that succeeds marks the ticket won, writes the record and keeps the payment terms. A refund then fails at any slot. | `settle` and `refund`, `ecvrf.rs`, and `Machine::record_win`, `settlement.rs` | `proofs::payment::a_fixed_settlement_ends_the_purchase`, `proofs::payment::a_weighted_settlement_ends_the_purchase` | Any ticket and slot. Any stock and serial of the fixed pool, or one prize in the machine. The proof, hashes, addresses and Core transfer are replaced with a success. Unwind 33. | A buyer could get both the prize and the money. |
+| A record closes exactly when the ticket was paid out, its record matches the outcome, 256 slots have passed since the deadline, no buyback offer is open and the request ID cannot be used again | `close`, `close_ticket.rs` | `proofs::payment::a_record_closes_only_when_every_condition_holds` | Any state, flag, record, deadline, buyback terms, request ID, slot and time. The event call is replaced with a success. Unwind 33. | The evidence or the claim of an open purchase could be deleted. |
 
 The selection stubs return any 32 bytes on each hash call, except where a row says that the first word gives the rank. A draw that needs more digests than the bound is not checked. The weighted stub starts a new count at each hash of three parts, which is the first hash of the tier or the position. These checks cover selection safety within the bound. Fairness, distribution, hash correctness, and termination are outside the scope.
 
@@ -113,6 +120,17 @@ The two buyback harnesses together cover every positive value, every rate from 0
 - They start from the state that `insert` leaves in an empty machine, without calling `insert`. `insert_adds_one_prize` proves that `insert` makes that state. If `insert` starts to write another field, add the field to `machine_with_one_prize`.
 - No assertion compares the amount with the value. The limit follows from the checked property: amount times 10,000 is at most value times bps, which is at most value times 10,000. This step relies on `Policy::validate` keeping the rate at or below 10,000 bps.
 
-The admission harness supplies typed accounts and a symbolic clock. Anchor account constraints, authenticated quotes, CPI, payment, refunds and deposit transfers remain covered by their own checks.
+The admission harness supplies typed accounts and a symbolic clock. Anchor account constraints, authenticated quotes, CPI and deposit transfers remain covered by their own checks.
+
+### How the payment rows work
+
+The harnesses in `payment.rs` call the handlers themselves. They build the accounts that Anchor passes to a handler, with free values in every field that decides a payment. These limits apply:
+
+- The constraints of the account structs did not run. A row assumes what they check, such as `has_one = buyer`, the seeds, the owner program and `close = buyer`. So Kani does not check that the rent of a closed record goes to the buyer.
+- A second call uses the accounts in memory after the first one. Kani does not check that Anchor writes them back, or that the runtime undoes every change when a handler returns an error.
+- The token stubs change the balances of the accounts that `claim` passes, as the token program would. They accept every authority, mint and decimals. The token program can only reject more. A combination of the three keys replaces the associated token address, so the row does not check that the real address is unique.
+- The two settlement rows check what `settle` writes after a success. They do not check the proof, the hashes, the chosen prize or the Core transfer. The weighted row starts with empty prize data, because `close` shrinks it in the memory layout of the runtime.
+- `settle` moves no payment. The payment leaves the ticket only in `claim`. The amounts of `buyback` and `withdraw_treasury` are outside these rows.
+- The rows for the deadline and for the claim join through the state: only a refund writes `Refunded`, and `claim` pays the buyer only in that state. `buyback` writes `BoughtBack` after `Won`, and both pay the proceeds wallet. This step comes from reading the code.
 
 When a covered function or assumption changes, update the table and the patch that breaks its property. Move the source sync commit after checking the new program source against the harness and seeing the original and patched runs.

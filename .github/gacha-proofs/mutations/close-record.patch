@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/close_ticket.rs
++++ b/programs/gacha/src/close_ticket.rs
+@@ -49,7 +49,7 @@
+         receipt.claimed
+             && match receipt.state {
+                 TicketState::Pending => false,
+-                TicketState::Refunded => a.record.settlement.is_none(),
++                TicketState::Refunded => true,
+                 TicketState::Won | TicketState::BoughtBack => a.record.settlement.is_some(),
+             },
+         InventoryError::InvalidState

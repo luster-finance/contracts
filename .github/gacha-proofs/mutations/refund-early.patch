@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/ecvrf.rs
++++ b/programs/gacha/src/ecvrf.rs
+@@ -677,7 +677,7 @@
+     require!(
+         t.state == TicketState::Pending
+             && a.record.settlement.is_none()
+-            && Clock::get()?.slot >= t.deadline_slot,
++            && Clock::get()?.slot.saturating_add(1) >= t.deadline_slot,
+         InventoryError::InvalidState
+     );
+     match (&mut a.inventory, &mut a.machine) {

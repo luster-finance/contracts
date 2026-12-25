@@ -1,0 +1,10 @@
+--- a/programs/gacha/src/settlement.rs
++++ b/programs/gacha/src/settlement.rs
+@@ -28,7 +28,6 @@
+     ) -> Result<()> {
+         self.remove(prize)?;
+         self.pending = None;
+-        ticket.state = TicketState::Won;
+         ticket.tier = prize.tier;
+         ticket.position = prize.position;
+         ticket.asset = prize.asset;

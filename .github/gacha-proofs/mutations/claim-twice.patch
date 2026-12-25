@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/tickets.rs
++++ b/programs/gacha/src/tickets.rs
+@@ -45,7 +45,7 @@
+     let a = ctx.accounts;
+     let t = &mut a.receipt;
+     require!(
+-        t.state != TicketState::Pending && !t.claimed,
++        t.state != TicketState::Pending,
+         MachineError::InvalidState
+     );
+     let refunded = t.state == TicketState::Refunded;

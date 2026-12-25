@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/tickets.rs
++++ b/programs/gacha/src/tickets.rs
+@@ -49,7 +49,7 @@
+         MachineError::InvalidState
+     );
+     let refunded = t.state == TicketState::Refunded;
+-    let recipient = if refunded { t.buyer } else { t.treasury };
++    let recipient = if refunded { t.treasury } else { t.buyer };
+     require_keys_eq!(recipient, a.recipient.key(), MachineError::InvalidPayment);
+     if t.payment_mint == payments::NATIVE_MINT {
+         require!(

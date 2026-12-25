@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/close_ticket.rs
++++ b/programs/gacha/src/close_ticket.rs
+@@ -60,7 +60,7 @@
+         .ok_or(InventoryError::Overflow)?;
+     let buyback_open = receipt.state == TicketState::Won
+         && receipt.buyback_amount > 0
+-        && clock.slot <= receipt.buyback_until;
++        && clock.slot < receipt.buyback_until;
+     let now = clock.unix_timestamp;
+     let expiry = request_expiry(receipt.request_id);
+     // New IDs are permanently expired at close. A pre-update ID over a century ahead stays outside

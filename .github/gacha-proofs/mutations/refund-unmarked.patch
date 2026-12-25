@@ -1,0 +1,10 @@
+--- a/programs/gacha/src/ecvrf.rs
++++ b/programs/gacha/src/ecvrf.rs
+@@ -694,7 +694,6 @@
+         }
+         _ => return err!(InventoryError::InvalidPolicy),
+     }
+-    t.state = TicketState::Refunded;
+     emit!(DrawRefunded {
+         pool: t.pool,
+         receipt: t.key(),

@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/tickets.rs
++++ b/programs/gacha/src/tickets.rs
+@@ -111,7 +111,7 @@
+             token_program.key(),
+             token_interface::CloseAccount {
+                 account: from.to_account_info(),
+-                destination: a.buyer.to_account_info(),
++                destination: a.recipient.to_account_info(),
+                 authority: t.to_account_info(),
+             },
+             signer,
