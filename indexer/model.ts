@@ -136,4 +136,3 @@ export type Snapshot<T> = { head: Head | null; finalized: Head | null; cursor: n
 export type Page<T> = { items: T[]; next: string | null };
 
 export type TierOdds = Tier & { numerator: number; denominator: number };
-export type ResetEvent = { action: 'reset' };

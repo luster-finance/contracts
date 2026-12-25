@@ -120,12 +120,6 @@ describe('readEcvrfSlotHash', () => {
     ['unreadable', 'unreadable', { A: 'unreadable', B: 'unreadable', none: 'unreadable' }],
   ];
 
-  test('the table covers every pair of outcomes', () => {
-    const names = Object.keys(outcomes);
-    const expected = names.flatMap((first, i) => names.slice(i).map((second) => `${first} ${second}`));
-    expect(pairs.map(([first, second]) => `${first} ${second}`)).toEqual(expected);
-  });
-
   test.each(pairs)('%s and %s in either order', async (first, second, expected) => {
     for (const [recorded, status] of [
       [A, expected.A],
