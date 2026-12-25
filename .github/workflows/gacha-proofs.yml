@@ -1,6 +1,7 @@
 name: Gacha proofs
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths:
       - "programs/**"
       - "Cargo.toml"
@@ -18,17 +19,19 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: gacha-proofs-${{ github.head_ref || github.ref_name }}
+  group: gacha-proofs-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
   proofs:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
+    # GitHub stops a job after 360 minutes. check-proofs.sh rejects a share that could pass this limit.
     timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        share: [1, 2, 3, 4]
+        share: [1, 2, 3, 4, 5, 6, 7]
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
@@ -48,7 +51,7 @@ jobs:
         timeout-minutes: 40
         run: cargo kani --only-codegen -Z stubbing -p gacha --lib
       - name: Count the results
-        run: bash .github/gacha-proofs/check-proofs.sh ${{ matrix.share }} 4
+        run: bash .github/gacha-proofs/check-proofs.sh ${{ matrix.share }} ${{ strategy.job-total }}
       - name: Save the encrypted log of a failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -60,7 +63,7 @@ jobs:
   same-gacha-binary:
     # After the proofs, so this run never holds more than four runners.
     needs: proofs
-    if: ${{ !cancelled() && endsWith(github.head_ref || github.ref_name, '-gacha-proofs') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && endsWith(github.head_ref || github.ref_name, '-gacha-proofs') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

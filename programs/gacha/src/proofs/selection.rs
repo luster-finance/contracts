@@ -7,7 +7,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 // hashv's return type is also the value type of SlotHashes in this dependency graph.
-trait SlotHashValue {
+pub(super) trait SlotHashValue {
     type Hash;
 }
 
@@ -15,7 +15,8 @@ impl<T> SlotHashValue for (u64, T) {
     type Hash = T;
 }
 
-type Hash = <<<SlotHashes as Deref>::Target as IntoIterator>::Item as SlotHashValue>::Hash;
+pub(super) type Hash =
+    <<<SlotHashes as Deref>::Target as IntoIterator>::Item as SlotHashValue>::Hash;
 
 static DIGESTS: AtomicU8 = AtomicU8::new(0);
 static RETRIES: AtomicU8 = AtomicU8::new(0);
@@ -241,7 +242,7 @@ fn take_serial_updates_stock() {
 
 // `fixed_rejects_empty_mask` and `fixed_selects_occupied_serial` show that `fixed_serial` returns
 // nothing else.
-fn any_serial_in_stock(_: &[u8], mask: u128) -> Result<u8> {
+pub(super) fn any_serial_in_stock(_: &[u8], mask: u128) -> Result<u8> {
     let serial: u8 = kani::any();
     if (1..=SIZE).contains(&serial) && mask & (1u128 << (serial - 1)) != 0 {
         Ok(serial)

@@ -20,7 +20,27 @@ if ! awk -F '\t' 'NF != 3 || $1 == "" || $2 == "" || $3 == "" { bad = 1 } END { 
 fi
 mapfile -t rows < "$spec/mutations.tsv"
 mapfile -t all < <(cut -f 2 "$spec/mutations.tsv" | awk '!seen[$0]++')
-mapfile -t harnesses < <(printf '%s\n' "${all[@]}" | awk -v share="$1" -v shares="$2" 'NR % shares == share % shares')
+# One run is a proof or one of its mutations. The harnesses with the most runs come first, and each
+# goes to the share with the fewest runs so far. A line of the plan has a share, runs and a harness.
+mapfile -t plan < <(awk -F '\t' -v shares="$2" '
+  !($2 in runs) { names[++count] = $2; runs[$2] = 1 }
+  { if (++runs[$2] > most) most = runs[$2] }
+  END {
+    for (size = most; size > 0; size--) for (i = 1; i <= count; i++) if (runs[names[i]] == size) {
+      least = 1
+      for (share = 2; share <= shares; share++) if (load[share] + 0 < load[least] + 0) least = share
+      load[least] += size
+      print least "\t" size "\t" names[i]
+    }
+  }' "$spec/mutations.tsv")
+harnesses=()
+runs=0
+for line in "${plan[@]}"; do
+  IFS=$'\t' read -r share count harness <<<"$line"
+  [[ $share == "$1" ]] || continue
+  harnesses+=("$harness")
+  runs=$((runs + count))
+done
 
 # A new AES-256-GCM key for each file, wrapped with the public key. A changed file does not decrypt.
 encrypt() {
@@ -40,6 +60,11 @@ if (( declared != ${#all[@]} )); then
 fi
 if (( ${#harnesses[@]} < 3 )); then
   echo "A share needs at least 3 harnesses, or its counts name the proof. Use fewer shares." >&2
+  exit 1
+fi
+# The workflow stops a job after 350 minutes. Its setup takes at most 60 of them, and a run at most 20.
+if (( 60 + runs * 20 > 350 )); then
+  echo "Share $1 has $runs runs, which could pass the time limit of its job. Use more shares." >&2
   exit 1
 fi
 for row in "${rows[@]}"; do

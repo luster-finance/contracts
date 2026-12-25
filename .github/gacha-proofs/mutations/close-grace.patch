@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/close_ticket.rs
++++ b/programs/gacha/src/close_ticket.rs
+@@ -66,7 +66,7 @@
+     // New IDs are permanently expired at close. A pre-update ID over a century ahead stays outside
+     // the one-hour admission window for at least FUTURE_ID_HORIZON - 3_600 seconds from close.
+     require!(
+-        clock.slot > grace_end
++        clock.slot >= grace_end
+             && !buyback_open
+             && (now > expiry || expiry > now.saturating_add(FUTURE_ID_HORIZON)),
+         InventoryError::CloseNotReady

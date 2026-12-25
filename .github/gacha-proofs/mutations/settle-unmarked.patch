@@ -1,0 +1,10 @@
+--- a/programs/gacha/src/ecvrf.rs
++++ b/programs/gacha/src/ecvrf.rs
+@@ -581,7 +581,6 @@
+             pool.take_serial(serial);
+             t.position = serial;
+             t.asset = asset;
+-            t.state = TicketState::Won;
+             asset
+         }
+         (None, Some(pool), Some(prize), Some(rent_payer)) => {

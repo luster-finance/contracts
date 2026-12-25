@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/ecvrf.rs
++++ b/programs/gacha/src/ecvrf.rs
+@@ -534,7 +534,7 @@
+     let r = &mut a.record;
+     let slot = Clock::get()?.slot;
+     require!(
+-        t.state == TicketState::Pending && r.settlement.is_none() && slot < t.deadline_slot,
++        t.state == TicketState::Pending && r.settlement.is_none() && slot <= t.deadline_slot,
+         InventoryError::InvalidState
+     );
+     let slot_hash = read_slot_hash(r.accepted_slot)?;

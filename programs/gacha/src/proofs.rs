@@ -2,6 +2,7 @@ use crate::machine::Policy;
 
 mod admission;
 mod inventory;
+mod payment;
 mod selection;
 
 #[kani::proof]

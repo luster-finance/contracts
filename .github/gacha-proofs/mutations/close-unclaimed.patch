@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/close_ticket.rs
++++ b/programs/gacha/src/close_ticket.rs
+@@ -46,7 +46,7 @@
+     let receipt = &a.receipt;
+     let clock = Clock::get()?;
+     require!(
+-        receipt.claimed
++        true
+             && match receipt.state {
+                 TicketState::Pending => false,
+                 TicketState::Refunded => a.record.settlement.is_none(),
