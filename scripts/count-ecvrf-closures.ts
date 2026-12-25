@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { Connection } from '@solana/web3.js';
+import clusters from '../client/clusters.json' with { type: 'json' };
 import { decodeEcvrfClosures, gachaProgram } from '../client/gacha.mjs';
 
 export async function countEcvrfClosures(connection: Connection, fromSlot: number) {
@@ -55,9 +56,17 @@ if (import.meta.main) {
   const endpoint = process.env.GACHA_READ_RPC;
   assert.ok(endpoint, 'Set GACHA_READ_RPC to an archive RPC');
   try {
-    const counts = await countEcvrfClosures(new Connection(endpoint, 'finalized'), Number(start));
-    console.log(JSON.stringify(counts));
-    if (counts.unreadableTransactions > 0) process.exitCode = 2;
+    const connection = new Connection(endpoint, 'finalized');
+    const devnet = (await connection.getGenesisHash()) === clusters.devnet.genesisHash;
+    // Only the local rehearsal has another genesis hash. Its validator listens on this address.
+    if (devnet || new URL(endpoint).hostname === '127.0.0.1') {
+      const counts = await countEcvrfClosures(connection, Number(start));
+      console.log(JSON.stringify(counts));
+      if (counts.unreadableTransactions > 0) process.exitCode = 2;
+    } else {
+      console.error('The RPC does not serve Devnet');
+      process.exitCode = 2;
+    }
   } catch {
     console.error('Could not read the requested finalized history');
     process.exitCode = 2;

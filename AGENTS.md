@@ -4,7 +4,7 @@ Start with the [repository map](docs/STRUCTURE.md) and the [program and authorit
 
 ## Checks
 
-Run `just verify` after the last code change or rebase. CI and the pre-push hook use this recipe. For a smaller iteration, use `just quality` for host checks or `just check` for unit, integration, and local-validator E2E suites. Install optional Git hooks in a developer clone with `bun run hooks:install`.
+CI runs `just verify`. Install optional Git hooks in a developer clone with `bun run hooks:install`. See [local push checks](docs/CONTRACT-TESTS.md#local-push-checks) to preview or repeat the checks selected by the push hook.
 
 ## Editing contracts
 

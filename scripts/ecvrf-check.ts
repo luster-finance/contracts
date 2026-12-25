@@ -6,6 +6,8 @@ import { failureReason, RpcFailure, type Clock } from './ecvrf-settler';
 
 /** SlotHashes keeps the accepted slot for at least this many slots. */
 const READABLE_SLOTS = 512;
+/** Between two reads of a history that the RPC does not have: 1, 8, 64 and 512 minutes, and then a day. */
+const HISTORY_WAIT = { first: 60_000, factor: 8, longest: 86_400_000 };
 
 /** What one RPC returned for the accepted slot. `data` is the whole SlotHashes account in base64. */
 export type SlotHashReading = {
@@ -56,8 +58,12 @@ export interface CheckChain {
 }
 
 export interface CheckStore {
-  /** Tickets with a settlement job and no `markPublished`. */
-  unpublished(): Promise<string[]>;
+  /** Tickets with a settlement job and no `markPublished`, except for those that wait at `now`. */
+  unpublished(now: number): Promise<string[]>;
+  /** How often `awaitHistory` was called for this record. */
+  missedHistory(ticket: string): Promise<number>;
+  /** Leave this record alone until `at`. */
+  awaitHistory(ticket: string, at: number): Promise<void>;
   loadJob(ticket: string): Promise<SettlementJob | null>;
   readings(ticket: string): Promise<SlotHashReading[]>;
   /** Keep the first reading of each source. */
@@ -75,7 +81,7 @@ export interface CheckStore {
 export type CheckEvent =
   | { code: 'slot-hash-unreadable'; ticket: string; source: string; reason: string }
   | { code: 'slot-hash-mismatch' | 'program-changed' | 'record-conflict'; ticket: string }
-  /** The ticket is closed and the RPC no longer has its transactions, so there will be no record. */
+  /** The ticket is closed and the RPC does not have its transactions. Reported once, and read again later. */
   | { code: 'history-unavailable'; ticket: string }
   | { code: 'check-unavailable'; ticket: string; reason: string };
 
@@ -278,8 +284,8 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
     await store.markPublished(ticket);
   }
 
-  /** Somebody closed the ticket before its record was made, and its history is gone too. */
-  async function isLost(ticket: string, error: unknown) {
+  /** Somebody closed the ticket before its record was made, and the RPC does not have its history either. */
+  async function lacksHistory(ticket: string, error: unknown) {
     if (!(error instanceof RpcFailure) || error.reason !== 'history') return false;
     const job = await store.loadJob(ticket);
     return !!job && (await chain.readTicket(job.purchase)).state === 'closed';
@@ -289,9 +295,13 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
     try {
       await run(ticket);
     } catch (error) {
-      if (await isLost(ticket, error).catch(() => false)) {
-        report({ code: 'history-unavailable', ticket });
-        return store.markPublished(ticket);
+      if (await lacksHistory(ticket, error).catch(() => false)) {
+        // One answer does not show that the history is lost, so the record stays unpublished.
+        const missed = await store.missedHistory(ticket);
+        const { first, factor, longest } = HISTORY_WAIT;
+        await store.awaitHistory(ticket, clock.now() + Math.min(first * factor ** missed, longest));
+        if (!missed) report({ code: 'history-unavailable', ticket });
+        return;
       }
       report({ code: 'check-unavailable', ticket, reason: failureReason(error) });
     }
@@ -300,7 +310,7 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
   return {
     check,
     async checkAll() {
-      await Promise.all((await store.unpublished()).map(check));
+      await Promise.all((await store.unpublished(clock.now())).map(check));
     },
   };
 }

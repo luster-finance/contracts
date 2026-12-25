@@ -79,14 +79,15 @@ const web = Bun.serve({
 
 /** Each lane counts a request in its store right before it sends it. */
 const requests: { lane: 'purchase' | 'winner' | 'return'; method: string }[] = [];
-const counted = { winner: 0, return: 0 };
+const counted = { winner: '[]', return: '[]' };
 function laneOf() {
   for (const lane of ['return', 'winner'] as const) {
-    const [row] = host.sql
-      .exec('SELECT sum(value) AS n FROM numbers WHERE name GLOB ?', `${lane}Requests:*`)
-      .toArray() as { n: number | null }[];
-    if ((row.n ?? 0) === counted[lane]) continue;
-    counted[lane] = row.n ?? 0;
+    // With the day in the name, because the first count of a day can equal the last one of the day before.
+    const counter = JSON.stringify(
+      host.sql.exec('SELECT name, value FROM numbers WHERE name GLOB ?', `${lane}Requests:*`).toArray(),
+    );
+    if (counter === counted[lane]) continue;
+    counted[lane] = counter;
     return lane;
   }
   return 'purchase';

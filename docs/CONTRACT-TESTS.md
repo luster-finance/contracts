@@ -39,6 +39,35 @@ After `just build` and `bun install --frozen-lockfile --ignore-scripts`, run `ba
 
 The [record of the ORAO and MagicBlock suites](CONTRACT-TEST-EVIDENCE.md) describes routes that this version no longer has.
 
+## Local push checks
+
+Run `bun scripts/check-push.ts` to repeat the pre-push checks for the current branch. Add `--list` to print the commands without running them. To inspect a specific comparison, run `bun scripts/check-push.ts --list <base> <tip>`.
+
+Git gives the hook the previous remote tip and the pushed tip for each updated ref. The hook compares their trees, including on force pushes, and combines the checks. For a new ref it compares against the common ancestor of `origin/main`. The manual command uses the configured push tracking ref when available and uses the same new-ref comparison otherwise. If the comparison or a file's scope is unknown, the hook reports it and selects every local push check. Checks run against a checkout matching the pushed tree. Push refs with different trees requiring checks separately.
+
+Before scoped checks, pre-push ran `just verify` for every row. Pre-commit runs `bun run check`, and CI runs `just verify`.
+
+| Pushed changes | Local checks | Reason |
+| --- | --- | --- |
+| `docs/TECHNOLOGY.md` | Script tests | `set-gacha-program.test.ts` uses the Gacha program ID table as a fixture. |
+| Other documentation | None | No program or client files changed. |
+| SDK, IDLs or generated clients | Generated client comparison and offline TypeScript suites for the SDK, indexer, scripts and settler | Catch changes in serialized quotes, account layouts and consumers of the IDLs. CI compares the IDLs with the Anchor build. |
+| Scripts or settler | Script tests and `settler/*.test.ts` | The two areas import each other. `scripts/emit-clients.ts` also selects the generated client comparison. |
+| Indexer | Indexer tests and SDK unit tests | `tests/unit/` imports the indexer. |
+| SDK unit tests | SDK unit tests | Check the changed tests. |
+| End-to-end tests and `tests/fixtures/web/` | Type checking | Check their calls. CI starts the validator. |
+| JSON fixtures in `tests/fixtures/` | Offline TypeScript suites | The suites share these fixtures. |
+| Programs, root Cargo manifest or lockfile | `cargo test --workspace --locked` | Keep the Rust tests for payment rounding and selection before pushing program changes. |
+| `Anchor.toml` or `programs/gacha/src/lib.rs` | Script tests and `cargo test --workspace --locked` | `set-gacha-program.test.ts` also reads both files. |
+| `tests/fixtures/ecvrf-invalid-points.rs` | `cargo test --workspace --locked` | The Gacha program's tests include this file. CI also compiles it in the localnet test. |
+| Rust sources, manifests and lockfiles of `tests/fixtures/gacha-cpi` and `tests/fixtures/ecvrf-probe` | None | No quick local check reads these separate workspaces. CI builds `gacha-cpi` for the validator tests. Build `ecvrf-probe` by hand with the [SBF check](LUS-97-evidence.md#reproduce-the-ecvrf-sbf-check). |
+| Rust integration crate and its lockfile | `cargo fmt --check` in `tests/integration` | Use the Rust version pinned for this crate, as `just quality` does. CI builds the ELF and fixtures needed for LiteSVM. |
+| `package.json` or `bun.lock` | `bun install --frozen-lockfile --ignore-scripts`, then type checking, generated client comparison and offline TypeScript suites | Test the dependency versions in the pushed lockfile. |
+| Root TypeScript, Node.js or formatter configuration | Type checking, generated client comparison and offline TypeScript suites | The configuration can affect every TypeScript consumer. |
+| Hooks, CI configuration or `justfile` | Lefthook config validation and push scope tests | Check hook wiring and scope behavior locally. CI exercises the workflow and its recipes. |
+
+Only CI runs the `settler/*.harness.ts` suite, through `just verify`. That suite loads `settler/worker.ts` in workerd, and no `settler/*.test.ts` file does. To run it before you push a Worker change, use `bun run test:settler`.
+
 ## Indexer coverage of the IDLs
 
 [`indexer/decode.test.ts`](../indexer/decode.test.ts) iterates over the checked-in IDLs. Every Gacha and Marketplace instruction must reach its own handler, and every Gacha event must decode in full. An instruction sent without its event must fail with the exact error for that instruction, so an unrelated decoding error does not pass. [`indexer/ecvrf-replay.test.ts`](../indexer/ecvrf-replay.test.ts) replays fixed and weighted purchases through delivery, refund, claim and buyback.
