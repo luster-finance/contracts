@@ -12,7 +12,7 @@ import {
 import tickets from '../fixtures/ecvrf-contract.json';
 import inventory from '../fixtures/ecvrf-localnet-fixed-proof.json';
 import weighted from '../fixtures/ecvrf-localnet-proof.json';
-import vectors from '../fixtures/ecvrf-probe/rfc9381-appendix-b3.json';
+import vectors from '../fixtures/ecvrf-rfc9381-appendix-b3.json';
 
 const hex = (value: string) => Buffer.from(value, 'hex');
 const key = (value: string) => new PublicKey(value).toBuffer();

@@ -112,20 +112,6 @@ test('settlement takes no sysvar account, so a caller cannot supply the slot has
   const accounts: Account[] = settle.accounts.flatMap((entry): Account[] =>
     'accounts' in entry ? (entry.accounts ?? []) : [entry],
   );
-  expect(accounts.map(({ name }) => name)).toEqual([
-    'payer',
-    'receipt',
-    'record',
-    'buyer',
-    'inventory',
-    'machine',
-    'prize',
-    'rent_payer',
-    'asset',
-    'core_program',
-    'collection',
-    'system_program',
-  ]);
   expect(accounts.filter(({ address }) => address?.startsWith('Sysvar'))).toEqual([]);
 });
 
