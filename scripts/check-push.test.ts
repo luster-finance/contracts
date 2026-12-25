@@ -88,9 +88,8 @@ test.each([
   ['tests/integration/example.rs', ['cd tests/integration && cargo fmt --check']],
   ['tests/fixtures/ecvrf-invalid-points.rs', ['cargo test --workspace --locked']],
   ['tests/fixtures/gacha-cpi/src/lib.rs', ['No push checks.']],
-  ['tests/fixtures/ecvrf-probe/Cargo.lock', ['No push checks.']],
   [
-    'tests/fixtures/ecvrf-probe/example.json',
+    'tests/fixtures/example.json',
     ['bun test tests/unit', 'bun test indexer', 'bun test scripts', 'bun test settler'],
   ],
   ['tests/fixtures/web/example.ts', ['bun run typecheck']],

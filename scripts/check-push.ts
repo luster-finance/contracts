@@ -41,8 +41,8 @@ function checksForPath(path: string): Check[] | undefined {
   if (path.startsWith('tests/integration/')) return ['integration'];
   // programs/gacha includes this file in its tests.
   if (path === 'tests/fixtures/ecvrf-invalid-points.rs') return ['rust'];
-  // These workspaces have no quick local check.
-  if (/^tests\/fixtures\/(gacha-cpi|ecvrf-probe)\/.*\.(rs|toml|lock)$/.test(path)) return [];
+  // This workspace has no quick local check.
+  if (/^tests\/fixtures\/gacha-cpi\/.*\.(rs|toml|lock)$/.test(path)) return [];
   if (path.startsWith('tests/fixtures/web/')) return ['types'];
   if (/^tests\/fixtures\/.*\.json$/.test(path)) return tsTests;
   if (path.startsWith('client/')) return ['generated', ...tsTests];
