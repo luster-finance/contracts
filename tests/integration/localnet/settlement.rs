@@ -89,7 +89,11 @@ pub fn claim(
     });
     assert_eq!(
         draw["status"],
-        if refunded { "refunded" } else { "settled" }
+        match ticket.state {
+            TicketState::Refunded => "refunded",
+            TicketState::BoughtBack => "boughtBack",
+            _ => "settled",
+        }
     );
     assert_eq!(draw["signature"], outcome.signature);
     assert_eq!(draw["updatedSlot"], outcome.slot);
@@ -109,7 +113,14 @@ pub fn claim(
     } else {
         InventoryError::InvalidState.into()
     };
-    let rejected = net.reject(&net.admin, &[], &[claim], 1, code, &watched);
+    let rejected = net.reject(
+        &net.admin,
+        &[],
+        std::slice::from_ref(&claim),
+        1,
+        code,
+        &watched,
+    );
     let failed = net.transaction(&rejected.signature, "finalized");
     assert_eq!(failed.meta["err"], rejected.meta["err"]);
     if currency.program().is_none() {
@@ -117,11 +128,23 @@ pub fn claim(
             .to_string()
             .contains("Error Code: InvalidState."));
     }
+    // The escrow exists and holds the price again, so the claimed ticket itself refuses the transfer.
+    let funded_replay = currency.program().map(|_| {
+        let refill = [
+            currency.create_ata_ix(net, receipt),
+            currency.mint_to_ix(net, receipt, ticket.amount),
+            claim,
+        ];
+        let code = InventoryError::InvalidState.into();
+        net.reject(&net.admin, &[], &refill, 3, code, &watched)
+            .signature
+    });
     tx.report(if refunded { "principal refund" } else { "proceeds claim" }, json!({
         "receipt":receipt.to_string(), "mint":currency.mint().to_string(), "recipient":recipient.to_string(),
         "principal":ticket.amount, "balance_before":before, "balance_after":after, "returned_ata_rent":escrow_rent, "escrow":currency.ata(receipt).map(|p|p.to_string()),
         "receipt_rent":receipt_rent, "outcome_signature":outcome.signature, "outcome_slot":outcome.slot,
         "rejected_replay":failed.signature, "rejected_replay_slot":failed.slot,
+        "rejected_funded_replay":funded_replay,
     }));
     draw
 }
@@ -180,16 +203,18 @@ pub fn payout(currency: Currency, pool: Pubkey, recipient: Pubkey) -> accounts::
     }
 }
 
+/// `before` is the indexed draw, with or without a claim.
 pub fn buyback(
     net: &Localnet,
     receipt: Pubkey,
     currency: Currency,
-    claim: Value,
+    before: Value,
     position: u8,
     amount: u64,
 ) {
     let ticket: Ticket = net.read(receipt, "finalized");
-    assert!(ticket.state == TicketState::Won && ticket.claimed);
+    assert!(ticket.state == TicketState::Won);
+    assert_eq!(ticket.claimed, !before["claim"].is_null());
     assert_eq!(ticket.buyback_amount, amount);
     assert_eq!(net.owner(ticket.asset, "finalized"), net.buyer());
     let buyer_before = currency.balance(net, net.buyer(), "confirmed");
@@ -228,7 +253,7 @@ pub fn buyback(
     let draw = net.snapshot(&format!("/draws/{receipt}"), tx.slot, |d| {
         d["status"] == "boughtBack"
     });
-    assert_eq!(draw["claim"], claim["claim"]);
+    assert_eq!(draw["claim"], before["claim"]);
     assert_eq!(draw["asset"], ticket.asset.to_string());
     let indexed = net.snapshot(&format!("/buybacks/{receipt}"), tx.slot, |b| {
         b["id"] == receipt.to_string()
@@ -237,12 +262,32 @@ pub fn buyback(
     assert_eq!(indexed["buyer"], net.buyer().to_string());
     assert_eq!(indexed["payment"], payment(currency, amount));
     assert_eq!(indexed["signature"], tx.signature);
-    assert_eq!(draw["signature"], claim["signature"]);
-    assert_eq!(draw["updatedSlot"], claim["updatedSlot"]);
+    assert_eq!(draw["signature"], before["signature"]);
+    assert_eq!(draw["updatedSlot"], before["updatedSlot"]);
     tx.draw_event::<BuybackExecuted>();
+    // The signed offer names no position. A free one lets the repeat reach the state of the ticket.
+    let free = (position + 1) % 128;
+    let repeat = buyback_ix(net, receipt, currency, &ticket, free, ticket.buyback_until);
+    let refused = net.reject(
+        &net.buyer,
+        &[],
+        &repeat,
+        2,
+        InventoryError::NoBuyback.into(),
+        &[
+            ticket.pool,
+            receipt,
+            ticket.asset,
+            registry,
+            prize(ticket.pool, ticket.tier, free),
+            net.buyer(),
+            currency.ata(ticket.pool).unwrap(),
+            currency.ata(net.buyer()).unwrap(),
+        ],
+    );
     tx.report("weighted buyback", json!({"receipt":receipt.to_string(),"asset":ticket.asset.to_string(),
         "buyer":net.buyer().to_string(),"asset_owner":ticket.pool.to_string(),"principal":amount,
         "buyer_before":buyer_before,"buyer_after":buyer_after,"vault_before":vault_before,"vault_after":vault_after,
-        "registry_rent":registry_rent,"remaining":state.remaining,
+        "registry_rent":registry_rent,"remaining":state.remaining,"rejected_replay":refused.signature,
     }));
 }

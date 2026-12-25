@@ -835,18 +835,25 @@ impl Purchase {
 
     /// Settles with the proof of an input that contains `slot_hash`.
     fn settle(&mut self, slot_hash: [u8; 32]) -> TransactionResult {
-        let admin = self.authority.pubkey();
+        self.settle_with_rent_payer(slot_hash, self.authority.pubkey())
+    }
+
+    fn settle_with_rent_payer(
+        &mut self,
+        slot_hash: [u8; 32],
+        rent_payer: Pubkey,
+    ) -> TransactionResult {
         let settle = ix(
             gacha::ID,
             gacha::accounts::SettleEcvrf {
-                payer: admin,
+                payer: self.authority.pubkey(),
                 receipt: self.receipt,
                 record: self.record,
                 buyer: self.buyer,
                 inventory: None,
                 machine: Some(self.pool),
                 prize: Some(self.prize),
-                rent_payer: Some(admin),
+                rent_payer: Some(rent_payer),
                 core: gacha::accounts::CoreAsset {
                     asset: self.asset,
                     core_program: mpl_core::ID,
@@ -1190,7 +1197,14 @@ fn a_finished_purchase_is_neither_refunded_nor_requested_again() {
     won.unchanged(TICKET_EXISTS, |draw| draw.request(REQUEST_ID));
     // A new ID passes account creation and reaches the state of the machine.
     won.unchanged(DRAW_IN_PROGRESS, |draw| draw.request(another_id));
+    let registered = won.svm.get_account(&won.prize).unwrap();
     won.win(bank_hash(accepted));
+    // A buyback can register the position again. The entry is back here, so the settled ticket and
+    // its record refuse the second settlement, which has every account and is before the deadline.
+    let mut again = won.fork();
+    again.at(deadline - 1, &ledger([accepted]));
+    again.svm.set_account(again.prize, registered).unwrap();
+    again.unchanged(INVALID_STATE, |draw| draw.settle(bank_hash(accepted)));
     refunded.at(deadline, &ledger([accepted]));
     refunded.refund().unwrap();
 
@@ -1202,6 +1216,26 @@ fn a_finished_purchase_is_neither_refunded_nor_requested_again() {
         draw.unchanged(PAUSED, |draw| draw.request(another_id));
         assert!(read::<Ticket>(&draw.svm, draw.receipt).state == state);
     }
+}
+
+#[test]
+fn settlement_returns_the_registry_rent_to_the_wallet_that_paid_it() {
+    use gacha::{machine::Prize, InventoryError};
+
+    let accepted = 1000;
+    let mut draw = Purchase::new(96, accepted);
+    // A buyback records the wallet that sold the prize as the payer of the new registry entry.
+    let seller = Pubkey::new_unique();
+    let mut entry: Prize = read(&draw.svm, draw.prize);
+    entry.rent_payer = seller;
+    store(&mut draw.svm, draw.prize, &entry, 0);
+    let rent = draw.svm.get_balance(&draw.prize).unwrap();
+    let hash = bank_hash(accepted);
+    draw.at(accepted + 1, &ledger([accepted]));
+    draw.reject(hash, InventoryError::InvalidPrize.into());
+    draw.settle_with_rent_payer(hash, seller).unwrap();
+    assert_eq!(draw.svm.get_balance(&seller), Some(rent));
+    assert_eq!(draw.svm.get_account(&draw.prize), None);
 }
 
 #[test]
