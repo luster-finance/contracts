@@ -51,7 +51,7 @@ jobs:
         timeout-minutes: 40
         run: cargo kani --only-codegen -Z stubbing -p gacha --lib
       - name: Count the results
-        run: bash .github/gacha-proofs/check-proofs.sh ${{ matrix.share }} 7
+        run: bash .github/gacha-proofs/check-proofs.sh ${{ matrix.share }} ${{ strategy.job-total }}
       - name: Save the encrypted log of a failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

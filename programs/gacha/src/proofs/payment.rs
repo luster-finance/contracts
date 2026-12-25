@@ -290,6 +290,14 @@ fn token_address(wallet: &Pubkey, mint: &Pubkey, program: &Pubkey) -> Pubkey {
     Pubkey::new_from_array(address)
 }
 
+fn token_program(token_2022: bool) -> Pubkey {
+    if token_2022 {
+        anchor_spl::token_2022::ID
+    } else {
+        anchor_spl::token::ID
+    }
+}
+
 fn token_account(owner: &Pubkey, amount: u64) -> [u8; TOKEN_LEN] {
     let mut data = [0; TOKEN_LEN];
     data[32..64].copy_from_slice(owner.as_ref());
@@ -347,11 +355,7 @@ fn claim_pays_tokens_to_the_recorded_recipient() {
     let ticket = any_ticket(any_key_or(NATIVE_MINT, OTHER));
     let recorded = recorded_recipient(&ticket);
     let token_2022: bool = kani::any();
-    let program = if token_2022 {
-        anchor_spl::token_2022::ID
-    } else {
-        anchor_spl::token::ID
-    };
+    let program = token_program(token_2022);
     let mint = any_key_or(ticket.payment_mint, OTHER);
     let escrow = token_address(&TICKET, &mint, &program);
     let paid_to = token_address(&recorded, &mint, &program);
@@ -364,17 +368,18 @@ fn claim_pays_tokens_to_the_recorded_recipient() {
     let mut stored_buyer = Stored::<0>::new(ticket.buyer, 1);
     let mut stored_recipient = Stored::<0>::new(any_key_or(ticket.buyer, ticket.treasury), 1);
     let mut stored_mint = Stored::<MINT_LEN>::new(mint, 1);
-    stored_mint.owner = program;
+    // Anchor accepts either token program here, also one that is not the called program.
+    stored_mint.owner = token_program(kani::any());
     // The mint is initialized.
     stored_mint.data[45] = 1;
     let mut stored_escrow = Stored::<TOKEN_LEN>::new(any_key_or(escrow, paid_to), 2);
-    stored_escrow.owner = program;
+    stored_escrow.owner = token_program(kani::any());
     stored_escrow.data = token_account(&TICKET, escrowed);
     let mut stored_to = Stored::<TOKEN_LEN>::new(
         any_key_or(paid_to, token_address(&ticket.buyer, &mint, &program)),
         2,
     );
-    stored_to.owner = program;
+    stored_to.owner = token_program(kani::any());
     stored_to.data = token_account(&any_key_or(ticket.buyer, ticket.treasury), held);
     let mut stored_program = Stored::<0>::new(program, 1);
     let ticket_info = stored_ticket.info(false);
@@ -420,6 +425,10 @@ fn claim_pays_tokens_to_the_recorded_recipient() {
                 && *to_info.key == paid_to
                 && to_owner == Some(recorded),
             "tokens go only to the recorded recipient",
+        );
+        kani::assert(
+            *escrow_info.key == escrow,
+            "tokens leave only the escrow of the ticket",
         );
         kani::assert(
             ticket.state != TicketState::Pending && !ticket.claimed,
@@ -765,9 +774,17 @@ fn check_settled(result: &Result<()>, before: &Ticket, after: &Ticket, record: &
     }
 }
 
-/// The refund of a ticket that `settle` has just finished, at any slot.
-fn check_no_refund(accounts: SettleEcvrf) {
+/// The refund of a ticket that `settle` has just finished, at any slot. The ticket is back in the
+/// pool, so only the ticket and its record can reject the refund.
+fn check_no_refund(mut accounts: SettleEcvrf) {
     SLOT.store(kani::any(), Relaxed);
+    // The settlement leaves the ticket in the queue and moves the head past it.
+    if let Some(pool) = &mut accounts.inventory {
+        pool.queue.push(TICKET);
+    }
+    if let Some(pool) = &mut accounts.machine {
+        pool.pending = Some(TICKET);
+    }
     let mut accounts = RefundEcvrf {
         receipt: accounts.receipt,
         record: accounts.record,
@@ -851,7 +868,8 @@ fn a_fixed_settlement_ends_the_purchase() {
 }
 
 #[kani::proof]
-#[kani::unwind(33)]
+// The comparison of the four stock masks reads 64 bytes.
+#[kani::unwind(65)]
 #[kani::stub(<Clock as SolanaSysvar>::get, clock)]
 #[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
 #[kani::stub(<DrawFulfilled as anchor_lang::Event>::data, no_fulfilled_log)]
@@ -935,6 +953,7 @@ fn accept_call(_: &Instruction, _: &[AccountInfo], _: &[&[&[u8]]]) -> ProgramRes
 
 const GRACE: u128 = 256;
 const CENTURY: i128 = 3_153_600_000;
+const HOUR: i128 = 3_600;
 
 #[kani::proof]
 #[kani::unwind(33)]
@@ -991,7 +1010,13 @@ fn a_record_closes_only_when_every_condition_holds() {
         kani::assert(matches_record, "a closed ticket matches its record");
         kani::assert(grace_over, "a closed ticket is past the grace period");
         kani::assert(offer_over, "a closed ticket has no open buyback offer");
-        kani::assert(id_unusable, "the ID of a closed ticket cannot return");
+        // `validate_request_expiry` admits an ID from an hour before its expiry through the expiry.
+        let later = i128::from(kani::any::<i64>());
+        let admitted = later <= expires && expires <= later + HOUR;
+        kani::assert(
+            later < time || later > time + CENTURY - HOUR || !admitted,
+            "the ID of a closed ticket stays unusable for about a century",
+        );
     } else {
         kani::assert(
             !(ticket.claimed && matches_record && grace_over && offer_over && id_unusable),

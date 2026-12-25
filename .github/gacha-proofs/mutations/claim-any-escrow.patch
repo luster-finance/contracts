@@ -1,0 +1,14 @@
+--- a/programs/gacha/src/tickets.rs
++++ b/programs/gacha/src/tickets.rs
+@@ -71,11 +71,6 @@
+             return err!(MachineError::InvalidPayment);
+         };
+         require_keys_eq!(t.payment_mint, mint.key(), MachineError::InvalidPayment);
+-        require_keys_eq!(
+-            from.key(),
+-            ata(&t.key(), &mint.key(), &token_program.key()),
+-            MachineError::InvalidPayment
+-        );
+         require_keys_eq!(
+             to.key(),
+             ata(&recipient, &mint.key(), &token_program.key()),

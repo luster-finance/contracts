@@ -38,6 +38,7 @@ ticket-deadline	proofs::admission::ticket_deadline_arithmetic	ticket deadline is
 claim-recipient	proofs::payment::claim_pays_sol_to_the_recorded_recipient	SOL goes only to the recorded recipient
 claim-any-wallet	proofs::payment::claim_pays_sol_to_the_recorded_recipient	SOL goes only to the recorded recipient
 claim-token-account	proofs::payment::claim_pays_tokens_to_the_recorded_recipient	tokens go only to the recorded recipient
+claim-any-escrow	proofs::payment::claim_pays_tokens_to_the_recorded_recipient	tokens leave only the escrow of the ticket
 claim-escrow-rent	proofs::payment::claim_pays_tokens_to_the_recorded_recipient	the escrow rent returns to the buyer
 claim-twice	proofs::payment::claim_rejects_a_repeat	a paid ticket cannot be claimed again
 claim-unmarked	proofs::payment::claim_rejects_a_repeat	a paid ticket cannot be claimed again
@@ -46,10 +47,12 @@ refund-early	proofs::payment::the_deadline_separates_settlement_and_refund	no sl
 refund-late	proofs::payment::the_deadline_separates_settlement_and_refund	a refund is open exactly from the deadline
 refund-unmarked	proofs::payment::the_deadline_separates_settlement_and_refund	only a refund marks the ticket refunded
 refund-unmarked	proofs::payment::refund_rejects_a_repeat	a refunded ticket cannot be refunded again
+refund-settled	proofs::payment::a_fixed_settlement_ends_the_purchase	a settled ticket cannot be refunded
+refund-settled	proofs::payment::a_weighted_settlement_ends_the_purchase	a settled ticket cannot be refunded
 settle-unmarked	proofs::payment::a_fixed_settlement_ends_the_purchase	a settled ticket is won
 win-unmarked	proofs::payment::a_weighted_settlement_ends_the_purchase	a settled ticket is won
 close-unclaimed	proofs::payment::a_record_closes_only_when_every_condition_holds	a closed ticket was paid out
 close-record	proofs::payment::a_record_closes_only_when_every_condition_holds	a closed ticket matches its record
 close-grace	proofs::payment::a_record_closes_only_when_every_condition_holds	a closed ticket is past the grace period
 close-buyback	proofs::payment::a_record_closes_only_when_every_condition_holds	a closed ticket has no open buyback offer
-close-expiry	proofs::payment::a_record_closes_only_when_every_condition_holds	the ID of a closed ticket cannot return
+close-expiry	proofs::payment::a_record_closes_only_when_every_condition_holds	the ID of a closed ticket stays unusable for about a century
