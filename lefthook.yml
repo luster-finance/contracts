@@ -5,5 +5,6 @@ pre-commit:
 
 pre-push:
   commands:
-    verify:
-      run: just verify
+    scoped-checks:
+      run: bun scripts/check-push.ts --hook
+      use_stdin: true
