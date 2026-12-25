@@ -52,11 +52,15 @@ One settled purchase makes 50 requests, counted in [settlement.harness.ts](../se
 
 ### Fees of one purchase
 
-| Course                               | Lamports                             |
-| ------------------------------------ | ------------------------------------ |
-| Settled at once                      | 5,000                                |
-| Refunded without a landed settlement | 10,000, for the refund and the claim |
-| Most expensive                       | 30,000, for two transactions each    |
+With `CLOSE_TICKETS` at `all`, every purchase also pays for [its return](#returned-deposits):
+
+| Course | Transactions | Lamports |
+| --- | --- | --- |
+| Won | The settlement, and one that claims the proceeds and closes the ticket | 10,000 |
+| Refunded without a landed settlement | The refund, the claim and the close | 15,000 |
+| Most expensive before the return | Two each for settlement, refund and claim | 30,000, and 5,000 for the return |
+
+[returns.test.ts](../settler/returns.test.ts) checks the transactions of the first two rows. On 2026-12-25 a win on Devnet paid 5,000 for each of its two. A return costs less when several tickets share one transaction, and 5,000 more for each repeat of one that failed on chain. With `off` or `allowlist`, a win that is not listed pays its claim by itself, so it costs 10,000 too, and a refund 10,000.
 
 A settlement that expires without a readable status counts as paid. After two, only the refund follows. A refund or buyer claim that expires is repeated, because lost sends alone must not hold back the buyer's money. The contract allows a refund while the ticket is pending and a claim while it is unclaimed. If another sender finishes first, the worker observes the completed state.
 
@@ -64,19 +68,21 @@ A settlement that expires without a readable status counts as paid. After two, o
 
 ### Purchases from a full balance
 
-The approved balance is 829,600 lamports. The pool accepts this many purchases before it answers `funds`, if each is settled at once:
+The approved balance is 829,600 lamports. The pool accepts this many purchases before it answers `funds`, if each one wins, is settled at once and gets its own return before the next purchase:
 
 | Situation                                             | Required balance | Purchases |
 | ----------------------------------------------------- | ---------------- | --------- |
-| One at a time, and the previous reservation has ended | 359,600          | 95        |
-| The previous reservation is still open                | 389,600          | 89        |
-| Many open reservations and one unfinished purchase    | 644,600          | 38        |
+| One at a time, and the previous reservation has ended | 359,600          | 48        |
+| The previous reservation is still open                | 389,600          | 45        |
+| Many open reservations and one unfinished purchase    | 644,600          | 19        |
 
-A refund without a landed settlement costs as much as two settlements, and the most expensive one as much as six. The first refund also stops the pool until an operator resumes it. Accepted purchases continue after `funds`.
+These are (829,600 − required balance) ÷ 10,000 + 1, rounded down, with the required balance of [guard.ts](../settler/guard.ts). A return follows about 90 seconds after its purchase. Purchases that come faster share returns, so the pool accepts more of them. The required balance does not contain the return, because a return is sent only if the required balance remains after its fee. The return of the last accepted purchase therefore waits for a top-up, and the worker looks again every hour.
+
+A refund without a landed settlement costs as much as one and a half wins, and the most expensive one as much as three and a half. The first refund also stops the pool until an operator resumes it. Accepted purchases continue after `funds`.
 
 ### Balance
 
-Below 644,600 lamports, the log shows `balance-warning` with the balance whenever a new value is read. From a full balance, that is after 38 settlements. With many open reservations and one unfinished purchase, the pool stops at the same value. With one purchase at a time, 57 more are accepted. `low-balance` appears only when the pool stops. Neither reaches anyone by itself, so look at the log or read the balance: `solana balance <SETTLER_FEE_PAYER_ADDRESS> -u devnet`. With one purchase at a time, (balance − 359,600) ÷ 5,000 + 1 more purchases are accepted, rounded down.
+Below 644,600 lamports, the log shows `balance-warning` with the balance whenever a new value is read. From a full balance, that is after 19 wins with their returns. It is no fault by itself: with one purchase at a time, 29 more are accepted. With many open reservations and one unfinished purchase, the pool stops at the same value. `low-balance` appears only when the pool stops. Neither reaches anyone by itself, so look at the log or read the balance: `solana balance <SETTLER_FEE_PAYER_ADDRESS> -u devnet`. With one purchase at a time and at least 359,600 lamports, (balance − 359,600) ÷ 10,000 + 1 more purchases are accepted, rounded down.
 
 To top up on Devnet, up to 829,600 lamports. **Do not repeat it without the owner's approval.**
 
@@ -428,12 +434,20 @@ This version replaces the one of `caef77b`, `dfed09c`, `e60998a` or `02e960e` on
 
 ## Turn on the returns
 
+**All three stages were carried out on Devnet, and `all` runs since 2026-12-25.** [Record](LUS-97-devnet-deployment.md#upgrade-of-2026-12-25). `main` has the same setting, so a deployment from there keeps the returns. For another cluster, start with `CLOSE_TICKETS` at `off` and follow the stages.
+
 The order matters: a proof must be public before its ticket is closed, and the program must know `close_ecvrf_ticket`. Each deployment needs the approval of the owner.
 
 **1. `off`, before the program update.**
 
 1. Create and lock `luster-ecvrf-proofs`, as in [the first deployment](#first-deployment), and confirm both buckets and both locks.
-2. Deploy web with its route `/ecvrf-proofs/…`. An unknown key must answer 404, and not a page with status 200: `curl -si https://testnet.luster.finance/ecvrf-proofs/unknown.json | head -1`.
+2. Deploy web with its route `/ecvrf-proofs/…`. An unknown key must answer 404 with an empty body. The status alone proves nothing, because a web without this route answers 404 too, with its page for missing addresses. This command must print `404 0`. A 503 means that web has no bucket for the proofs.
+
+   ```sh
+   ones=11111111111111111111111111111111
+   curl -s -o /dev/null -w '%{http_code} %{size_download}\n' "https://testnet.luster.finance/ecvrf-proofs/$ones/$ones/$ones/$ones$ones.json"
+   ```
+
 3. Count the old tickets whose signatures the worker did not save. In the web checkout whose settings contain `RPC_URL` and `QUICKNODE_API_KEY`, run `bun <path to this repository>/scripts/check-old-proofs.ts <SETTLER_FEE_PAYER_ADDRESS>`. It reads only. Each line names a ticket.
    - `signatures saved: no` means that another sender settled or refunded it, so the worker must search its history. The last line has the sum as `searched`. If the worker once lost its storage, it searches for the tickets from before that time as well, whatever this column says.
    - `proof: over the limit` means that the search needs more than one day, and `proof: no` that the RPC did not return the history. Run it again after a `no`, because a failed request looks the same. Do not continue with a lasting `no` before the owner has decided.
@@ -455,7 +469,7 @@ The total of the day stays 10,000 requests, and nothing is closed.
 1. Run `check-old-proofs.ts` again as in stage 1, and open the public proof of each ticket that it names. **Continue only when each of them has its public proof.** A win without its proof would be claimed by itself first, and its return would cost a second fee. A win with a public proof may still wait for its claim, because one transaction then claims and closes it. While purchases continue, some win can always be waiting.
 2. Set `CLOSE_TICKETS` to `all`, empty `CLOSE_TICKET_PURCHASES` and run `D`. The oldest tickets go first, up to seven in one transaction, also those bought during `allowlist`. `returns-overdue` can appear once directly after the switch, because these tickets are older than a day. After a day, the log shows no new one.
 
-**To stop the returns,** set `CLOSE_TICKETS` to `off` and run `D`. A transaction that was already sent can still land. The worker follows it to its end with a few requests of the returns' own share, so on that day the total can be slightly above 10,000. It sends nothing again, and the winners' claims take over the wins. A version that starts with `off` and nothing sent uses none of that share. A closed ticket stays closed.
+**To stop the returns,** set `CLOSE_TICKETS` to `off` and run `D`. `main` has `all`, so commit `off` as well if they must stay off. Otherwise the next deployment from `main` starts them again. A transaction that was already sent can still land. The worker follows it to its end with a few requests of the returns' own share, so on that day the total can be slightly above 10,000. It sends nothing again, and the winners' claims take over the wins. A version that starts with `off` and nothing sent uses none of that share. A closed ticket stays closed.
 
 #### Check the feed
 
@@ -474,6 +488,8 @@ A stop refuses new reservations and survives restarts. Purchases that were alrea
 3. Do not consider the pool stopped until `status` answers `stopped`. Read it with `curl https://testnet.luster.finance/api/gacha/status`. If the pool was already stopped for another reason, this answer does not show that the manual stop arrived. Confirm the manual stop itself instead.
 
 **To confirm the manual stop itself,** accept only a `manual-stop` in the log or a `manualStopSince` in the state file that is later than the time noted in step 2. All these times come from Cloudflare, so a wrong local clock does not matter, and `manualStopSince` is in Unix seconds. An older one belongs to an earlier stop. Then check that the log shows no `manual-stop-ended` after it. If a manual stop was already active before the deployment, the worker keeps its older time and logs nothing new, so nothing confirms this deployment.
+
+**Look at the log first.** `status` applies the new setting and logs `manual-stop`, but it does not write the state file. The next pass or cron run writes it, so without open purchases or reservations the file can be up to ten minutes late. On 2026-12-25 the log showed `manual-stop` 12 seconds after the start of the deployment, and the file still had its older content 90 seconds later. An old file is therefore no sign that the stop failed. The same holds for its end.
 
 During a manual stop, deploy only from a file in which `MANUAL_STOP` is `1`. It is empty in `main`, so a deployment from there opens reservations again.
 
@@ -504,7 +520,7 @@ Each incident has a number, a reason, a time and a ticket. All four appear in th
 5. **Resume.** Set `RESUME_STOP` to the highest number of step 1 and run `D`. The log shows `resumed` with this number. The cron applies a deployment within ten minutes.
 6. **Confirm.** `curl https://testnet.luster.finance/api/gacha/status` answers `open`, and the state file shows `open` with no `stops`. While web issues quotes to testers only, add the header of a tester, as described above.
 
-An older number resumes nothing, so an incident that you have not read cannot be skipped. The number may stay in the configuration, because the next incident gets another one. Resuming a `limit` incident also lets its ticket try again. No key of the program's administrator is involved.
+An older number resumes nothing, so an incident that you have not read cannot be skipped. The number may stay in the configuration, because the next incident gets a higher one, at least its own Unix time, also after a loss of the storage. `main` keeps the number of the last resumed incident, so that a deployment from there changes no setting. Resuming a `limit` incident also lets its ticket try again. No key of the program's administrator is involved.
 
 The request limit is not an incident. It appears as `requestLimitSince` in the state file and as `request-limit` in the log, and it needs no resume.
 

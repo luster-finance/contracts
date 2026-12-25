@@ -23,6 +23,10 @@ const vars = {
   CHECK_RPC_URLS: 'https://check.example/',
   RPC_NAMES: 'settle check',
   PROOF_PUBLIC_URL: '',
+  // The deployed file has other values.
+  RESUME_STOP: '',
+  CLOSE_TICKETS: 'off',
+  CLOSE_TICKET_PURCHASES: '',
 };
 
 /** Return a response to replace the chain's answer. */

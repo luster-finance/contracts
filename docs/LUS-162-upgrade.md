@@ -2,6 +2,8 @@
 
 The release requires both LUS-162 pull requests and the local validator rehearsal. The Devnet commands below require a separate rollout decision. The rehearsal uses loopback, a new ledger and throwaway signers under Agave 4.4.2.
 
+**The upgrade was carried out on 2026-12-25. Do not repeat it.** The results are in the [deployment record](LUS-97-devnet-deployment.md#upgrade-of-2026-12-25). The commands stay here for the recovery build and as the base for a later upgrade.
+
 ## Never return to the previous build
 
 After the upgrade, do not install the previous Gacha build again (SHA-256 `d499659a6b32b78753c0efb525b1decda03c37df586aad8d3e044112f3b9b407`). Anyone can close a finished ticket on the new build. The previous build does not bind a request ID to the expiry of its quote, so it would let a closed ticket be created again at the same address. One closed ticket is enough, and closing cannot be ruled out once the upgrade has landed.
@@ -110,7 +112,7 @@ Always replace both values together. Do not add later costs to an older spend: w
 
 `upgrade-spend` prints one number: the recorded spend plus what has left the admin wallet since. The cumulative spend was 1,727,622,843 on 2026-12-24, with the actual costs of LUS-190. All upgrade commands refuse a smaller value, so an older pair fails here. The lamports in the buffer that `GACHA_BUFFER` selects are left out, because the budget adds the whole buffer. A buffer of another key counts as spent.
 
-The command fails when the wallet and the selected buffer hold more than `recorded_balance`, and prints both values. Then nothing can be sent, because `spent` is empty. Look for a missing digit, a buffer that was open when the pair was taken, SOL from outside, or rent that came back because the rent for a byte fell. For the last two, [correct the recorded balance](#correct-the-recorded-balance). Keep the same pair until the last step, also for a change to the recovery build. That build is smaller, so its upgrade returns rent. If you took a new pair after the update, `upgrade-spend` can therefore fail once the recovery build is installed. In that case run only the last `verify` command.
+The command fails when the wallet and the selected buffer hold more than `recorded_balance`, and prints both values. Then nothing can be sent, because `spent` is empty. Look for a missing digit, a buffer that was open when the pair was taken, SOL from outside, storage deposits that a test wallet got back and sent to the admin, or rent that came back because the rent for a byte fell. For the last three, [correct the recorded balance](#correct-the-recorded-balance). Keep the same pair until the last step, also for a change to the recovery build. That build is smaller, so its upgrade returns rent. If you took a new pair after the update, `upgrade-spend` can therefore fail once the recovery build is installed. In that case run only the last `verify` command.
 
 `upgrade-costs` reads the sizes of both local builds, the size of the finalized program and the current rent. It needs no key and sends nothing. `upgrade.peak` is the highest spend during the update, `recovery.peak` during an immediate change to the recovery build, and `left` is what remains below 3,300,000,000. The command fails when a peak exceeds that limit.
 
@@ -119,12 +121,18 @@ The command fails when the wallet and the selected buffer hold more than `record
 Use this when `upgrade-spend` fails because the admin holds more than the pair explains. You can do it alone and do not need a new pair:
 
 1. List the latest transactions of the admin with `solana --config /dev/null --url "$rpc" transaction-history "$admin" --limit 20`, and read each one after the slot of the pair with `solana --config /dev/null --url "$rpc" confirm -v <signature>`. It shows the balances before and after in SOL. One SOL is 1,000,000,000 lamports.
-2. Find the exact amount that came in. For a payment from outside, that is what the admin received. For a lower rent, it is `before` minus `after` in the line `Verified upgrade`.
+2. Find the exact amount that came in. For a payment from outside or from a test wallet, that is what the admin received. For a lower rent, it is `before` minus `after` in the line `Verified upgrade`.
 3. Leave `recorded_spend` as it is. Add only the confirmed amount to `recorded_balance`, and repeat the block that failed.
 
 Do not add the difference that the error prints. It is too small when the admin has also paid something since, and that payment would no longer count.
 
 Example: the pair is 1,727,622,843 and 13,000,000,000. The admin then paid 10,000,000 and received 1 SOL from outside. The command fails and reports 13,990,000,000 lamports, 990,000,000 more than recorded. The transaction shows 1,000,000,000, so run `recorded_balance=$((recorded_balance + 1000000000))`. The repeated block prints 1,737,622,843, which contains the payment of 10,000,000.
+
+**Returned deposits.** Since the returns run, a test wallet gets the deposits of its purchases back, also of those from before the pair. When it sends its balance to the admin, the admin can hold more than `recorded_balance`. This happened on 2026-12-25 after the last test purchase. Add the whole amount that the test wallet sent, although part of it was spent before the pair. The result is then the spend before that payment. It is never too low, and only leaves less room below the limit.
+
+Example: the pair is 1,750,000,000 and 13,000,000,000. The admin then paid 40,000,000, and a test wallet sent back 60,000,000. The admin holds 13,020,000,000, and the command fails. With `recorded_balance=$((recorded_balance + 60000000))` it prints 1,790,000,000.
+
+To start a new pair afterwards, take this result as `recorded_spend` and the finalized balance of the admin from the same moment as `recorded_balance`, while no buffer is open. In the example that is 1,790,000,000 and 13,020,000,000. Do not subtract the returned deposits from the spend, because the commands refuse a spend below their fixed minimum.
 
 If you cannot confirm the cause, add nothing. [Recover the open buffer](#recover-an-unfinished-buffer) and stop.
 
@@ -142,6 +150,19 @@ bun scripts/deploy-gacha.ts write-upgrade-buffer "$new_sha" "$prior_sha" "$spent
 The command prints `Upgrade cost estimates` and stops before sending if a peak exceeds 3,300,000,000 lamports. The peak covers the update and an immediate change to the recovery build.
 
 Success is the line `Verified buffer` with the address, the lamports and `new_sha`. If the command was interrupted or failed, repeat this whole block with the same buffer key. It sends only the missing writes and does not fund the buffer again. If the terminal was killed, first check that no `solana` process is left. When the buffer is complete, the command sends nothing and prints the same line.
+
+#### When the public RPC refuses the writes
+
+`https://api.devnet.solana.com` accepts about 20 `sendTransaction` calls in ten seconds from one address. Refused calls count too. `solana program write-buffer` opens about 78 connections at once and repeats every refused call, so it can use up the limit by itself and stop making progress. This happened on 2026-12-25. The signs are `429 Too Many Requests`, and a balance of the admin that no longer falls. The number of equal bytes in the buffer misleads, because more than half of the build is zeros, which a new buffer already holds.
+
+Stop the command, check that no `solana` process is left, and repeat the block with fewer connections. What worked was a small proxy on the same computer that starts at most 1.2 new connections a second. It is not part of this repository. It must meet these conditions:
+
+- It listens on `127.0.0.1` only and passes `CONNECT` to `api.devnet.solana.com:443` only. TLS stays closed, so it sees no transaction and no key.
+- Only the `solana` command uses it: put a script named `solana` first in `PATH` that sets `HTTPS_PROXY` and starts the real binary. The other commands connect directly.
+- It lets connections wait and does not refuse them, and it drops those that the client has given up. Otherwise they use up the rate.
+- Only one writer runs. Two at once share the limit and pay for the same writes twice.
+
+At 1.2 connections a second about 13 transactions landed in a minute. At 1.8 and more, the writes stalled or were refused again. A whole build needs about 300 transactions, so plan about 23 minutes for the recovery build. This is calculated from the measured rate. Write the buffer before purchases stop, and wait at least one minute after the last write before `upgrade`, so that the limit is free again.
 
 Check the content and the authority separately:
 
@@ -171,7 +192,7 @@ After the upgrade in step 5, never switch to version 1 or to another version tha
 
 1. Let web switch to version 2, which issues no quotes.
 2. Note the time that `bun -e 'console.log(Date.parse((await fetch("https://testnet.luster.finance/api/gacha/status")).headers.get("date")) / 1000)'` prints. It is from the clock of Cloudflare, where the worker runs, because a local clock can be ahead. Directly after that, set `MANUAL_STOP` to `1` in the settlement worker and deploy it, as in [its guide](SETTLER.md#automatic-stop-and-resume).
-3. Continue only when web issues no quote and the worker itself shows the manual stop: after the noted time, `manual-stop` is in its log, or `manualStopSince` in its state file is later than that time. An older entry belongs to an earlier stop. The log must also show no `manual-stop-ended` after it. If a manual stop was already active before the deployment, the worker keeps its older time and logs nothing new. Then empty `MANUAL_STOP`, deploy, wait for `manual-stop-ended` and repeat item 2. Read the file with `bunx wrangler r2 object get luster-ecvrf-checks/settler-state/EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG/GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6/FsgT28siLi3KPdoowNciQfgfVtBXXs9QV3n6xmxVXUMw.json --remote --file settler-state.json`. The public `status` is not enough, because it also answers `stopped` to everyone while web issues quotes to testers only.
+3. Continue only when web issues no quote and the worker itself shows the manual stop: after the noted time, `manual-stop` is in its log, or `manualStopSince` in its state file is later than that time. An older entry belongs to an earlier stop. The log must also show no `manual-stop-ended` after it. Look at the log first, because the state file can follow [up to ten minutes later](SETTLER.md#automatic-stop-and-resume). If a manual stop was already active before the deployment, the worker keeps its older time and logs nothing new. Then empty `MANUAL_STOP`, deploy, wait for `manual-stop-ended` and repeat item 2. Read the file with `bunx wrangler r2 object get luster-ecvrf-checks/settler-state/EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG/GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6/FsgT28siLi3KPdoowNciQfgfVtBXXs9QV3n6xmxVXUMw.json --remote --file settler-state.json`. The public `status` is not enough, because it also answers `stopped` to everyone while web issues quotes to testers only.
 
 The worker accepts no quote that expires more than 120 seconds ahead, so this is an upper bound for the newest one. The other 60 seconds are a margin, because a local clock that is behind the clock of the worker would end the wait too early.
 
@@ -281,7 +302,7 @@ The command waits for `finalized`, because `upgrade-spend` and the other command
 
 ## Replace the program with the recovery build
 
-This stops closures and keeps purchases, settlement and refunds. First set `CLOSE_TICKETS` to `off` in the worker and deploy it, as described under [To stop the returns](SETTLER.md#turn-on-the-returns). The program now has `new_sha`, so that is the previous hash here. Use the second buffer key:
+This stops closures and keeps purchases, settlement and refunds. First set `CLOSE_TICKETS` to `off` in the worker and deploy it, as described under [To stop the returns](SETTLER.md#turn-on-the-returns). `main` has `all`, so commit `off` too. The program now has `new_sha`, so that is the previous hash here. Use the second buffer key:
 
 ```sh
 export GACHA_BUFFER="$recovery_buffer"
