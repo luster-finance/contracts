@@ -10,6 +10,8 @@
 
 The integration crate uses Rust 1.98.0 and its own lockfile. Its default Cargo test run exercises LiteSVM. The validator runner explicitly selects the localnet test and provisions its services.
 
+The [Gacha formal verification skill](../.agents/skills/gacha-formal-verification/SKILL.md) lists the Kani checks for selection, inventory, and ticket arithmetic, with their bounds and how to rerun them in GitHub Actions.
+
 The deadline test loads the recorded [fixed purchase and proof](../tests/fixtures/ecvrf-contract.json) into LiteSVM with a real Core asset. It submits settlement and refund at the deadline minus one, the deadline, and the deadline plus one. Before the deadline the proof delivers the asset and refund returns `InvalidState` (7017). A refund of that settled purchase at the deadline still returns `InvalidState`. From the deadline on, settlement returns `InvalidState` and refund succeeds. To check that the test catches a regression, use a disposable checkout and change `slot < t.deadline_slot` to `slot <= t.deadline_slot` in `ecvrf::settle`. The case at the deadline slot then fails.
 
 The slot hash tests write chosen SlotHashes rows into LiteSVM and settle a weighted purchase with a proof made for each input.

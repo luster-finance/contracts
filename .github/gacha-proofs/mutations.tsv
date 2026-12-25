@@ -1,0 +1,37 @@
+policy-weight	proofs::validate_policy	policy validation matches its bounds
+policy-buyback	proofs::validate_policy	policy validation matches its bounds
+policy-timeout	proofs::validate_policy	policy validation matches its bounds
+advance-wrap	proofs::inventory::advance_version	advance rejects overflowing version
+advance-skip	proofs::inventory::advance_version	advance increments version
+fixed-empty	proofs::selection::fixed_rejects_empty_mask	empty fixed inventory returns SoldOut
+fixed-serial	proofs::selection::fixed_selects_occupied_serial	fixed serial is in range|fixed serial is in stock
+take-serial-slot	proofs::selection::take_serial_updates_stock	taking a serial clears only its slot
+take-serial-settled	proofs::selection::take_serial_updates_stock	taking a serial raises settled by one
+take-serial-slot	proofs::selection::fixed_draw_updates_stock	taking a serial clears only its slot
+weighted-empty	proofs::selection::weighted_rejects_empty_inventory	empty weighted inventory returns Empty
+weighted-position	proofs::selection::weighted_selects_occupied_position	weighted position is in stock
+insert-duplicate	proofs::inventory::insert_accepts_only_valid_prizes	insert accepts exactly a positive value in a free slot
+insert-tier	proofs::inventory::insert_accepts_only_valid_prizes	insert accepts exactly a positive value in a free slot
+insert-position	proofs::inventory::insert_accepts_only_valid_prizes	insert accepts exactly a positive value in a free slot
+insert-zero	proofs::inventory::insert_accepts_only_valid_prizes	insert accepts exactly a positive value in a free slot
+insert-value	proofs::inventory::insert_adds_one_prize	insert adds the declared value
+insert-count	proofs::inventory::insert_keeps_stock_equal_to_slots	stock matches occupied slots
+remove-value	proofs::inventory::remove_takes_one_prize	remove subtracts the declared value
+remove-count	proofs::inventory::remove_takes_one_prize	remove subtracts one from stock
+remove-slot	proofs::inventory::remove_takes_one_prize	remove clears only the removed slot
+remove-version	proofs::inventory::remove_takes_one_prize	remove increments version|remove rejects an overflowing version
+remove-duplicate	proofs::inventory::remove_rejects_a_free_slot	remove rejects a free slot
+fixed-range	proofs::selection::fixed_gives_rank_zero_to_the_first_serial	rank zero selects an occupied first serial
+fixed-range	proofs::selection::fixed_passes_a_free_first_serial	a free first serial keeps each rank
+fixed-range	proofs::selection::fixed_counts_an_occupied_first_serial	an occupied first serial raises each rank by one
+fixed-serial	proofs::selection::fixed_selection_reads_two_digests	fixed serial is in range|fixed serial is in stock
+fixed-retry	proofs::selection::fixed_selection_reads_two_digests	fixed selection returns a serial after accepting a digest
+buyback-value	proofs::inventory::record_win_amount	buyback amount is the rate rounded down
+buyback-deadline	proofs::inventory::record_win_deadline	buyback deadline is exact|record win rejects overflowing deadline
+weighted-sample	proofs::selection::weighted_selects_eligible_tier	weighted result requires an eligible tier
+weighted-tier	proofs::selection::weighted_selects_eligible_tier	weighted tier has stock
+weighted-zero-weight	proofs::selection::weighted_selects_eligible_tier	weighted tier has positive weight
+weighted-range	proofs::selection::weighted_passes_a_free_first_position	a free first position keeps each rank
+weighted-range	proofs::selection::weighted_counts_an_occupied_first_position	an occupied first position raises each rank by one
+weighted-range	proofs::selection::weighted_gives_rank_zero_to_the_first_position	rank zero selects an occupied first position
+ticket-deadline	proofs::admission::ticket_deadline_arithmetic	ticket deadline is exact|request rejects only overflowing deadlines before observation

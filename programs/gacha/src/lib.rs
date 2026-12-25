@@ -262,3 +262,6 @@ pub enum InventoryError {
     #[msg("The ticket is still within its closing grace period")]
     CloseNotReady,
 }
+
+#[cfg(kani)]
+mod proofs;

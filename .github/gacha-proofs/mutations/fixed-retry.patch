@@ -1,0 +1,20 @@
+--- a/programs/gacha/src/selection.rs
++++ b/programs/gacha/src/selection.rs
+@@ -10,7 +10,7 @@
+     let n = mask.count_ones();
+     require!(n > 0, InventoryError::SoldOut);
+     let threshold = n.wrapping_neg() % n;
+-    for round in 0u32.. {
++    for round in 0u32..1 {
+         let hash = hashv(&[b"luster-inventory/select", output, &round.to_le_bytes()]).to_bytes();
+         for &bytes in hash.as_chunks::<4>().0 {
+             let value = u32::from_le_bytes(bytes);
+@@ -22,7 +22,7 @@
+             }
+         }
+     }
+-    unreachable!()
++    err!(InventoryError::SoldOut)
+ }
+ 
+ pub(super) fn weighted_position(

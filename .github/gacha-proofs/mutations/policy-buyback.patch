@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/machine.rs
++++ b/programs/gacha/src/machine.rs
+@@ -17,7 +17,7 @@
+     pub fn validate(&self) -> Result<()> {
+         require!(
+             self.weights.iter().all(|w| *w > 0)
+-                && self.buyback_bps <= 10_000
++                && self.buyback_bps <= 10_001
+                 && (10..=MAX_TIMEOUT_SLOTS).contains(&self.timeout_slots),
+             MachineError::InvalidPolicy
+         );

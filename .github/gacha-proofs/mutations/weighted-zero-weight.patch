@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/selection.rs
++++ b/programs/gacha/src/selection.rs
+@@ -40,7 +40,7 @@
+     let mut ticket = sample(output, b"tier", total)?;
+     for (i, &mask) in available.iter().enumerate().filter(|(_, m)| **m != 0) {
+         let weight = u64::from(weights[i]);
+-        if ticket < weight {
++        if ticket <= weight {
+             let rank = sample(output, b"position", u64::from(mask.count_ones()))?;
+             let position = (0..POSITIONS)
+                 .filter(|p| mask & (1u128 << p) != 0)

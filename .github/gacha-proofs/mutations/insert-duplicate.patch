@@ -1,0 +1,10 @@
+--- a/programs/gacha/src/machine.rs
++++ b/programs/gacha/src/machine.rs
+@@ -61,7 +61,6 @@
+         );
+         let i = usize::from(tier);
+         let bit = 1u128 << position;
+-        require!(self.available[i] & bit == 0, MachineError::InvalidPrize);
+         self.available[i] |= bit;
+         self.remaining[i] = self.remaining[i]
+             .checked_add(1)

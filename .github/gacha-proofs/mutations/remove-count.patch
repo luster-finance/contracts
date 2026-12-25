@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/machine.rs
++++ b/programs/gacha/src/machine.rs
+@@ -77,7 +77,7 @@
+         require!(self.available[i] & bit != 0, MachineError::InvalidPrize);
+         self.available[i] &= !bit;
+         self.remaining[i] = self.remaining[i]
+-            .checked_sub(1)
++            .checked_sub(0)
+             .ok_or(MachineError::Overflow)?;
+         self.total_value[i] = self.total_value[i]
+             .checked_sub(prize.declared_value.into())
