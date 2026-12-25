@@ -49,11 +49,8 @@ jobs:
           echo "e2c35a973bcfe476f3a89b120e99820f917229faf33d3e71f6625bd94199e741  $RUNNER_TEMP/anchor" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/anchor"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Install oracle build dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y protobuf-compiler libudev-dev
-          rustup toolchain install 1.98.0 --profile minimal
+      - name: Install Rust 1.98.0 for the integration tests
+        run: rustup toolchain install 1.98.0 --profile minimal
       - name: Check clients and run unit tests, or run LiteSVM, Rust gacha and marketplace E2E tests
         shell: bash
         run: just verify-${{ matrix.suite }} 2>&1 | tee "$RUNNER_TEMP/contracts-verification.log"
