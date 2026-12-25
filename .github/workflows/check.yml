@@ -1,10 +1,14 @@
 name: Contracts
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   push:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: contracts-check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   program:
     # Together these are `just verify`.
@@ -15,6 +19,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
+      - name: Require a PR ready for review
+        if: github.event.pull_request.draft
+        run: |
+          echo '::error::ドラフトPRのため検査していません。'
+          exit 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -49,7 +58,7 @@ jobs:
         shell: bash
         run: just verify-${{ matrix.suite }} 2>&1 | tee "$RUNNER_TEMP/contracts-verification.log"
       - name: Save transaction evidence
-        if: always()
+        if: always() && !github.event.pull_request.draft
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: contracts-verification-${{ matrix.suite }}-${{ github.run_attempt }}

@@ -21,6 +21,7 @@ import {
   writeUpgradeBuffer,
 } from '../../scripts/deploy-gacha.ts';
 import { gachaProgram } from '../../client/gacha.mjs';
+import { interruptUpload } from './interrupt-upload.ts';
 
 const rpc = new URL(process.env.ANCHOR_PROVIDER_URL!);
 assert.equal(rpc.protocol, 'http:');
@@ -209,20 +210,11 @@ if (stage === 'recover-partial') {
   // Ctrl-C during the upload. The operator then repeats the command, which is the stage-normal stage.
   // After a recovery the same key is used again, so its earlier transactions are not counted.
   const earlier = (await transactions()).length;
-  const interrupt = async () => {
-    for (;;) {
-      const sent = await connection.getSignaturesForAddress(buffer.publicKey, {}, 'confirmed');
-      if (sent.length >= earlier + 50) return process.kill(process.pid, 'SIGINT');
-      await Bun.sleep(50);
-    }
-  };
-  const [stopped] = await Promise.all([
-    writeUpgradeBuffer(target).then(
-      () => 'no error',
-      (error: Error) => error.message,
-    ),
-    interrupt(),
-  ]);
+  const stopped = await interruptUpload(
+    writeUpgradeBuffer(target),
+    async () =>
+      (await connection.getSignaturesForAddress(buffer.publicKey, {}, 'confirmed')).length - earlier,
+  );
   assert.match(
     stopped,
     new RegExp(`^Buffer ${buffer.publicKey} is incomplete. Run the same command to resume`),
