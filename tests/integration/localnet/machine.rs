@@ -37,15 +37,21 @@ fn set_price(pool: Pubkey, admin: Pubkey, price: u64) -> Instruction {
     )
 }
 
-fn remove(net: &Localnet, pool: Pubkey, asset: Pubkey) -> Instruction {
+fn remove(
+    net: &Localnet,
+    pool: Pubkey,
+    position: u8,
+    asset: Pubkey,
+    rent_payer: Pubkey,
+) -> Instruction {
     ix(
         DRAW,
         accounts::RemovePrize {
             payer: net.admin(),
             admin: net.admin(),
             pool,
-            prize: prize(pool, TIER, POSITION),
-            rent_payer: net.admin(),
+            prize: prize(pool, TIER, position),
+            rent_payer,
             core: core(asset),
             system_program: SYSTEM,
         },
@@ -192,13 +198,17 @@ pub fn run(net: &Localnet) {
     net.reject(
         &net.admin,
         &[],
-        &[remove(net, pool, other)],
+        &[remove(net, pool, POSITION, other, net.admin())],
         1,
         InventoryError::InvalidPrize.into(),
         &[pool, registry, asset, other],
     );
-    net.send(&net.admin, &[], &[remove(net, pool, asset)])
-        .draw_event::<PrizeRemoved>();
+    net.send(
+        &net.admin,
+        &[],
+        &[remove(net, pool, POSITION, asset, net.admin())],
+    )
+    .draw_event::<PrizeRemoved>();
     assert_eq!(net.owner(asset, "confirmed"), net.admin());
     assert!(net.accounts(&[registry], "confirmed")[0].is_none());
     net.send(&net.admin, &[], &[register(asset)])
@@ -249,7 +259,10 @@ pub fn run(net: &Localnet) {
     assert_eq!(ticket.deadline_slot, purchase.slot + POLICY.timeout_slots);
 
     reject_purchase(net, &competitor, InventoryError::DrawInProgress.into());
-    for instruction in [set_price(pool, net.admin(), 1), remove(net, pool, asset)] {
+    for instruction in [
+        set_price(pool, net.admin(), 1),
+        remove(net, pool, POSITION, asset, net.admin()),
+    ] {
         net.reject(
             &net.admin,
             &[],
@@ -289,7 +302,6 @@ pub fn run(net: &Localnet) {
         InventoryError::InvalidPayment.into(),
         &order.watched(net),
     );
-    let paid = claim(net, order.receipt, currency, &win, false);
     net.send(&net.admin, &[], &[update_machine(net, pool, POLICY, false)])
         .draw_event::<PoolUpdated>();
 
@@ -330,14 +342,51 @@ pub fn run(net: &Localnet) {
     // The empty vault makes the token program return its InsufficientFunds code.
     net.reject(&net.admin, &[&net.buyer], &offer, 2, 1, &watched);
     currency.mint_to(net, pool, 10_000_000);
-    buyback(net, order.receipt, currency, paid, 0, BUYBACK);
+    let unclaimed = net.snapshot(&format!("/draws/{}", order.receipt), win.slot, |draw| {
+        draw["status"] == "settled"
+    });
+    assert!(unclaimed["claim"].is_null());
+    buyback(net, order.receipt, currency, unclaimed, 0, BUYBACK);
+    // The price is still in escrow after the buyback. A paused machine pays it to the treasury.
+    net.send(&net.admin, &[], &[update_machine(net, pool, POLICY, true)])
+        .draw_event::<PoolUpdated>();
+    claim(net, order.receipt, currency, &win, false);
+    assert!(net.read::<Machine>(pool, "finalized").paused);
+    net.send(&net.admin, &[], &[update_machine(net, pool, POLICY, false)])
+        .draw_event::<PoolUpdated>();
     assert_eq!(
         net.read::<Machine>(pool, "finalized").total_value[TIER as usize],
         10_000_000
     );
+    remove_bought_back_prize(net, pool, asset);
 
     withdraw_treasury(net, pool, currency);
     assert_eq!(net.read::<Machine>(second, "finalized").remaining, [0; 4]);
+}
+
+/// The buyer paid the rent of the new registry entry in the buyback and receives it when the entry closes.
+fn remove_bought_back_prize(net: &Localnet, pool: Pubkey, asset: Pubkey) {
+    let registry = prize(pool, TIER, 0);
+    let rent = net.account(registry, "confirmed").lamports;
+    net.reject(
+        &net.admin,
+        &[],
+        &[remove(net, pool, 0, asset, net.admin())],
+        1,
+        ErrorCode::ConstraintHasOne.into(),
+        &[pool, registry, asset, net.buyer()],
+    );
+    let instruction = remove(net, pool, 0, asset, net.buyer());
+    let tx = net.send(&net.admin, &[], &[instruction]);
+    tx.draw_event::<PrizeRemoved>();
+    assert_eq!(tx.sol_delta(net.buyer()), rent as i64);
+    assert_eq!(tx.sol_delta(registry), -(rent as i64));
+    assert!(net.accounts(&[registry], "confirmed")[0].is_none());
+    assert_eq!(net.owner(asset, "confirmed"), net.admin());
+    tx.report(
+        "bought back prize removed",
+        json!({"registry":registry.to_string(),"buyer":net.buyer().to_string(),"returned_rent":rent}),
+    );
 }
 
 fn withdraw_treasury(net: &Localnet, pool: Pubkey, currency: Currency) {
