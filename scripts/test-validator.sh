@@ -3,6 +3,9 @@ set -euo pipefail
 bash scripts/require-agave.sh
 suite=ecvrf_purchases_proof_delivery_and_refunds
 gacha_elf=target/deploy/gacha.so
+# These suites mostly wait for finality, which takes 32 slots. Shorter slots keep every limit that counts slots.
+# With 16 ticks, a slow CI runner delivered a weighted purchase only 28 slots before its deadline of 87.
+ticks_per_slot=24
 if [[ "$*" == --recovery-build ]]; then
   suite=ecvrf_recovery_build
   gacha_elf=target/deploy/gacha-recovery.so
@@ -18,6 +21,8 @@ elif [[ $# -gt 0 ]]; then
   fi
   suite=ecvrf_upgrade_and_recovery
   gacha_elf=$1
+  # The rehearsal keeps the slot length of the public clusters.
+  ticks_per_slot=64
   export LUS162_PREVIOUS_ELF="$gacha_elf"
 fi
 shasum -a 256 -c tests/fixtures/web/SHA256SUMS
@@ -52,7 +57,7 @@ if [[ "$suite" == ecvrf_upgrade_and_recovery ]]; then
 fi
 program=$(bun -p "(await Bun.file('client/idl/payments.json').json()).address")
 gacha_id=$(bun -p "(await Bun.file('client/idl/gacha.json').json()).address")
-solana-test-validator --quiet --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" \
+solana-test-validator --quiet --ticks-per-slot "$ticks_per_slot" --gossip-port "$((port+3))" --dynamic-port-range "$((port+4))-$((port+54))" --bind-address 127.0.0.1 --ledger "$scratch/ledger" --rpc-port "$port" --faucet-port "$((port+2))" \
   --mint "$mint_recipient" --upgradeable-program "$program" target/deploy/payments.so "$payer" \
   --upgradeable-program "$gacha_id" "$gacha_elf" "$payer" \
   --upgradeable-program 3cRDTSe3vLkKkGvfG9Rid8cTsPh5kFT6JzAaYCGgH6m4 target/deploy/marketplace.so "$payer" \

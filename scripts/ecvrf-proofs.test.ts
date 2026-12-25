@@ -59,14 +59,19 @@ test('a proof is checked against the ticket and the saved purchase, not against 
   await settled(async (connection) => {
     const { proof } = await readDrawWithProof(connection, ticket);
     expect(proof).not.toBeNull();
-    expect((await readDrawWithProof(connection, ticket, proof!.purchase)).proof).toEqual(proof);
+    // `slot` is when the outcome was read, and the fake chain moves on between two reads.
+    const sameProof = (again: typeof proof) => {
+      expect(again).toEqual({ ...proof!, slot: again!.slot });
+      expect(again!.slot).toBeGreaterThanOrEqual(proof!.slot);
+    };
+    sameProof((await readDrawWithProof(connection, ticket, proof!.purchase)).proof);
     // The draw is still readable, so its settlement is recorded and judged without this proof.
     const other = '1'.repeat(64);
     const without = await readDrawWithProof(connection, ticket, other);
     expect(without.data.status).toBe('settled');
     expect(without.proof).toBeNull();
     const options = { closed: false, search: {} };
-    expect(await readProof(connection, ticket, { purchase: proof!.purchase }, options)).toEqual(proof!);
+    sameProof(await readProof(connection, ticket, { purchase: proof!.purchase }, options));
     await expect(readProof(connection, ticket, { purchase: other }, options)).rejects.toThrow();
     await expect(
       readProof(connection, Keypair.generate().publicKey.toBase58(), { purchase: proof!.purchase }, options),
