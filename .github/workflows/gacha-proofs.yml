@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         share: [1, 2, 3, 4]
     env:
@@ -59,7 +59,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
   same-gacha-binary:
-    if: endsWith(github.head_ref || github.ref_name, '-gacha-proofs')
+    # After the proofs, so this run never holds more than two runners.
+    needs: proofs
+    if: ${{ !cancelled() && endsWith(github.head_ref || github.ref_name, '-gacha-proofs') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
