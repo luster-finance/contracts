@@ -143,7 +143,7 @@ The harnesses in `payment.rs` and the two for the buyback amount replace the nam
 
 ### How the token claim is split
 
-Six harnesses call `check_token_claim` with the same assertions. Each fixes some of its inputs, which keeps its model small. Together they cover every input:
+Six harnesses call `check_token_claim` with the same assertions. Each fixes some of its inputs, which keeps its model small. Together they cover every input that the [row of the token claim](#coverage) allows, where the ticket always owns the escrow account:
 
 | All four token accounts passed | Ticket state | Called token program | Harness |
 | --- | --- | --- | --- |
@@ -154,6 +154,6 @@ Six harnesses call `check_token_claim` with the same assertions. Each fixes some
 | No, the mint or the escrow is the first missing one | Any | Either | `claim_rejects_a_missing_mint_or_escrow` |
 | No, the account of the recipient or the program is the first missing one | Any | Either | `claim_rejects_a_missing_recipient_account_or_program` |
 
-Every other input stays free in each harness, also a SOL ticket that comes with token accounts. `claim_pays_sol_to_the_recorded_recipient` covers a SOL ticket without any. When `TicketState`, the token programs or the token accounts of `ClaimPayment` change, check that these cases still cover every input.
+Every other input that the row allows stays free in each harness, also a SOL ticket that comes with token accounts. `claim_pays_sol_to_the_recorded_recipient` covers a SOL ticket without any. When `TicketState`, the token programs or the token accounts of `ClaimPayment` change, check that these cases still cover every input that the row allows.
 
 When a covered function or assumption changes, update the table and the patch that breaks its property. Move the source sync commit after checking the new program source against the harness and seeing the original and patched runs.
