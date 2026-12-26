@@ -342,19 +342,19 @@ fn close_tokens<'info>(ctx: CpiContext<'_, '_, '_, 'info, CloseAccount<'info>>) 
     Ok(())
 }
 
-#[kani::proof]
-#[kani::unwind(33)]
-#[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
-#[kani::stub(
-    anchor_spl::associated_token::get_associated_token_address_with_program_id,
-    token_address
-)]
-#[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
-#[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
-fn claim_pays_tokens_to_the_recorded_recipient() {
-    let ticket = any_ticket(any_key_or(NATIVE_MINT, OTHER));
+/// One claim with token accounts. `given` says which of the mint, the escrow, the account of the
+/// recipient and the token program the caller passes. Returns whether the claim paid, and the ticket.
+///
+/// The harnesses below split every input into cases, and all of them run these same checks. A case
+/// fixes values that choose the path through `claim`, so each run has a smaller model. The state is
+/// `Refunded` or another one, the called program is SPL Token or Token-2022, and `given` is either
+/// all four accounts or has a first one that is missing.
+fn check_token_claim(state: TicketState, token_2022: bool, given: [bool; 4]) -> (bool, Ticket) {
+    let ticket = Ticket {
+        state,
+        ..any_ticket(any_key_or(NATIVE_MINT, OTHER))
+    };
     let recorded = recorded_recipient(&ticket);
-    let token_2022: bool = kani::any();
     let program = token_program(token_2022);
     let mint = any_key_or(ticket.payment_mint, OTHER);
     let escrow = token_address(&TICKET, &mint, &program);
@@ -391,8 +391,6 @@ fn claim_pays_tokens_to_the_recorded_recipient() {
     let to_info = stored_to.info(false);
     let program_info = stored_program.info(true);
 
-    // A caller may leave out any of the four token accounts.
-    let given: [bool; 4] = kani::any();
     // `claim_pays_sol_to_the_recorded_recipient` covers a SOL ticket without them.
     kani::assume(ticket.payment_mint != NATIVE_MINT || given.contains(&true));
     let mut accounts = ClaimPayment {
@@ -455,17 +453,131 @@ fn claim_pays_tokens_to_the_recorded_recipient() {
         "a token claim changes no other SOL balance",
     );
     kani::cover!(
-        result.is_ok() && ticket.state == TicketState::Refunded && token_2022,
-        "refund paid in Token-2022"
-    );
-    kani::cover!(
-        result.is_ok() && ticket.state == TicketState::Won && !token_2022,
-        "sale paid in SPL"
-    );
-    kani::cover!(
         result.is_err() && ticket.payment_mint == NATIVE_MINT,
         "SOL ticket with token accounts"
     );
+    (result.is_ok(), ticket)
+}
+
+fn check_token_refund(token_2022: bool) {
+    let (paid, _) = check_token_claim(TicketState::Refunded, token_2022, [true; 4]);
+    kani::cover!(paid, "refund paid in tokens");
+}
+
+/// Every state except `Refunded`, so together with `check_token_refund` this is any ticket.
+fn check_token_sale(token_2022: bool) {
+    let state = if kani::any() {
+        TicketState::Pending
+    } else if kani::any() {
+        TicketState::Won
+    } else {
+        TicketState::BoughtBack
+    };
+    let (paid, _) = check_token_claim(state, token_2022, [true; 4]);
+    kani::cover!(paid && state == TicketState::Won, "sale paid in tokens");
+    kani::cover!(
+        paid && state == TicketState::BoughtBack,
+        "sale paid in tokens after a buyback"
+    );
+}
+
+/// Any ticket and either token program, with at least one account left out.
+fn check_missing_account(given: [bool; 4]) {
+    let (paid, ticket) = check_token_claim(any_state(), kani::any(), given);
+    kani::cover!(
+        !paid
+            && ticket.state != TicketState::Pending
+            && !ticket.claimed
+            && ticket.payment_mint != NATIVE_MINT,
+        "unpaid finished ticket without a token account"
+    );
+}
+
+#[kani::proof]
+#[kani::unwind(33)]
+#[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
+#[kani::stub(
+    anchor_spl::associated_token::get_associated_token_address_with_program_id,
+    token_address
+)]
+#[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
+#[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+fn claim_pays_an_spl_refund_to_the_buyer() {
+    check_token_refund(false);
+}
+
+#[kani::proof]
+#[kani::unwind(33)]
+#[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
+#[kani::stub(
+    anchor_spl::associated_token::get_associated_token_address_with_program_id,
+    token_address
+)]
+#[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
+#[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+fn claim_pays_a_token_2022_refund_to_the_buyer() {
+    check_token_refund(true);
+}
+
+#[kani::proof]
+#[kani::unwind(33)]
+#[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
+#[kani::stub(
+    anchor_spl::associated_token::get_associated_token_address_with_program_id,
+    token_address
+)]
+#[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
+#[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+fn claim_pays_an_spl_sale_to_the_proceeds_wallet() {
+    check_token_sale(false);
+}
+
+#[kani::proof]
+#[kani::unwind(33)]
+#[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
+#[kani::stub(
+    anchor_spl::associated_token::get_associated_token_address_with_program_id,
+    token_address
+)]
+#[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
+#[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+fn claim_pays_a_token_2022_sale_to_the_proceeds_wallet() {
+    check_token_sale(true);
+}
+
+// The first missing account is a constant in each call, so Kani can leave out the transfer.
+#[kani::proof]
+#[kani::unwind(33)]
+#[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
+#[kani::stub(
+    anchor_spl::associated_token::get_associated_token_address_with_program_id,
+    token_address
+)]
+#[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
+#[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+fn claim_rejects_a_missing_mint_or_escrow() {
+    if kani::any() {
+        check_missing_account([false, kani::any(), kani::any(), kani::any()]);
+    } else {
+        check_missing_account([true, false, kani::any(), kani::any()]);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(33)]
+#[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
+#[kani::stub(
+    anchor_spl::associated_token::get_associated_token_address_with_program_id,
+    token_address
+)]
+#[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
+#[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+fn claim_rejects_a_missing_recipient_account_or_program() {
+    if kani::any() {
+        check_missing_account([true, true, false, kani::any()]);
+    } else {
+        check_missing_account([true, true, true, false]);
+    }
 }
 
 #[kani::proof]
