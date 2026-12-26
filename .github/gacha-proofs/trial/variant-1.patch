@@ -1,0 +1,20 @@
+diff --git a/programs/gacha/src/proofs/inventory.rs b/programs/gacha/src/proofs/inventory.rs
+index 5d83917..43fa7ab 100644
+--- a/programs/gacha/src/proofs/inventory.rs
++++ b/programs/gacha/src/proofs/inventory.rs
+@@ -398,6 +398,7 @@ const RATE_SPLIT: u16 = 8_192;
+ #[kani::proof]
+ #[kani::stub(crate::InventoryError::name, no_error_name)]
+ #[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
++#[kani::solver(kissat)]
+ fn record_win_amount_at_a_lower_rate() {
+     let bps: u16 = kani::any();
+     kani::assume(bps < RATE_SPLIT);
+@@ -412,6 +413,7 @@ fn record_win_amount_at_a_lower_rate() {
+ #[kani::proof]
+ #[kani::stub(crate::InventoryError::name, no_error_name)]
+ #[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
++#[kani::solver(kissat)]
+ fn record_win_amount_at_a_higher_rate() {
+     let bps: u16 = kani::any();
+     kani::assume((RATE_SPLIT..=10_000).contains(&bps));

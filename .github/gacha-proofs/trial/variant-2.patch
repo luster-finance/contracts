@@ -1,0 +1,27 @@
+diff --git a/programs/gacha/src/proofs/inventory.rs b/programs/gacha/src/proofs/inventory.rs
+index 5d83917..7fa8d41 100644
+--- a/programs/gacha/src/proofs/inventory.rs
++++ b/programs/gacha/src/proofs/inventory.rs
+@@ -378,12 +378,20 @@ fn check_win_amount(bps: u16) -> (u64, u64) {
+     kani::assume(u128::from(slot) + BUYBACK_SLOTS <= u128::from(u64::MAX));
+     let mut machine = machine_with_one_prize(bps, value);
+     let mut ticket = pending_ticket();
+-    let result = machine.record_win(&mut ticket, &prize(0, 0, value), slot);
++    let won = prize(0, 0, value);
++    let result = machine.record_win(&mut ticket, &won, slot);
+     kani::assert(result.is_ok(), "record win accepts the registered prize");
+ 
++    // `record_win` reads its two factors from these fields, so the product below reads them there too.
++    // Both still hold the inputs, so the amount is checked against every value and rate as before.
++    kani::assert(
++        won.declared_value == value && machine.policy.buyback_bps == bps,
++        "record win keeps the declared value and the rate",
++    );
++
+     // A remainder from 0 through 9,999 means that the amount is the exact quotient rounded down.
+     // The amount is also at most the value, because amount * 10,000 <= value * bps <= value * 10,000.
+-    let scaled = u128::from(value) * u128::from(bps);
++    let scaled = u128::from(won.declared_value) * u128::from(machine.policy.buyback_bps);
+     let paid = u128::from(ticket.buyback_amount) * 10_000;
+     kani::assert(
+         paid <= scaled && scaled - paid < 10_000,

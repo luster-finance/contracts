@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        share: [5, 6, 7]
+        variant: [1, 2]
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
@@ -45,6 +45,11 @@ jobs:
           cargo kani setup
           cargo kani --version
           cargo +stable fetch --locked
+      # check-proofs.sh reads the program from HEAD.
+      - name: Apply the variant
+        run: |
+          git apply ".github/gacha-proofs/trial/variant-${{ matrix.variant }}.patch"
+          git -c user.name=trial -c user.email=trial@example.invalid commit -qam "Trial variant"
       # This step compiles the harnesses and verifies nothing, so its errors can be public.
       - name: Build the harnesses
         timeout-minutes: 40
@@ -52,13 +57,14 @@ jobs:
       - name: Count the results
         env:
           GACHA_PROOF_LIMIT: 750s
-        run: bash .github/gacha-proofs/check-proofs.sh ${{ matrix.share }} 8
-      - name: Save the encrypted log of a failure
-        if: failure()
+          TRIAL_VARIANT: ${{ matrix.variant }}
+        run: bash .github/gacha-proofs/check-proofs.sh 1 1
+      - name: Save the encrypted log
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: share-${{ matrix.share }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/share-${{ matrix.share }}-attempt-${{ github.run_attempt }}.p7m
+          name: variant-${{ matrix.variant }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/variant-${{ matrix.variant }}-attempt-${{ github.run_attempt }}.p7m
           if-no-files-found: ignore
           retention-days: 1
   same-gacha-binary:

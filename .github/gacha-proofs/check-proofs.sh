@@ -12,7 +12,7 @@ fi
 
 root=$(git rev-parse --show-toplevel)
 spec="$root/.github/gacha-proofs"
-saved="$RUNNER_TEMP/share-$1-attempt-${GITHUB_RUN_ATTEMPT:-1}.p7m"
+saved="$RUNNER_TEMP/variant-$TRIAL_VARIANT-attempt-${GITHUB_RUN_ATTEMPT:-1}.p7m"
 # With an empty third column, verify-harness.sh would run the mutated program as if it were a proof.
 if ! awk -F '\t' 'NF != 3 || $1 == "" || $2 == "" || $3 == "" { bad = 1 } END { exit bad || NR == 0 }' "$spec/mutations.tsv"; then
   echo "Each line of mutations.tsv needs a mutation, a harness and assertions, separated by tabs." >&2
@@ -32,7 +32,7 @@ mapfile -t plan < <(awk -F '\t' -v shares="$2" '
       load[least] += size
       print least "\t" size "\t" names[i]
     }
-  }' "$spec/mutations.tsv")
+  }' <(grep -F 'proofs::inventory::record_win_' "$spec/mutations.tsv"))
 harnesses=()
 runs=0
 for line in "${plan[@]}"; do
@@ -85,7 +85,8 @@ finish() {
     echo "The check stopped before every harness had a result." >&3
     status=1
   fi
-  if (( status != 0 )); then
+  # This trial also keeps the log of a success, because its times are the result.
+  if true; then
     # The size of an artifact is public, so zeros fill the log up to the next 32 MiB.
     if truncate -s %33554432 "$work/log" 3>&- && encrypt <"$work/log" >"$work/log.p7m" 3>&-; then
       mv "$work/log.p7m" "$saved"
