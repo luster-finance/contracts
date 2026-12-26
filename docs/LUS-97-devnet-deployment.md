@@ -49,7 +49,7 @@ Stage 1 sends 668 transactions: 646 for the deployment, 1 handover, 1 for the po
 Expect 15 to 40 minutes (estimate). Start only when every condition holds:
 
 - The ID change is merged with green CI, and the working tree is that commit.
-- `just --no-dotenv test-deploy` passed for the scripts in that commit, and someone other than their author reviewed them.
+- `just --no-dotenv test-deploy` passed for the scripts in that commit, and someone other than their author reviewed them. CI does not run `createPool` and `seedCoins`, so only this command, started by hand, checks them.
 - The slots from purchase to settlement were measured on local validators. Eight conditions were valid and passed, including no load and one or two lost transactions. Under load, the first three attempts were not valid. [The fourth](https://github.com/luster-finance/contracts/actions/runs/51247895995) was valid and passed: all 30 purchases settled, and the largest value was 21 slots with the finality wait taken out, with a limit of 48. Its result came at 13:45 JST on 2026-12-23. The owner had approved the start of stage 1 without waiting for it, so stage 1 was already complete at 13:29:30. If a valid condition fails, do not start stage 1 before the cause is known. A change of the 96-slot deadline needs an upgrade, whose temporary buffer of about 1.431 SOL does not fit into the total limit.
 - The owner approved stage 1.
 
@@ -159,7 +159,7 @@ bun scripts/gacha-devnet.ts seed <approved SHA-256> <approved inventory hash>
 bun scripts/gacha-devnet.ts verify
 ```
 
-The approved inventory hash is the one from step 2. The first two commands read the live metadata again, compare all 100 coins with that hash, and repeat the check of the upgrade authority and the program bytes before they send anything. They also stop if the pool and all coins would cost more than 0.370 SOL or if the payer cannot cover what is missing, and they print what was spent. The first one creates the pool and its collection and prints the signature and the finalized collection name. It must be `Luster Coin Pack`. Only then mint the coins. Earlier, 20 transactions took 22 seconds. The last line must report 100 coins in the pool. `seed` also writes the public record [inventory-devnet.json](../client/inventory-devnet.json) with the address, hashes and creation signature of every coin. Commit it. Later runs compare the live metadata with it.
+The approved inventory hash is the one from step 2. The first two commands save the creation signatures in `.demo/inventory-mints` and stop before sending anything if they cannot write there. They read the live metadata again, compare all 100 coins with that hash, and repeat the check of the upgrade authority and the program bytes before they send anything. They also stop if the pool and all coins would cost more than 0.370 SOL or if the payer cannot cover what is missing, and they print what was spent. The first one creates the pool and its collection and prints the signature and the finalized collection name. It must be `Luster Coin Pack`. Only then mint the coins. Earlier, 20 transactions took 22 seconds. The last line must report 100 coins in the pool. `seed` also writes the public record [inventory-devnet.json](../client/inventory-devnet.json) with the address, hashes and creation signature of every coin. Commit it. Later runs compare the live metadata with it.
 
 ### 5. Confirm that purchases are closed
 

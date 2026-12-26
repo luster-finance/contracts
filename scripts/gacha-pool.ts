@@ -54,17 +54,25 @@ export const checkInventory = (plan: PoolPlan) =>
 
 /**
  * Open the operator's record of the creation signatures. Each cluster and program has its own coins, so each pair has
- * its own file, and the signatures of another deployment are never read.
+ * its own file, and the signatures of another deployment are never read. Only a command that sends may open it, because
+ * opening writes the file.
  */
 export function openMintJournal(directory: string, genesisHash: string, program: PublicKey) {
   const path = join(directory, 'inventory-mints', `${genesisHash}-${program.toBase58()}.json`);
-  // Before anything is sent, because a signature that cannot be saved is noticed too late.
-  mkdirSync(dirname(path), { recursive: true });
   const signatures: Record<string, string> = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
   const save = () => {
     writeFileSync(path + '.tmp', JSON.stringify(signatures, null, 2));
     renameSync(path + '.tmp', path);
   };
+  // Save once before anything is sent, because a signature that cannot be saved is noticed too late.
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    save();
+  } catch (error) {
+    throw new Error(
+      `Cannot save the creation signatures: ${error}. Nothing was sent. Make ${dirname(path)} a writable folder with free space and run the command again`,
+    );
+  }
   return { signatures, save };
 }
 

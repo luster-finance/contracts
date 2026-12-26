@@ -44,7 +44,7 @@ afterAll(() => rmSync(folder, { recursive: true, force: true }));
 test('the signatures of another deployment are never read', () => {
   const [program, another] = [Keypair.generate().publicKey, Keypair.generate().publicKey];
   const records = join(folder, 'inventory-mints');
-  const other = JSON.stringify({ initialize: 'other pool', 1: 'other coin' });
+  const other = JSON.stringify({ initialize: 'other pool', 1: 'other coin' }, null, 2);
   const foreign = [
     // The single file from before each deployment had its own.
     join(folder, 'inventory-mints.json'),
