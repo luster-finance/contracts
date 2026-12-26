@@ -13,7 +13,7 @@ Kani runs only on GitHub Actions. A result holds only for the commit of its run.
 
 1. Start the [Gacha proofs workflow](../../../.github/workflows/gacha-proofs.yml). Its `on:` block names the events, branches and paths that start it, so push a commit that matches them. A draft pull request runs no proof, and marking it ready starts them. Use `gh run rerun <run id>` to repeat a run. Rerunning a run from the time when the pull request was a draft still runs no proof, because a rerun keeps the original event.
 2. Read the build step first. It compiles the harnesses and verifies nothing. Its errors are public.
-3. Read the last two lines of `Count the results` in each of the seven jobs. The job fails unless every count except `passed` and `caught` is zero.
+3. Read the last two lines of `Count the results` in each of the eight jobs. The job fails unless every count except `passed` and `caught` is zero.
 
    ```text
    proofs: passed N, failed N, timed out N, no result N
@@ -92,7 +92,7 @@ Source sync commit `1ca5f35728da1359dc3e8b68c92a8a8bcf0b3ffc`. This identifies t
 | Buyback deadline is 216,000 slots after the draw or reports overflow | `Machine::record_win`, `settlement.rs` | `proofs::inventory::record_win_deadline` | The same prize, values and bps, and any `u64` slot. | A buyer could get the wrong window to accept the offer. |
 | Ticket deadline equals admission slot plus timeout or reports overflow | `request`, `ecvrf.rs` | `proofs::admission::ticket_deadline_arithmetic` | Admitted fixed or weighted pool, any `u64` clock slot, fixed timeout of 96 slots or a policy timeout from 10 through 256. Observe the ticket at the snapshot call before quote validation. Unwind 33, enough to compare a 32-byte key. | Settlement and refund could open or close at the wrong slot. |
 | SOL of a claim goes only to the wallet fixed for the outcome: the buyer after a refund, the proceeds wallet otherwise. Exactly the price moves, and no other balance changes. | `claim`, `tickets.rs` | `proofs::payment::claim_pays_sol_to_the_recorded_recipient` | Any state, `claimed` flag, price, buyer, proceeds wallet, balances and passed recipient. No token accounts. The two balances fit in a `u64` together. Unwind 33. | A payment could go to another wallet. |
-| Tokens of a claim leave only the escrow account of the ticket and go only to the token account of that wallet. The whole escrow moves, and its rent returns to the buyer. | `claim`, `tickets.rs` | `proofs::payment::claim_pays_tokens_to_the_recorded_recipient` | As above, with any mint, and any addresses, owner and amounts of the token accounts. The called token program and the program that owns the mint and each token account are SPL Token or Token-2022, each on its own. Any of the four accounts can be left out. See [the token stubs](#how-the-payment-rows-work). Unwind 33. | A payment could go to another wallet. |
+| Tokens of a claim leave only the escrow account of the ticket and go only to the token account of that wallet. The whole escrow moves, and its rent returns to the buyer. | `claim`, `tickets.rs` | `proofs::payment::claim_pays_an_spl_refund_to_the_buyer`, `proofs::payment::claim_pays_a_token_2022_refund_to_the_buyer`, `proofs::payment::claim_pays_an_spl_sale_to_the_proceeds_wallet`, `proofs::payment::claim_pays_a_token_2022_sale_to_the_proceeds_wallet`, `proofs::payment::claim_rejects_a_missing_mint_or_escrow`, `proofs::payment::claim_rejects_a_missing_recipient_account_or_program` | As above, with any mint, and any addresses, owner and amounts of the token accounts. The called token program and the program that owns the mint and each token account are SPL Token or Token-2022, each on its own. Any of the four accounts can be left out. The six harnesses [split these inputs](#how-the-token-claim-is-split) and run the same checks. See [the token stubs](#how-the-payment-rows-work). Unwind 33. | A payment could go to another wallet. |
 | A ticket that was paid cannot be claimed again | `claim`, `tickets.rs` | `proofs::payment::claim_rejects_a_repeat` | Any SOL ticket whose first claim succeeds, then a second claim with any recipient. The two rows above cover the flag for every ticket. Unwind 33. | One purchase could be paid out twice. |
 | A settlement is open exactly before the deadline and a refund exactly from it, for a pending ticket without a settlement. No slot allows both. | `settle` and `refund`, `ecvrf.rs` | `proofs::payment::the_deadline_separates_settlement_and_refund` | Both handlers with the same ticket. Any state, deadline, slot and record, on either pool with the ticket at its head. The fixed pool has no earlier purchase, and the machine is not paused and holds one prize. `settle` stops at the slot hash, right after this check. Unwind 33. | A buyer could get both the prize and the money, or neither. |
 | A refunded ticket cannot be refunded again | `refund`, `ecvrf.rs` | `proofs::payment::a_fixed_refund_rejects_a_repeat`, `proofs::payment::a_weighted_refund_rejects_a_repeat` | Any ticket whose first refund succeeds, put back in the pool, at any later or earlier slot. The fixed pool has no earlier purchase, and the machine is not paused and holds one prize. Unwind 33. | The history of one purchase could show two refunds. |
@@ -132,5 +132,20 @@ The harnesses in `payment.rs` call the handlers themselves. They build the accou
 - The two settlement rows check what `settle` writes after a success. They do not check the proof, the hashes, the chosen prize or the Core transfer. The weighted row starts with empty prize data, because `close` shrinks it in the memory layout of the runtime.
 - `settle` moves no payment. The payment leaves the ticket only in `claim`. The amounts of `buyback` and `withdraw_treasury` are outside these rows.
 - The rows for the deadline and for the claim join through the state: only a refund writes `Refunded`, and `claim` pays the buyer only in that state. `buyback` writes `BoughtBack` after `Won`, and both pay the proceeds wallet. This step comes from reading the code.
+
+### How the token claim is split
+
+Six harnesses call `check_token_claim` with the same assertions. Each fixes some of its inputs, which keeps its model small. Together they cover every input:
+
+| All four token accounts passed | Ticket state | Called token program | Harness |
+| --- | --- | --- | --- |
+| Yes | `Refunded` | SPL Token | `claim_pays_an_spl_refund_to_the_buyer` |
+| Yes | `Refunded` | Token-2022 | `claim_pays_a_token_2022_refund_to_the_buyer` |
+| Yes | `Pending`, `Won` or `BoughtBack` | SPL Token | `claim_pays_an_spl_sale_to_the_proceeds_wallet` |
+| Yes | `Pending`, `Won` or `BoughtBack` | Token-2022 | `claim_pays_a_token_2022_sale_to_the_proceeds_wallet` |
+| No, the mint or the escrow is the first missing one | Any | Either | `claim_rejects_a_missing_mint_or_escrow` |
+| No, the account of the recipient or the program is the first missing one | Any | Either | `claim_rejects_a_missing_recipient_account_or_program` |
+
+Every other input stays free in each harness, also a SOL ticket that comes with token accounts. `claim_pays_sol_to_the_recorded_recipient` covers a SOL ticket without any. When `TicketState`, the token programs or the token accounts of `ClaimPayment` change, check that these cases still cover every input.
 
 When a covered function or assumption changes, update the table and the patch that breaks its property. Move the source sync commit after checking the new program source against the harness and seeing the original and patched runs.

@@ -37,9 +37,20 @@ weighted-range	proofs::selection::weighted_gives_rank_zero_to_the_first_position
 ticket-deadline	proofs::admission::ticket_deadline_arithmetic	ticket deadline is exact|request rejects only overflowing deadlines before observation
 claim-recipient	proofs::payment::claim_pays_sol_to_the_recorded_recipient	SOL goes only to the recorded recipient
 claim-any-wallet	proofs::payment::claim_pays_sol_to_the_recorded_recipient	SOL goes only to the recorded recipient
-claim-token-account	proofs::payment::claim_pays_tokens_to_the_recorded_recipient	tokens go only to the recorded recipient
-claim-any-escrow	proofs::payment::claim_pays_tokens_to_the_recorded_recipient	tokens leave only the escrow of the ticket
-claim-escrow-rent	proofs::payment::claim_pays_tokens_to_the_recorded_recipient	the escrow rent returns to the buyer
+claim-recipient	proofs::payment::claim_pays_an_spl_refund_to_the_buyer	tokens go only to the recorded recipient
+claim-any-escrow	proofs::payment::claim_pays_an_spl_refund_to_the_buyer	tokens leave only the escrow of the ticket
+claim-escrow-rent	proofs::payment::claim_pays_an_spl_refund_to_the_buyer	the escrow rent returns to the buyer
+claim-recipient	proofs::payment::claim_pays_a_token_2022_refund_to_the_buyer	tokens go only to the recorded recipient
+claim-any-escrow	proofs::payment::claim_pays_a_token_2022_refund_to_the_buyer	tokens leave only the escrow of the ticket
+claim-escrow-rent	proofs::payment::claim_pays_a_token_2022_refund_to_the_buyer	the escrow rent returns to the buyer
+claim-token-account	proofs::payment::claim_pays_an_spl_sale_to_the_proceeds_wallet	tokens go only to the recorded recipient
+claim-any-escrow	proofs::payment::claim_pays_an_spl_sale_to_the_proceeds_wallet	tokens leave only the escrow of the ticket
+claim-escrow-rent	proofs::payment::claim_pays_an_spl_sale_to_the_proceeds_wallet	the escrow rent returns to the buyer
+claim-token-account	proofs::payment::claim_pays_a_token_2022_sale_to_the_proceeds_wallet	tokens go only to the recorded recipient
+claim-any-escrow	proofs::payment::claim_pays_a_token_2022_sale_to_the_proceeds_wallet	tokens leave only the escrow of the ticket
+claim-escrow-rent	proofs::payment::claim_pays_a_token_2022_sale_to_the_proceeds_wallet	the escrow rent returns to the buyer
+claim-missing-account	proofs::payment::claim_rejects_a_missing_mint_or_escrow	a token claim moves the whole escrow
+claim-missing-account	proofs::payment::claim_rejects_a_missing_recipient_account_or_program	a token claim moves the whole escrow
 claim-twice	proofs::payment::claim_rejects_a_repeat	a paid ticket cannot be claimed again
 claim-unmarked	proofs::payment::claim_rejects_a_repeat	a paid ticket cannot be claimed again
 settle-late	proofs::payment::the_deadline_separates_settlement_and_refund	no slot allows both a settlement and a refund
