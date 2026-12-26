@@ -5,6 +5,10 @@ per_core=$1 runs=$2
 shift 2
 cores=$(nproc)
 out=${RESULTS:?}
+command=(bun test)
+# "0.4 0.03" pauses the tests for 0.4 seconds after every 0.03 seconds.
+read -ra pauses <<<"${PAUSES:-}"
+[[ ${#pauses[@]} -eq 0 ]] || command=(bash "$(dirname "$0")/pauses.sh" "${pauses[@]}")
 mkdir -p "$out"
 
 # One second of work on an idle core, so the slowdown under load is a measured number.
@@ -26,7 +30,7 @@ echo "probe under load: $(probe) ms, load $(load)"
 passed=0
 for ((run = 1; run <= runs; run++)); do
   before=$(load) from=$(date +%s%N)
-  /usr/bin/time -f '%U %S' -o "$out/time" bun test "$@" >"$out/$run.log" 2>&1
+  /usr/bin/time -f '%U %S' -o "$out/time" "${command[@]}" "$@" >"$out/$run.log" 2>&1
   code=$?
   wall=$((($(date +%s%N) - from) / 1000000))
   [[ $code -ne 0 ]] || passed=$((passed + 1))
