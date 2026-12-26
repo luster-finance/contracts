@@ -647,13 +647,17 @@ export async function createFakeChain(genesisHash: string) {
       }: { named?: PublicKey[]; err?: object | null; version?: Version } = {},
     ) {
       const keys = [ticket, ...named].map((pubkey) => ({ pubkey, isSigner: false, isWritable: false }));
-      for (let i = 0; i < count; i++) {
-        const transaction = new Transaction({
+      // They differ only in the data of their instruction, so one of them is compiled for all.
+      const common = encodeMessage(
+        new Transaction({
           feePayer: stranger.publicKey,
           blockhash: PublicKey.default.toBase58(),
           lastValidBlockHeight: 1,
-        }).add({ programId: wrapper, keys, data: Buffer.from([i]) });
-        const message = encodeMessage(transaction);
+        }).add({ programId: wrapper, keys }),
+      );
+      for (let i = 0; i < count; i++) {
+        const instructions = [{ ...common.instructions[0], data: bs58.encode(Buffer.from([i])) }];
+        const message = { ...common, instructions };
         const signature = bs58.encode(createHash('sha512').update(`spam ${landed.size}`).digest());
         landed.set(signature, { slot: slot(), version, err, message, accounts: message.accountKeys });
       }

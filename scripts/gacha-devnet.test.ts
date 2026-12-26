@@ -1,9 +1,14 @@
-import { afterAll, beforeEach, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { afterAll, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import clusters from '../client/clusters.json' with { type: 'json' };
+import { digest } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json' with { type: 'json' };
+import { inventoryHash } from './gacha-pool.ts';
+
+// Every test starts the script, which takes seconds on a busy machine.
+setDefaultTimeout(20_000);
 
 const base = 'https://testnet.luster.finance/inventory';
 const directory = mkdtempSync(join(tmpdir(), 'luster-metadata-'));
@@ -37,10 +42,20 @@ function save(file: string, change: { name?: string; attributes?: Record<string,
   );
 }
 
+/** The inventory hash of the saved files. `metadata` prints it, and the operator approves it. */
+const approvedHash = () =>
+  inventoryHash(
+    Array.from({ length: 100 }, (_, i) => {
+      const file = join(directory, String(i + 1).padStart(2, '0') + '.json');
+      return { serial: i + 1, name: '', uri: '', metadataSha256: digest(readFileSync(file)).toString('hex') };
+    }),
+  );
+
 const script = resolve('scripts/gacha-devnet.ts');
 const workspace = join(directory, 'workspace');
 const recordPath = join(workspace, 'client/inventory-devnet.json');
 const journalFolder = join(workspace, '.demo');
+const records = join(journalFolder, 'inventory-mints');
 const answersPath = join(directory, 'answers.json');
 const offline = join(directory, 'offline.ts');
 // The live metadata comes from the folder of this test. A Devnet method gets the answer from the file, if there is one.
@@ -89,7 +104,7 @@ test('accepts the coin pack metadata from a local directory', async () => {
   // Three bytes for each character: 63 bytes pass although the name has 21 characters.
   save('07', { name: '金'.repeat(21) });
   const { code, stdout } = await check();
-  expect(stdout).toStartWith('Verified 100 metadata records and 1 images. Inventory hash: ');
+  expect(stdout).toBe(`Verified 100 metadata records and 1 images. Inventory hash: ${approvedHash()}\n`);
   expect(code).toBe(0);
 });
 
@@ -123,10 +138,9 @@ test.each(['initialize', 'seed'])('%s needs both approved hashes', async (comman
 });
 
 test.each(['initialize', 'seed'])('%s compares the live metadata with the approved hash', async (command) => {
-  const approved = (await check()).stdout.trim().split(' ').at(-1)!;
   const [other, same] = await Promise.all([
     run(command, program, 'cd'.repeat(32)),
-    run(command, program, approved),
+    run(command, program, approvedHash()),
   ]);
   expect(other.stderr).toContain('not the approved inventory');
   expect(other.code).not.toBe(0);
@@ -156,39 +170,46 @@ function answerDevnet() {
 
 // If this breaks, the operator loses the signatures of the new pool or finds them mixed with those of another one.
 test.each(['initialize', 'seed'])('%s keeps its journal for this cluster and program', async (command) => {
-  const approved = (await check()).stdout.trim().split(' ').at(-1)!;
   answerDevnet();
-  // This test has no key, so the command stops there, after it opened the journal.
-  expect((await run(command, program, approved)).stderr).toContain('Set PRIVATE_KEY or DEMO_PAYER');
-
   // A damaged journal stops the command only if it is the one that the command reads.
   const journal = join('inventory-mints', `${clusters.devnet.genesisHash}-${idl.address}.json`);
+  mkdirSync(records, { recursive: true });
   writeFileSync(join(journalFolder, journal), '{"1": "own co');
-  const { code, stderr } = await run(command, program, approved);
+  const { code, stderr } = await run(command, program, approvedHash());
   expect(stderr).toContain(`Cannot read the creation signatures in ${join('.demo', journal)}`);
   expect(stderr).not.toContain('Set PRIVATE_KEY or DEMO_PAYER');
   expect(code).not.toBe(0);
 });
 
-// If this breaks, the operator pays for a transaction whose signature cannot be saved.
-test.each(['initialize', 'seed'])('%s sends nothing when it cannot save its journal', async (command) => {
-  const approved = (await check()).stdout.trim().split(' ').at(-1)!;
-  answerDevnet();
-  const refused = async (reason: RegExp) => {
-    const { code, stderr } = await run(command, program, approved);
-    expect(stderr).toMatch(reason);
-    expect(stderr).toContain('Nothing was sent. Make .demo/inventory-mints a writable folder');
-    expect(stderr).not.toContain('Set PRIVATE_KEY or DEMO_PAYER');
-    expect(code).not.toBe(0);
-  };
-  writeFileSync(journalFolder, 'a file in place of the folder');
-  await refused(/EEXIST|ENOTDIR/);
+test.each(['initialize', 'seed'])(
+  '%s makes the folder of its journal before it needs a key',
+  async (command) => {
+    answerDevnet();
+    expect((await run(command, program, approvedHash())).stderr).toContain('Set PRIVATE_KEY or DEMO_PAYER');
+    expect(existsSync(records)).toBe(true);
+  },
+);
 
-  rmSync(journalFolder);
-  const records = join(journalFolder, 'inventory-mints');
+const fileInPlace = () => writeFileSync(journalFolder, 'a file in place of the folder');
+const readOnlyFolder = () => {
   mkdirSync(records, { recursive: true });
   chmodSync(records, 0o555);
-  await refused(/EACCES/);
+};
+
+// If this breaks, the operator pays for a transaction whose signature cannot be saved.
+test.each([
+  ['initialize', 'a file is in place of its folder', fileInPlace, /EEXIST|ENOTDIR/],
+  ['seed', 'a file is in place of its folder', fileInPlace, /EEXIST|ENOTDIR/],
+  ['initialize', 'its folder is read-only', readOnlyFolder, /EACCES/],
+  ['seed', 'its folder is read-only', readOnlyFolder, /EACCES/],
+])('%s sends nothing when it cannot save its journal, because %s', async (command, _, prepare, reason) => {
+  answerDevnet();
+  prepare();
+  const { code, stderr } = await run(command, program, approvedHash());
+  expect(stderr).toMatch(reason);
+  expect(stderr).toContain('Nothing was sent. Make .demo/inventory-mints a writable folder');
+  expect(stderr).not.toContain('Set PRIVATE_KEY or DEMO_PAYER');
+  expect(code).not.toBe(0);
 });
 
 // If this breaks, nobody can check the pool from a checkout that they cannot write to.
