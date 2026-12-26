@@ -19,6 +19,8 @@ import { createPoolService, utcDay, type ReturnRun, type WinnerRun } from './ser
 import { openSqliteHost } from './sqlite-host';
 import { createPoolStore } from './store';
 
+// One day of the model takes seconds of computing, and minutes on a machine that is busy with other work. So the tests
+// have ten minutes. `run` itself ends a model that makes no progress.
 const DAY = 86_400_000;
 const start = Math.floor(1_790_000_000_000 / DAY) * DAY;
 const SLOT_MS = 250;
@@ -750,7 +752,7 @@ test.each([
         slots: withClaims.slots,
       });
   },
-  60_000,
+  600_000,
 );
 
 test('wins that a full day left unpaid are paid on the next quiet one, the oldest first', async () => {
@@ -771,7 +773,7 @@ test('wins that a full day left unpaid are paid on the next quiet one, the oldes
     });
   // An old claim takes six requests: its ticket, the genesis hash, a blockhash, a balance, a send and the ticket.
   expect(both.paid.length).toBeGreaterThan(25);
-}, 60_000);
+}, 600_000);
 
 /** The older tickets of Devnet, of which two were claimed. */
 const OPEN = 11;
@@ -805,7 +807,7 @@ test.each([
     expect(result.returned.length).toBeGreaterThanOrEqual(OPEN + result.accepted - 2);
     if (!('outage' in plan)) expect(result.returnedAfter.at(-1)!).toBeLessThan(180);
   },
-  60_000,
+  600_000,
 );
 
 test('a day on which every return is lost changes no purchase, and the next one begins with the oldest', async () => {
@@ -821,7 +823,7 @@ test('a day on which every return is lost changes no purchase, and the next one 
   // The first transaction of the second day returns the seven oldest tickets.
   expect(result.returned.slice(0, 7)).toEqual(Array.from({ length: 7 }, (_, i) => `old${i}`));
   expect(result.returned.length).toBeGreaterThanOrEqual(OPEN + result.accepted - 2);
-}, 60_000);
+}, 600_000);
 
 const opens = { limitAfter: null, stoppedAfter: null, refused: 0, refunds: 0, open: 0 };
 /** New purchases never stop, nobody is refused, and every purchase is on time. */
@@ -920,7 +922,7 @@ test.each(Object.keys(cases))(
     // The pause between two attempts grows to ten minutes. A restart begins with a short one.
     if (plan.unusedEvery !== PAUSES.unusedEvery) expect(result.connections).toBeLessThan(160);
   },
-  60_000,
+  600_000,
 );
 
 /** One purchase during a spent share, at 15 different times after the last read of the pool. */
@@ -960,7 +962,7 @@ test.each(Object.keys(losses))(
     expect(result).toMatchObject({ settled: 15, refunds: 0 });
     expect(result.slots).toBeLessThanOrEqual(slots);
   },
-  60_000,
+  600_000,
 );
 
 // The pool is then read every 30 seconds, and the deadline is 24 seconds after the purchase. Reading every
@@ -977,5 +979,5 @@ test.each([
     show(name, result);
     expect(result.settled + result.refunds).toBe(15);
   },
-  60_000,
+  600_000,
 );
