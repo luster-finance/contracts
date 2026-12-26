@@ -71,7 +71,7 @@ await sendAndConfirmTransaction(connection, new Transaction().add(handover), [pa
 });
 assert.ok((await readProgram(connection, gachaProgram))?.authority?.equals(payer.publicKey));
 await both(otherBuild, /deployed program is not the approved build/);
-await both({ ...approval, sha256: '00'.repeat(32) }, /local gacha.so is not the approved build/);
+await both({ ...approval, sha256: '00'.repeat(32) }, /local ELF is not the approved build/);
 await assert.rejects(createPool(approval, interim, plan), /not the approved admin/);
 await assert.rejects(
   seedCoins(approval, payer, plan, () => assert.fail('A coin was minted')),
