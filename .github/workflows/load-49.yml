@@ -17,12 +17,9 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - { name: "after, proofs, 10 per core", ref: 77e4be706fc556d0e8921bbee25e3a7906bee7f1, per_core: 10, runs: 20, tests: scripts/ecvrf-proofs.test.ts, pauses: "" }
-          - { name: "after, devnet and returns, 10 per core", ref: 77e4be706fc556d0e8921bbee25e3a7906bee7f1, per_core: 10, runs: 3, tests: scripts/gacha-devnet.test.ts settler/returns.test.ts, pauses: "" }
-          - { name: "after, budget, 10 per core", ref: 77e4be706fc556d0e8921bbee25e3a7906bee7f1, per_core: 10, runs: 2, tests: settler/reservation-budget.test.ts -t every.return.is.lost, pauses: "" }
-          - { name: "before, proofs, paused", ref: f558432cfc077d387015369d2db4a9508d1fcd29, per_core: 0, runs: 20, tests: scripts/ecvrf-proofs.test.ts -t transactions.of.others, pauses: "0.4 0.03" }
-          - { name: "after, proofs, paused", ref: 77e4be706fc556d0e8921bbee25e3a7906bee7f1, per_core: 0, runs: 20, tests: scripts/ecvrf-proofs.test.ts -t transactions.of.others, pauses: "0.4 0.03" }
-          - { name: "after, no load", ref: 77e4be706fc556d0e8921bbee25e3a7906bee7f1, per_core: 0, runs: 2, tests: scripts/ecvrf-proofs.test.ts scripts/gacha-devnet.test.ts settler/returns.test.ts settler/reservation-budget.test.ts, pauses: "" }
+          - { name: "after, proofs, 10 per core", ref: 8bbd80c0b8ba54c9173f33a7fd3b91599cd4bf68, per_core: 10, runs: 20, tests: scripts/ecvrf-proofs.test.ts, pauses: "" }
+          - { name: "before, proofs, 10 per core", ref: f558432cfc077d387015369d2db4a9508d1fcd29, per_core: 10, runs: 3, tests: scripts/ecvrf-proofs.test.ts, pauses: "" }
+          - { name: "after, budget with returns, 10 per core", ref: 8bbd80c0b8ba54c9173f33a7fd3b91599cd4bf68, per_core: 10, runs: 1, tests: settler/reservation-budget.test.ts -t returns.change.no.purchase, pauses: "" }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
