@@ -229,13 +229,14 @@ If the answer to `upgrade` was lost, the repeated command prints `Upgrade signat
 bun --env-file=/dev/null -e "
 import { Connection, PublicKey } from '@solana/web3.js';
 import clusters from './client/clusters.json';
+import { readTransaction } from './client/gacha.mjs';
 const [buffer, slot] = process.argv.slice(1);
 const connection = new Connection(clusters.devnet.rpc, 'finalized');
 const history = await connection.getSignaturesForAddress(new PublicKey(buffer));
 const landed = history.filter((entry) => entry.err === null && entry.slot === Number(slot));
 if (landed.length !== 1) throw new Error('Found ' + landed.length + ' transactions of the buffer in this slot');
 const [{ signature }] = landed;
-const transaction = await connection.getTransaction(signature, { maxSupportedTransactionVersion: 0 });
+const transaction = await readTransaction(connection, signature);
 if (transaction?.meta == null) throw new Error('The RPC did not return ' + signature);
 const { preBalances, postBalances, fee } = transaction.meta;
 console.log({ signature, slot, returned: postBalances[0] - preBalances[0] + fee });

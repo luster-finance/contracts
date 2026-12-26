@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { Connection } from '@solana/web3.js';
 import clusters from '../client/clusters.json' with { type: 'json' };
-import { decodeEcvrfClosures, gachaProgram } from '../client/gacha.mjs';
+import { decodeEcvrfClosures, gachaProgram, isNewerTransaction, readTransaction } from '../client/gacha.mjs';
 
 export async function countEcvrfClosures(connection: Connection, fromSlot: number) {
   assert.ok(Number.isSafeInteger(fromSlot) && fromSlot >= 0, 'Pass the first slot to include');
@@ -28,9 +28,9 @@ export async function countEcvrfClosures(connection: Connection, fromSlot: numbe
       }
       reached ||= row.slot === fromSlot;
       if (row.slot > throughSlot || row.err !== null) continue;
-      const tx = await connection.getTransaction(row.signature, {
-        commitment: 'finalized',
-        maxSupportedTransactionVersion: 0,
+      const tx = await readTransaction(connection, row.signature).catch((error) => {
+        if (isNewerTransaction(error)) return null;
+        throw error;
       });
       const decoded =
         tx &&

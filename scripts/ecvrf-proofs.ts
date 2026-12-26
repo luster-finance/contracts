@@ -4,6 +4,7 @@ import bs58 from 'bs58';
 import {
   EcvrfReadError,
   gachaProgram,
+  isNewerTransaction,
   readEcvrfDraw,
   readEcvrfProof,
   restoreEcvrfProof,
@@ -228,6 +229,13 @@ export async function readDrawWithProof(connection: Connection, ticket: string, 
   };
 }
 
+/** The admission and the outcome of a finished open draw from its proof, which does without the claim. */
+export async function readDrawByProof(connection: Connection, ticket: string, purchase?: string) {
+  const proof = await readProof(connection, ticket, { purchase }, { closed: false, search: {} });
+  const { admission, outcome } = JSON.parse(proof.body) as EcvrfProof;
+  return { admission, outcome, proof };
+}
+
 export type ReadProofOptions = {
   /** Read the terms from the close instead of the logs. */
   closed: boolean;
@@ -273,6 +281,10 @@ const isUnknownStart = (error: unknown) =>
 /** Whether the RPC answered, so that the error is about the history itself. */
 export const isAnswer = (error: unknown): error is EcvrfReadError =>
   error instanceof EcvrfReadError && !['rpcError', 'rateLimited'].includes(error.code);
+
+/** Whether a step of the draw is missing, and the history has transactions in a version that the SDK does not read. */
+export const isNewerHistory = (error: unknown) =>
+  error instanceof EcvrfReadError && error.code === 'transactionNotFound' && isNewerTransaction(error.cause);
 
 /** Whether the RPC answered, but the finalized history lacks what a closed draw needs. */
 export const isMissingHistory = (error: unknown) =>

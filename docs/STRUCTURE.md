@@ -45,8 +45,9 @@ These modules carry a fixed purchase paid in SOL to its delivery, or to its refu
 | [settler/fake-chain.ts](../settler/fake-chain.ts), [pool-host.ts](../settler/pool-host.ts) | For tests: a chain that executes the recorded purchase, and the Durable Object in the test's own process with simulated time. |
 | [build-sbf.sh](../scripts/build-sbf.sh) | Fail a program build that reports a function over the SBF stack frame limit. `cargo build-sbf` only prints it. |
 | [require-agave.sh](../scripts/require-agave.sh), [wait-programs.ts](../scripts/wait-programs.ts) | Stop a localnet run early on a wrong validator version or a program that cannot be called. |
-| [measure-returns.ts](../scripts/measure-returns.ts), [local-pool.ts](../scripts/local-pool.ts) | RPC requests of a return with the real program on a local validator, and the pool that it uses. |
+| [measure-returns.ts](../scripts/measure-returns.ts), [local-pool.ts](../scripts/local-pool.ts) | RPC requests of a return with the real program on a local validator, also with version 1 transactions, and the pool that it uses. |
 | [send-fresh.ts](../scripts/send-fresh.ts) | Sends each transaction of that measurement with a blockhash of its own. |
+| [version-1.ts](../scripts/version-1.ts) | For tests: writes and signs version 1 transactions, which web3.js only reads. |
 | [settlement-slots/](settlement-slots/archive.json) | Results of the finished measurement of [slots from purchase to settlement](SETTLER.md#slots-from-purchase-to-settlement), as its four runs uploaded them. |
 
 A new transaction is built only after preflight explicitly fails, after a landed failure, or after the previous transaction expires, and only while the finalized ticket still needs it. A timeout or a lost reply repeats the saved transaction. From a finalized block at the deadline on, `refund_ecvrf` and then `claim_payment` are sent as separate transactions. A finished ticket is closed later in a transaction of its own or with up to six others, which can also hold the claim of a win.
@@ -61,6 +62,7 @@ A new transaction is built only after preflight explicitly fails, after a landed
 - [Fixed inventory purchases, proofs and escrow transfers](../client/INVENTORY-DRAW.md).
 - [Weighted machine instructions, signed quotes, odds and event contract](../client/MACHINES.md).
 - [ECVRF wire format, evidence sources and purchase builders](LUS-97-design.md#proof-wire-format-version-2).
+- Transactions up to version 1, and those without a version. `readTransaction` in [gacha.mts](../client/gacha.mts) is the only reader, and `maxTransactionVersion` next to it is the only place that names the newest version.
 - [Devnet deployment, costs, limits and recovery for the ECVRF program](LUS-97-devnet-deployment.md). [deploy-gacha.ts](../scripts/deploy-gacha.ts) deploys the program and hands over its upgrade authority. [gacha-pool.ts](../scripts/gacha-pool.ts) creates the pool and coins only after that is verified, and [enroll-ecvrf.ts](../scripts/enroll-ecvrf.ts) registers the public key. `just test-deploy` exercises all three on a local validator.
 - [Gacha upgrade, buffer recovery and the recovery build](LUS-162-upgrade.md). [deploy-gacha.ts](../scripts/deploy-gacha.ts) writes and applies the buffer, [check-upgrade-ready.ts](../scripts/check-upgrade-ready.ts) reads the open purchases, unpaid refunds and the chain clock, and [count-ecvrf-closures.ts](../scripts/count-ecvrf-closures.ts) counts closed tickets. `just test-gacha-upgrade` rehearses the upgrade on a local validator.
 

@@ -1,4 +1,4 @@
-import type { DrawOutcome } from '../scripts/ecvrf-check';
+import type { OutcomeState } from '../scripts/ecvrf-check';
 import { CLOSE_GRACE_SLOTS, type Purchase } from '../scripts/ecvrf-settlement';
 import {
   failureReason,
@@ -175,7 +175,7 @@ type Ports = {
     readPurchase(ticket: string): Promise<PurchaseView>;
     queueHead(): Promise<string | null>;
     finalizedSlot(): Promise<number>;
-    readOutcome(ticket: string): Promise<{ outcome: DrawOutcome }>;
+    readOutcome(ticket: string): Promise<{ outcome: OutcomeState }>;
     feePayerBalance(): Promise<number>;
   };
   feed: PoolFeed;

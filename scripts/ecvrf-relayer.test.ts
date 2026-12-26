@@ -17,6 +17,7 @@ import {
   Transaction,
   TransactionMessage,
 } from '@solana/web3.js';
+import bs58 from 'bs58';
 import { createHash } from 'node:crypto';
 import {
   ecvrfConfigAddress,
@@ -979,6 +980,58 @@ test('the program history names upgrades, extensions and authority changes', asy
   ]);
   list.mockResolvedValue(Array(1_000).fill({ ...signatures[5], slot: accepted + 1 }));
   expect(await chain.readProgramHistory(accepted)).toBeNull();
+});
+
+test('the program history reads version 1 transactions, and is incomplete with a newer one', async () => {
+  const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
+  const [data] = PublicKey.findProgramAddressSync([gachaProgram.toBuffer()], loader);
+  const signature = bs58.encode(Buffer.alloc(64, 1));
+  let version = 1;
+  const found = () => ({
+    slot: accepted + 1,
+    version,
+    transaction: {
+      signatures: [signature],
+      message: {
+        header: { numRequiredSignatures: 1, numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 1 },
+        accountKeys: [feePayer.publicKey, data, loader].map(String),
+        recentBlockhash: PublicKey.default.toBase58(),
+        instructions: [{ programIdIndex: 2, accounts: [1], data: bs58.encode([3, 0, 0, 0]), stackHeight: 1 }],
+        transactionConfig: {
+          computeUnitLimit: 1,
+          heapSize: null,
+          loadedAccountsDataSizeLimit: null,
+          priorityFee: 0,
+        },
+      },
+    },
+    meta: { err: null, fee: 5_000, preBalances: [], postBalances: [], innerInstructions: [] },
+  });
+  const { connection } = connectRpc({ url: 'http://127.0.0.1:1' }, { timeoutMs: 1_000 });
+  const fetched = spyOn(globalThis, 'fetch').mockImplementation((async (_: unknown, init: RequestInit) => {
+    const { id, method, params } = JSON.parse(String(init.body));
+    const listed =
+      params[0] === data.toBase58() ? [{ signature, slot: accepted + 1, err: null, memo: null }] : [];
+    const refused = method === 'getTransaction' && params[1].maxSupportedTransactionVersion < version;
+    const result = method === 'getTransaction' ? found() : listed;
+    return Response.json({
+      jsonrpc: '2.0',
+      id,
+      ...(refused
+        ? { error: { code: -32015, message: 'Transaction version is not supported' } }
+        : { result }),
+    });
+  }) as unknown as typeof fetch);
+  try {
+    const chain = connect([connection]);
+    expect(await chain.readProgramHistory(accepted)).toEqual([
+      { program: 'gacha', signature, slot: accepted + 1, kind: 'upgrade' },
+    ]);
+    version = 2;
+    await expect(chain.readProgramHistory(accepted)).rejects.toMatchObject({ reason: 'version' });
+  } finally {
+    fetched.mockRestore();
+  }
 });
 
 test('headers reach only the configured URL, a redirect fails, and every request is counted', async () => {

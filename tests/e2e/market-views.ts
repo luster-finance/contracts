@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { type Connection, type PublicKey, SystemProgram } from '@solana/web3.js';
+import { readTransaction } from '../../client/gacha.mjs';
 import type { Listing, Offer, Page, PriceHistory, WalletActivity } from '../../indexer/model';
 import { waitForSnapshot } from './indexer';
 
@@ -28,10 +29,7 @@ export async function checkSale(
   seller: PublicKey,
   mint = SystemProgram.programId,
 ) {
-  const sale = await c.getTransaction(signature, {
-    commitment: 'confirmed',
-    maxSupportedTransactionVersion: 0,
-  });
+  const sale = await readTransaction(c, signature, 'confirmed');
   assert.ok(sale?.meta && !sale.meta.err);
   const chart = await waitForSnapshot<PriceHistory>(
     '/price-history/coin/' + asset + '?mint=' + mint,

@@ -1,6 +1,6 @@
 import { type Connection, Keypair } from '@solana/web3.js';
 import clusters from '../client/clusters.json';
-import { ecvrfConfigAddress, poolAddress } from '../client/gacha.mjs';
+import { ecvrfConfigAddress, poolAddress, readTransaction } from '../client/gacha.mjs';
 import { parseRpcEndpoint } from '../settler/rpc-endpoint';
 import { connectEcvrfChain, connectRpc } from './ecvrf-relayer';
 import { quickNodeUrl } from './settler-secrets';
@@ -34,14 +34,8 @@ async function poolHistory(connection: Connection, minContextSlot: number) {
   }
 }
 
-async function readTransaction(
-  connection: Connection,
-  { signature, slot }: { signature: string; slot: number },
-) {
-  const transaction = await connection.getTransaction(signature, {
-    commitment: 'finalized',
-    maxSupportedTransactionVersion: 0,
-  });
+async function readListed(connection: Connection, { signature, slot }: { signature: string; slot: number }) {
+  const transaction = await readTransaction(connection, signature);
   return transaction?.slot === slot ? transaction : null;
 }
 
@@ -92,8 +86,8 @@ export async function verifyRpcReads(connection: Connection, print: (line: strin
   const newest = history.at(0);
   const creation = history.at(-1);
   await check('getTransaction', async () => {
-    if (!newest || !creation || !(await readTransaction(connection, newest))) return false;
-    const created = await readTransaction(connection, creation);
+    if (!newest || !creation || !(await readListed(connection, newest))) return false;
+    const created = await readListed(connection, creation);
     const index = created?.transaction.message.staticAccountKeys.findIndex((key) => key.equals(poolAddress));
     return index !== undefined && created?.meta?.preBalances[index] === 0;
   });

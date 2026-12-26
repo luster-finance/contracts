@@ -1,6 +1,7 @@
 // Counts the tickets whose proof needs a search of the history. It reads only. docs/SETTLER.md says when to run it.
 import { Keypair, PublicKey, type Connection } from '@solana/web3.js';
 import clusters from '../client/clusters.json';
+import { readTransaction } from '../client/gacha.mjs';
 import { parseRpcEndpoint } from '../settler/rpc-endpoint';
 import { HistorySearchPaused, readDraw, readProof } from './ecvrf-proofs';
 import { connectEcvrfChain, connectRpc } from './ecvrf-relayer';
@@ -9,10 +10,7 @@ import { quickNodeUrl } from './settler-secrets';
 /** The payer of the transaction that settled or refunded the draw. The settler saved only its own signatures. */
 async function payerOf(connection: Connection, ticket: string) {
   const { signature } = await readDraw(connection, ticket);
-  const transaction = await connection.getTransaction(signature, {
-    commitment: 'finalized',
-    maxSupportedTransactionVersion: 0,
-  });
+  const transaction = await readTransaction(connection, signature);
   return transaction?.transaction.message.staticAccountKeys[0]?.toBase58();
 }
 

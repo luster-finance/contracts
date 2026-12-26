@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { join } from 'node:path';
-import type { Connection } from '@solana/web3.js';
+import { Connection } from '@solana/web3.js';
 import clusters from '../client/clusters.json' with { type: 'json' };
+import devnet from '../tests/fixtures/devnet-version-1.json' with { type: 'json' };
 import { countEcvrfClosures } from './count-ecvrf-closures.ts';
 
 test('the closure counter walks back beyond 1,000 signatures', async () => {
@@ -32,6 +33,31 @@ test('the closure counter walks back beyond 1,000 signatures', async () => {
     unreadableTransactions: 1,
   });
   expect(cursors).toEqual([undefined, 'entry-999']);
+});
+
+test.each([
+  [1, 0],
+  [2, 1],
+])('a version %d transaction leaves %d unreadable', async (version, unreadableTransactions) => {
+  const { slot, transaction } = devnet.json;
+  const answers: Record<string, unknown> = {
+    getSlot: slot,
+    getFirstAvailableBlock: 0,
+    getSignaturesForAddress: [{ signature: transaction.signatures[0], slot, err: null, memo: null }],
+  };
+  const answer = (method: string, params: { maxSupportedTransactionVersion: number }[]) => {
+    if (method !== 'getTransaction') return { result: answers[method] };
+    return params[1].maxSupportedTransactionVersion < version
+      ? { error: { code: -32015, message: `Transaction version (${version}) is not supported` } }
+      : { result: { ...devnet.json, version } };
+  };
+  const connection = new Connection('http://127.0.0.1:1', {
+    fetch: (async (_: unknown, init: { body: string }) => {
+      const { id, method, params } = JSON.parse(init.body);
+      return Response.json({ jsonrpc: '2.0', id, ...answer(method, params) });
+    }) as unknown as typeof fetch,
+  });
+  expect(await countEcvrfClosures(connection, slot)).toMatchObject({ count: 0, unreadableTransactions });
 });
 
 async function runCounter(

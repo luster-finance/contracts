@@ -1,4 +1,4 @@
-import type { DrawOutcome } from '../scripts/ecvrf-check';
+import type { OutcomeState } from '../scripts/ecvrf-check';
 import type { ReserveInput } from './api';
 
 /** Slots from the purchase to its settlement. The owner approved these limits for the 96-slot deadline. */
@@ -46,7 +46,7 @@ export const WATCHED_GAP_MS = 30_000;
 export const UNWATCHED_GAP_MS = 15_000;
 
 /** Compare a finalized draw with the conditions that stop new reservations. */
-export function judgeOutcome(outcome: DrawOutcome, acceptedSlot: number) {
+export function judgeOutcome(outcome: OutcomeState, acceptedSlot: number) {
   if (outcome.status === 'refunded') return { verdict: 'refunded' as const, slots: null };
   const slots = outcome.slot - acceptedSlot;
   const verdict = slots >= LATE_SLOTS ? ('late' as const) : slots >= SLOW_SLOTS ? ('slow' as const) : null;

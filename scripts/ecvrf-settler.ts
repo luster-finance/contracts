@@ -20,8 +20,11 @@ import {
 
 /** An RPC read that did not answer. `reason` is a fixed word, because an RPC error can contain its URL. */
 export class RpcFailure extends Error {
-  /** `history` means that the RPC answered, but no longer has the transactions of a closed ticket. */
-  readonly reason: 'rateLimit' | 'transport' | 'format' | 'history';
+  /**
+   * `history` means that the RPC answered, but no longer has the transactions of a closed ticket. `version`
+   * means that the transaction may exist, in a version that the SDK does not read.
+   */
+  readonly reason: 'rateLimit' | 'transport' | 'format' | 'history' | 'version';
   constructor(reason: RpcFailure['reason']) {
     super(`RPC read failed: ${reason}`);
     this.reason = reason;

@@ -10,10 +10,15 @@ import {
   closeEcvrfTicketInstruction,
   ecvrfRecordAddress,
   poolAddress,
+  readEcvrfDraw,
+  readTransaction,
+  restoreEcvrfProof,
+  verifyEcvrfProof,
 } from '../client/gacha.mjs';
 import type { SettlerApi } from '../settler/api';
 import type { PublicBucket } from '../settler/checks';
 import { openSqliteHost } from '../settler/sqlite-host';
+import { proofBody } from './ecvrf-proofs';
 import { CLOSE_GRACE_SLOTS } from './ecvrf-settlement';
 import { prepareLocalPool, quotePurchase } from './local-pool';
 import { sendFresh } from './send-fresh';
@@ -24,6 +29,10 @@ const PRICE = 1_000_000;
 const CASE_TIMEOUT_MS = 300_000;
 const json = { 'content-type': 'application/json' };
 
+const [mode] = process.argv.slice(2);
+if (mode !== undefined && mode !== 'version-1') throw new Error('Pass version-1 or nothing');
+/** How the buyers and the other senders send. The transactions of the worker never have a version. */
+const sending = { version1: mode === 'version-1' };
 const url = new URL(process.env.ANCHOR_PROVIDER_URL ?? '');
 if (url.hostname !== '127.0.0.1') throw new Error('Use the local validator RPC');
 /** The worker reads through this address, and this script through the other name of the same host. */
@@ -133,6 +142,19 @@ await sendFresh(
   ),
   admin,
 );
+// The worker looks for the newest transaction of the pool before it opens.
+await sendFresh(
+  direct,
+  new Transaction().add(
+    SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: poolAddress, lamports: 0 }),
+  ),
+  admin,
+  sending,
+);
+async function newestVersion(address: PublicKey) {
+  const [newest] = await direct.getSignaturesForAddress(address, { limit: 1 }, 'finalized');
+  return (await readTransaction(direct, newest.signature))?.version;
+}
 
 const { PoolSettler } = (await import('../settler/pool' as string)) as {
   PoolSettler: new (
@@ -215,7 +237,12 @@ const cases: Case[] = [
     buyer: winner,
     expected: oneReturn,
     async meanwhile(ticket) {
-      await sendFresh(direct, new Transaction().add(await claimTicketInstruction(direct, ticket)), admin);
+      await sendFresh(
+        direct,
+        new Transaction().add(await claimTicketInstruction(direct, ticket)),
+        admin,
+        sending,
+      );
     },
   },
   {
@@ -227,9 +254,9 @@ const cases: Case[] = [
       webFails = true;
       const claim = await claimTicketInstruction(direct, ticket);
       const close = await closeEcvrfTicketInstruction(direct, ticket, winner.publicKey);
-      await sendFresh(direct, new Transaction().add(claim), admin);
+      await sendFresh(direct, new Transaction().add(claim), admin, sending);
       await until('the other close', () =>
-        sendFresh(direct, new Transaction().add(close), admin).then(
+        sendFresh(direct, new Transaction().add(close), admin, sending).then(
           () => true,
           () => false,
         ),
@@ -241,6 +268,25 @@ const cases: Case[] = [
   // The drill stops the pool, so it is the last one.
   { name: 'refund', buyer: refunded, expected: oneReturn },
 ];
+
+/** The public proof of a closed ticket must follow from its transactions alone. */
+async function checkClosedDraw(ticket: PublicKey, version: string | number) {
+  const [, published] = [...files].find(
+    ([key]) => key.startsWith('ecvrf-proofs/') && key.includes(`/${ticket}/`),
+  )!;
+  const proof = await restoreEcvrfProof(direct, { ticket });
+  if (proofBody(proof) !== published) throw new Error('The restored proof differs from the public one');
+  const { signature } = proof.admission;
+  const { status } = await verifyEcvrfProof(direct, proof, { ticket, purchaseSignature: signature });
+  if (status !== 'verified') throw new Error(`The proof is ${status}`);
+  const { data } = await readEcvrfDraw(direct, { ticket });
+  const purchase = await readTransaction(direct, signature);
+  if (data.status !== proof.outcome.status || purchase?.version !== version)
+    throw new Error(`Read ${data.status} from version ${purchase?.version}`);
+  print(
+    `${ticket}: ${status}, ${data.status}, purchase version ${version}, newest version ${await newestVersion(ticket)}`,
+  );
+}
 
 /** The worker expects a slot to last this long, and a slower one makes it look early. */
 const EXPECTED_SLOT_MS = 260;
@@ -254,6 +300,8 @@ try {
   await pool.kick();
   await until('the scan', () => requests.some(({ lane }) => lane === 'return'));
   // The worker reads finalized accounts, and the pool and its balance were confirmed only a moment ago.
+  const expectedVersion = sending.version1 ? 1 : 'legacy';
+  await until('the newest transaction', async () => (await newestVersion(poolAddress)) === expectedVersion);
   await until('the open pool', async () => (await pool.status(poolAddress.toBase58())).state === 'open');
   for (const { name, buyer, expected, meanwhile } of cases) {
     const from = requests.length;
@@ -270,7 +318,7 @@ try {
       expiresAt,
     });
     if (reserved.state !== 'reserved') throw new Error(`Not reserved: ${JSON.stringify([reserved, logs])}`);
-    await sendFresh(direct, new Transaction().add(...instructions), buyer);
+    await sendFresh(direct, new Transaction().add(...instructions), buyer, sending);
     const address = new PublicKey(ticket);
     const accounts = await direct.getMultipleAccountsInfo([address, ecvrfRecordAddress(address)]);
     const deposit = accounts.reduce((sum, account) => sum + account!.lamports, 0) - PRICE;
@@ -290,6 +338,7 @@ try {
     const paid = (await direct.getBalance(buyer.publicKey, 'finalized')) - before;
     if ((await exists(address)) || (await exists(ecvrfRecordAddress(address)))) throw new Error('Still open');
     clearInterval(watch);
+    await checkClosedDraw(address, expectedVersion);
     const job = JSON.parse(String(row(ticket)!.job)) as {
       purchase: { acceptedSlot: number; deadlineSlot: number };
     };

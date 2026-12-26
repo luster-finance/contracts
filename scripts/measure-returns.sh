@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Count the RPC requests of a return with the real program on a fresh validator. Needs `just build` first.
+# With `version-1`, the buyers and the other senders use version 1 transactions.
 set -euo pipefail
 bash scripts/require-agave.sh
 bash scripts/test-fixtures.sh
@@ -33,4 +34,4 @@ for ((i=0; i<60; i++)); do
 done
 if [[ "$ready" != true ]]; then cat "$scratch/validator.log"; exit 1; fi
 bun scripts/wait-programs.ts "$rpc" "$scratch/payer.json" "$payments" "$gacha" CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d
-ANCHOR_PROVIDER_URL="$rpc" ANCHOR_WALLET="$scratch/payer.json" bun scripts/measure-returns.ts
+ANCHOR_PROVIDER_URL="$rpc" ANCHOR_WALLET="$scratch/payer.json" bun scripts/measure-returns.ts "$@"

@@ -1,5 +1,6 @@
 import { ComputeBudgetProgram, Connection, Ed25519Program } from '@solana/web3.js';
 import { z } from 'zod';
+import { readTransaction } from '../client/gacha.mjs';
 
 const MAX_COMPUTE_UNIT_LIMIT = 1_400_000;
 const transactionCase = z.object({
@@ -14,11 +15,10 @@ export async function measureVrfTransaction(
   connection: Connection,
   measured: z.output<typeof transactionCase>,
 ) {
-  const transaction = await connection.getTransaction(measured.signature, {
-    commitment: 'finalized',
-    maxSupportedTransactionVersion: 0,
-  });
+  const transaction = await readTransaction(connection, measured.signature);
   if (!transaction?.meta) throw new Error(`Missing finalized transaction ${measured.signature}`);
+  // Its priority fee is a field of the message, and the calculation below reads only instructions.
+  if (transaction.version === 1) throw new Error(`Cannot split the fee of version 1 ${measured.signature}`);
   const {
     meta,
     slot,

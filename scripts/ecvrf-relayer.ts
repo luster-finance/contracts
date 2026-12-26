@@ -20,8 +20,11 @@ import {
   closeEcvrfTicketInstruction,
   ecvrfConfigAddress,
   ecvrfRecordAddress,
+  EcvrfReadError,
   gachaProgram,
+  isNewerTransaction,
   poolAddress,
+  readTransaction,
   refundEcvrfInstruction,
   settleEcvrfInstruction,
   verifyEcvrfAdmission,
@@ -32,15 +35,17 @@ import idl from '../client/idl/gacha.json';
 import paymentsIdl from '../client/idl/payments.json';
 import { nativeMint, programId as paymentsProgram, readPaidConfig } from '../client/payments.mjs';
 import type { Gacha } from '../client/types/gacha';
-import type { CheckChain, DrawOutcome, ProgramChange } from './ecvrf-check';
+import type { CheckChain, DrawOutcome, OutcomeState, ProgramChange } from './ecvrf-check';
 import { proveEcvrfAdmission } from './ecvrf-prover';
 import {
   HistorySearchPaused,
   instructionsOf,
   isAnswer,
   isMissingHistory,
+  isNewerHistory,
   ProofMismatch,
   readDraw,
+  readDrawByProof,
   readDrawWithProof,
   readProof,
 } from './ecvrf-proofs';
@@ -161,6 +166,7 @@ function rpcReason(error: unknown): RpcFailure['reason'] {
   const { code, message, name } = (error ?? {}) as { code?: unknown; message?: unknown; name?: unknown };
   if (code === 429 || code === 'rateLimited' || String(message).startsWith('429 ')) return 'rateLimit';
   if (isMissingHistory(error)) return 'history';
+  if (isNewerHistory(error) || isNewerTransaction(error)) return 'version';
   return name === 'StructError' || code === 'invalidAccount' ? 'format' : 'transport';
 }
 
@@ -190,6 +196,8 @@ const ticketState = (state: object) =>
 /** Both accounts of a closed ticket are gone. Anyone can send lamports there, which leaves an empty account. */
 const isGone = (account: AccountInfo<Buffer> | null) =>
   !account || (account.owner.equals(SystemProgram.programId) && account.data.length === 0);
+
+const isNewerFailure = (error: unknown) => error instanceof RpcFailure && error.reason === 'version';
 
 function outcomeOf({ status, signature, updatedSlot: slot, ecvrf }: FixedEcvrfDraw): DrawOutcome {
   if (status === 'refunded') return { status, signature, slot };
@@ -224,7 +232,7 @@ export type RelayerChain = Omit<SettlementChain, 'readOutcome'> &
     feePayerBalance(): Promise<number>;
     /** Finalized fixed-pool SOL wins whose proceeds are still in escrow. */
     unclaimedWins(): Promise<string[]>;
-    readOutcome(ticket: string): Promise<{ outcome: DrawOutcome }>;
+    readOutcome(ticket: string): Promise<{ outcome: OutcomeState }>;
   };
 
 /** Variants of the upgradeable loader's instruction, by their u32 tag. */
@@ -250,9 +258,7 @@ async function programChanges(
   const changes: ProgramChange[] = [];
   for (const { signature, slot: at, err } of page) {
     if (err !== null || at <= slot) continue;
-    const tx = await rpc(
-      connection.getTransaction(signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 }),
-    );
+    const tx = await rpc(readTransaction(connection, signature));
     if (!tx?.meta) return null;
     for (const { program: called, accounts, data } of instructionsOf(tx)) {
       // A transaction can also name the account without changing it.
@@ -378,13 +384,15 @@ export function connectEcvrfChain(options: Options): RelayerChain {
     async servesHistory() {
       const [newest] = await rpc(connection.getSignaturesForAddress(poolAddress, { limit: 1 }, 'finalized'));
       if (!newest) return false;
-      const transaction = await rpc(
-        connection.getTransaction(newest.signature, {
-          commitment: 'finalized',
-          maxSupportedTransactionVersion: 0,
-        }),
-      );
-      return transaction?.slot === newest.slot;
+      const read = readTransaction(connection, newest.signature).catch(async (error) => {
+        if (!isNewerTransaction(error)) throw error;
+        // The RPC has the transaction and names only its version. The status in the history has its slot.
+        const { value } = await connection.getSignatureStatuses([newest.signature], {
+          searchTransactionHistory: true,
+        });
+        return value[0];
+      });
+      return (await rpc(read))?.slot === newest.slot;
     },
 
     async readPurchase(address) {
@@ -597,11 +605,41 @@ export function connectEcvrfChain(options: Options): RelayerChain {
       },
     })),
 
-    readOutcome: async (ticket) => ({ outcome: outcomeOf(await rpc(readDraw(connection, ticket))) }),
+    async readOutcome(address) {
+      try {
+        return { outcome: outcomeOf(await rpc(readDraw(connection, address))) };
+      } catch (error) {
+        if (!isNewerFailure(error)) throw error;
+        // The finalized accounts hold the state and the slot of the outcome too. Only its signature is missing.
+        const receipt = new PublicKey(address);
+        const [ticketAccount, recordAccount] = await rpc(
+          connection.getMultipleAccountsInfo([receipt, ecvrfRecordAddress(receipt)], 'finalized'),
+        );
+        if (!ticketAccount?.owner.equals(gachaProgram) || !recordAccount?.owner.equals(gachaProgram))
+          throw error;
+        const status = ticketState(coder.decode('ticket', ticketAccount.data).state);
+        if (status === 'refunded') return { outcome: { status } };
+        const { settlement } = coder.decode('ecvrfRecord', recordAccount.data);
+        if (status !== 'settled' || !settlement) throw error;
+        return { outcome: { status, slot: settlement.slot.toNumber() } };
+      }
+    },
 
     async readRecord(ticket, purchase) {
-      const { data, proof } = await rpc(readDrawWithProof(connection, ticket, purchase));
-      return { admission: data.ecvrf.admission, outcome: outcomeOf(data), proof };
+      try {
+        const { data, proof } = await rpc(readDrawWithProof(connection, ticket, purchase));
+        return { admission: data.ecvrf.admission, outcome: outcomeOf(data), proof };
+      } catch (error) {
+        if (!isNewerFailure(error)) throw error;
+        const read = readDrawByProof(connection, ticket, purchase).catch((failure) => {
+          // Only a request that failed can succeed soon. The rest needs an SDK that reads the version.
+          throw failure instanceof EcvrfReadError && !isAnswer(failure) ? failure : error;
+        });
+        const { admission, outcome, proof } = await rpc(read);
+        const { status, signature, slot, settlement } = outcome;
+        if (status === 'refunded') return { admission, outcome: { status, signature, slot }, proof };
+        return { admission, outcome: { status, signature, slot, slotHash: settlement.slotHash }, proof };
+      }
     },
 
     async readProof(ticket, known, options) {

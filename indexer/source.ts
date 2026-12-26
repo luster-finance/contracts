@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { maxTransactionVersion } from '../client/gacha.mjs';
 import type { Store, Block } from './store';
 import type { Head } from './model';
 
@@ -54,7 +55,7 @@ export class Rpc {
           encoding: 'json',
           transactionDetails: 'full',
           rewards: false,
-          maxSupportedTransactionVersion: 1,
+          maxSupportedTransactionVersion: maxTransactionVersion,
         },
       ],
       rawBlock,
