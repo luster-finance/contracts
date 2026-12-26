@@ -49,7 +49,7 @@ Stage 1 sends 668 transactions: 646 for the deployment, 1 handover, 1 for the po
 Expect 15 to 40 minutes (estimate). Start only when every condition holds:
 
 - The ID change is merged with green CI, and the working tree is that commit.
-- `just --no-dotenv test-deploy` passed for the scripts in that commit, and someone other than their author reviewed them. CI does not run `createPool` and `seedCoins`, so only this command, started by hand, checks them.
+- `just --no-dotenv test-deploy` passed for the scripts in that commit, and someone other than their author reviewed them. In CI, `createPool` and `seedCoins` never get as far as sending a transaction, so only this command, started by hand, checks that part.
 - The slots from purchase to settlement were measured on local validators. Eight conditions were valid and passed, including no load and one or two lost transactions. Under load, the first three attempts were not valid. [The fourth](https://github.com/luster-finance/contracts/actions/runs/51247895995) was valid and passed: all 30 purchases settled, and the largest value was 21 slots with the finality wait taken out, with a limit of 48. Its result came at 13:45 JST on 2026-12-23. The owner had approved the start of stage 1 without waiting for it, so stage 1 was already complete at 13:29:30. If a valid condition fails, do not start stage 1 before the cause is known. A change of the 96-slot deadline needs an upgrade, whose temporary buffer of about 1.431 SOL does not fit into the total limit.
 - The owner approved stage 1.
 

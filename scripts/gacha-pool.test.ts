@@ -51,7 +51,7 @@ test('the signatures of another deployment are never read', () => {
     join(records, `genesis-${another.toBase58()}.json`),
     join(records, `another-${program.toBase58()}.json`),
   ];
-  mkdirSync(records);
+  mkdirSync(records, { recursive: true });
   for (const path of foreign) writeFileSync(path, other);
 
   const journal = openMintJournal(folder, 'genesis', program);
@@ -64,3 +64,18 @@ test('the signatures of another deployment are never read', () => {
   for (const path of foreign) expect(readFileSync(path, 'utf8')).toBe(other);
   expect(readdirSync(records)).toHaveLength(3);
 });
+
+// If this breaks, the operator pays for coins whose signatures are lost, or loses the damaged file that still has some.
+test.each(['{"1": "own co', 'null', '[]', '"text"'])(
+  'a journal of %s stops the command and stays',
+  (contents) => {
+    const program = Keypair.generate().publicKey;
+    const path = join(folder, 'inventory-mints', `genesis-${program.toBase58()}.json`);
+    mkdirSync(join(folder, 'inventory-mints'), { recursive: true });
+    writeFileSync(path, contents);
+    expect(() => openMintJournal(folder, 'genesis', program)).toThrow(
+      new RegExp(`${RegExp.escape(path)}.*Nothing was sent\\. Move this file`),
+    );
+    expect(readFileSync(path, 'utf8')).toBe(contents);
+  },
+);

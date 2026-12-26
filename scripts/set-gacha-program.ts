@@ -31,13 +31,21 @@ const remove = (path: string) => {
 // One run at a time, from the first read to the last write. The lock is a symbolic link, because creating one stores its
 // text in the same step. A lock that a killed run left stays, because that run may have changed some of the files.
 const lock = '.set-gacha-program.lock';
+const has = (error: unknown, code: string) => (error as NodeJS.ErrnoException).code === code;
 try {
   symlinkSync(`${process.pid}:${next}`, lock);
 } catch (error) {
-  if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-  const [holder, target] = readlinkSync(lock).split(':');
+  if (!has(error, 'EEXIST')) throw error;
+  let owner: string;
+  try {
+    owner = readlinkSync(lock);
+  } catch (gone) {
+    if (!has(gone, 'ENOENT')) throw gone;
+    throw new Error('Nothing was changed. The earlier run ended just now. Run this again');
+  }
+  const [holder, target] = owner.split(':');
   throw new Error(
-    `Nothing was changed, because process ${holder}, which sets ${target}, holds ${lock}. Wait for it to end. If \`ps -p ${holder}\` does not show it, it was killed: restore the files that it changed, which git diff shows, delete ${lock} and run this again`,
+    `Nothing was changed, because process ${holder}, which sets ${target}, holds ${lock}. Wait for it to end. If \`ps -p ${holder}\` does not show set-gacha-program, that run was killed: in git diff, undo only the changes that put in ${target} and keep every other change, then delete ${lock} and run this again`,
   );
 }
 process.once('exit', () => remove(lock));

@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test';
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Keypair } from '@solana/web3.js';
@@ -101,6 +101,10 @@ test('a run that starts during another one stops and changes nothing', () => {
 
 // If this breaks, a killed run blocks every later one without a reason, or its half of the change goes unnoticed.
 test('after a killed run the next one says whose lock is left and how to go on', () => {
+  // This change was there before the run, so the operator must be able to keep it.
+  const anchor = join(copy, 'Anchor.toml');
+  writeFileSync(anchor, readFileSync(anchor, 'utf8') + '# Not committed yet\n');
+  const previous: string = JSON.parse(readFileSync(join(copy, 'client/idl/gacha.json'), 'utf8')).address;
   const killed = run(on('renameSync', files[2], `process.kill(process.pid, 'SIGKILL');`));
   expect(killed.changed).toEqual(files.slice(0, 2));
   expect(killed.left).toContain(lock);
@@ -111,11 +115,29 @@ test('after a killed run the next one says whose lock is left and how to go on',
     changed: files.slice(0, 2),
   });
   expect(blocked.stderr).toContain(`process ${killed.pid}, which sets ${next}`);
-  expect(blocked.stderr).toContain(`ps -p ${killed.pid}`);
+  expect(blocked.stderr).toContain(`If \`ps -p ${killed.pid}\` does not show set-gacha-program`);
+  expect(blocked.stderr).toContain(`undo only the changes that put in ${next}`);
   expect(blocked.stderr).toContain(`delete ${lock}`);
 
   // These are the steps of that message.
-  for (const file of files) cpSync(file, join(copy, file));
+  for (const file of killed.changed.map((name) => join(copy, name)))
+    writeFileSync(file, readFileSync(file, 'utf8').replaceAll(next, previous));
   rmSync(join(copy, lock));
   expect(run()).toMatchObject({ exitCode: 0, changed: files, left: [] });
+  expect(readFileSync(anchor, 'utf8')).toEndWith('# Not committed yet\n');
+});
+
+// If this breaks, the operator sees an error about a missing file and cannot tell whether anything was changed.
+test('a lock that disappears while it is read says to run again', () => {
+  symlinkSync(`1:${other}`, join(copy, lock));
+  const { exitCode, stderr, changed, left } = run(`{
+    const original = fs.readlinkSync;
+    fs.readlinkSync = (path, ...rest) => {
+      fs.rmSync(path);
+      return original(path, ...rest);
+    };
+  }`);
+  expect({ exitCode, changed, left }).toEqual({ exitCode: 1, changed: [], left: [] });
+  expect(stderr).toContain('Nothing was changed. The earlier run ended just now. Run this again');
+  expect(stderr).not.toContain('ENOENT');
 });

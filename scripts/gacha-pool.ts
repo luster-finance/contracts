@@ -52,6 +52,19 @@ export const checkInventory = (plan: PoolPlan) =>
     'The metadata is not the approved inventory. Nothing was sent',
   );
 
+function readJournal(path: string): Record<string, string> {
+  if (!existsSync(path)) return {};
+  try {
+    const saved: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    assert.ok(saved && typeof saved === 'object' && !Array.isArray(saved), 'It is not a JSON object');
+    return saved as Record<string, string>;
+  } catch (error) {
+    throw new Error(
+      `Cannot read the creation signatures in ${path}: ${error}. Nothing was sent. Move this file to another folder, keep it and run the command again. seed reads the missing signatures from the chain when it writes the public record. If the RPC no longer has those transactions, seed stops there, and only the file that you kept can have the signatures`,
+    );
+  }
+}
+
 /**
  * Open the operator's record of the creation signatures. Each cluster and program has its own coins, so each pair has
  * its own file, and the signatures of another deployment are never read. Only a command that sends may open it, because
@@ -59,7 +72,7 @@ export const checkInventory = (plan: PoolPlan) =>
  */
 export function openMintJournal(directory: string, genesisHash: string, program: PublicKey) {
   const path = join(directory, 'inventory-mints', `${genesisHash}-${program.toBase58()}.json`);
-  const signatures: Record<string, string> = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  const signatures = readJournal(path);
   const save = () => {
     writeFileSync(path + '.tmp', JSON.stringify(signatures, null, 2));
     renameSync(path + '.tmp', path);
