@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { proveVRF, publicKeyFromSeed, verifyVRF, vrfProofToHash } from '@collectorcrypt/ecvrf';
 import { PublicKey } from '@solana/web3.js';
 import { digest, replayMachineDraw, selectSerial } from '../client/gacha.mjs';
@@ -18,6 +18,29 @@ const next = program.toBase58();
 assert.equal(next, argument, 'Pass the program ID in canonical base58');
 assert.ok(PublicKey.isOnCurve(program.toBytes()), 'A program keypair has an address on the curve');
 assert.notEqual(next, recorded, 'The recorded demo program must not be replaced');
+
+/** A file that stays is named here, so that it never hides the error that led to the removal. */
+const remove = (path: string) => {
+  try {
+    rmSync(path, { force: true });
+  } catch (error) {
+    console.error(`Could not remove ${path}. Delete it by hand. ${error}`);
+  }
+};
+
+// One run at a time, from the first read to the last write. The lock is a symbolic link, because creating one stores its
+// text in the same step. A lock that a killed run left stays, because that run may have changed some of the files.
+const lock = '.set-gacha-program.lock';
+try {
+  symlinkSync(`${process.pid}:${next}`, lock);
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  const [holder, target] = readlinkSync(lock).split(':');
+  throw new Error(
+    `Nothing was changed, because process ${holder}, which sets ${target}, holds ${lock}. Wait for it to end. If \`ps -p ${holder}\` does not show it, it was killed: restore the files that it changed, which git diff shows, delete ${lock} and run this again`,
+  );
+}
+process.once('exit', () => remove(lock));
 
 const current: string = JSON.parse(readFileSync('client/idl/gacha.json', 'utf8')).address;
 const targets: [path: string, count: number, around: (id: string) => string][] = [
@@ -173,7 +196,7 @@ try {
     replaced++;
   }
 } catch (error) {
-  for (const [path] of edits) rmSync(path + '.tmp', { force: true });
+  for (const [path] of edits) remove(path + '.tmp');
   if (replaced)
     console.error(
       `${replaced} of ${edits.length} files already have the new program ID. Compare them with git diff and restore them before the next run.`,
