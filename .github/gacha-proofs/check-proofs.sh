@@ -85,7 +85,8 @@ finish() {
     echo "The check stopped before every harness had a result." >&3
     status=1
   fi
-  if (( status != 0 )); then
+  # This trial also keeps the log of a success, because its times are the result.
+  if true; then
     # The size of an artifact is public, so zeros fill the log up to the next 32 MiB.
     if truncate -s %33554432 "$work/log" 3>&- && encrypt <"$work/log" >"$work/log.p7m" 3>&-; then
       mv "$work/log.p7m" "$saved"
