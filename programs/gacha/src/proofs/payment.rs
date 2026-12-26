@@ -1,4 +1,4 @@
-use super::inventory::{machine_with_one_prize, pending_ticket};
+use super::inventory::{machine_with_one_prize, no_error_name, no_error_text, pending_ticket};
 use super::selection::{any_serial_in_stock, Hash};
 use crate::close_ticket::{close, CloseEcvrfTicket, CloseEcvrfTicketBumps, EcvrfTicketClosed};
 use crate::ecvrf::{
@@ -200,6 +200,8 @@ fn recorded_recipient(ticket: &Ticket) -> Pubkey {
 // The token stubs stand for calls that a SOL ticket without token accounts never makes.
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
 #[kani::stub(
     anchor_spl::associated_token::get_associated_token_address_with_program_id,
@@ -493,8 +495,16 @@ fn check_missing_account(given: [bool; 4]) {
     );
 }
 
+/// Anchor writes the owner of a token account into the message for a wrong owner. The base58 digits
+/// of that text are costly to model, and no property reads them.
+fn no_key_text(_: &Pubkey, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    Ok(())
+}
+
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
 #[kani::stub(
     anchor_spl::associated_token::get_associated_token_address_with_program_id,
@@ -502,12 +512,15 @@ fn check_missing_account(given: [bool; 4]) {
 )]
 #[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
 #[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+#[kani::stub(<Pubkey as std::fmt::Display>::fmt, no_key_text)]
 fn claim_pays_an_spl_refund_to_the_buyer() {
     check_token_refund(false);
 }
 
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
 #[kani::stub(
     anchor_spl::associated_token::get_associated_token_address_with_program_id,
@@ -515,12 +528,15 @@ fn claim_pays_an_spl_refund_to_the_buyer() {
 )]
 #[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
 #[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+#[kani::stub(<Pubkey as std::fmt::Display>::fmt, no_key_text)]
 fn claim_pays_a_token_2022_refund_to_the_buyer() {
     check_token_refund(true);
 }
 
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
 #[kani::stub(
     anchor_spl::associated_token::get_associated_token_address_with_program_id,
@@ -528,12 +544,15 @@ fn claim_pays_a_token_2022_refund_to_the_buyer() {
 )]
 #[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
 #[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+#[kani::stub(<Pubkey as std::fmt::Display>::fmt, no_key_text)]
 fn claim_pays_an_spl_sale_to_the_proceeds_wallet() {
     check_token_sale(false);
 }
 
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
 #[kani::stub(
     anchor_spl::associated_token::get_associated_token_address_with_program_id,
@@ -541,6 +560,7 @@ fn claim_pays_an_spl_sale_to_the_proceeds_wallet() {
 )]
 #[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
 #[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+#[kani::stub(<Pubkey as std::fmt::Display>::fmt, no_key_text)]
 fn claim_pays_a_token_2022_sale_to_the_proceeds_wallet() {
     check_token_sale(true);
 }
@@ -548,6 +568,8 @@ fn claim_pays_a_token_2022_sale_to_the_proceeds_wallet() {
 // The first missing account is a constant in each call, so Kani can leave out the transfer.
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
 #[kani::stub(
     anchor_spl::associated_token::get_associated_token_address_with_program_id,
@@ -555,6 +577,7 @@ fn claim_pays_a_token_2022_sale_to_the_proceeds_wallet() {
 )]
 #[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
 #[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+#[kani::stub(<Pubkey as std::fmt::Display>::fmt, no_key_text)]
 fn claim_rejects_a_missing_mint_or_escrow() {
     if kani::any() {
         check_missing_account([false, kani::any(), kani::any(), kani::any()]);
@@ -565,6 +588,8 @@ fn claim_rejects_a_missing_mint_or_escrow() {
 
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
 #[kani::stub(
     anchor_spl::associated_token::get_associated_token_address_with_program_id,
@@ -572,6 +597,7 @@ fn claim_rejects_a_missing_mint_or_escrow() {
 )]
 #[kani::stub(anchor_spl::token_interface::transfer_checked, move_tokens)]
 #[kani::stub(anchor_spl::token_interface::close_account, close_tokens)]
+#[kani::stub(<Pubkey as std::fmt::Display>::fmt, no_key_text)]
 fn claim_rejects_a_missing_recipient_account_or_program() {
     if kani::any() {
         check_missing_account([true, true, false, kani::any()]);
@@ -582,6 +608,8 @@ fn claim_rejects_a_missing_recipient_account_or_program() {
 
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<PaymentClaimed as anchor_lang::Event>::data, no_payment_log)]
 #[kani::stub(
     anchor_spl::associated_token::get_associated_token_address_with_program_id,
@@ -651,6 +679,8 @@ fn no_slot_hash(_: u64) -> Result<[u8; 32]> {
 // stubs of `settle` are for code after that point. They keep the curve and hash code out of the model.
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<Clock as SolanaSysvar>::get, clock)]
 #[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
 #[kani::stub(crate::ecvrf::read_slot_hash, no_slot_hash)]
@@ -823,6 +853,8 @@ fn check_one_refund(weighted: bool) {
 
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<Clock as SolanaSysvar>::get, clock)]
 #[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
 fn a_fixed_refund_rejects_a_repeat() {
@@ -831,6 +863,8 @@ fn a_fixed_refund_rejects_a_repeat() {
 
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<Clock as SolanaSysvar>::get, clock)]
 #[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
 fn a_weighted_refund_rejects_a_repeat() {
@@ -935,6 +969,8 @@ fn check_no_refund(mut accounts: SettleEcvrf) {
 
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<Clock as SolanaSysvar>::get, clock)]
 #[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
 #[kani::stub(<EcvrfDelivered as anchor_lang::Event>::data, no_delivered_log)]
@@ -1000,6 +1036,8 @@ fn a_fixed_settlement_ends_the_purchase() {
 #[kani::proof]
 // The comparison of the four stock masks reads 64 bytes.
 #[kani::unwind(65)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<Clock as SolanaSysvar>::get, clock)]
 #[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
 #[kani::stub(<DrawFulfilled as anchor_lang::Event>::data, no_fulfilled_log)]
@@ -1087,6 +1125,8 @@ const HOUR: i128 = 3_600;
 
 #[kani::proof]
 #[kani::unwind(33)]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
 #[kani::stub(<Clock as SolanaSysvar>::get, clock)]
 #[kani::stub(<EcvrfTicketClosed as anchor_lang::Event>::data, no_close_log)]
 #[kani::stub(anchor_lang::solana_program::program::invoke_signed, accept_call)]

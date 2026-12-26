@@ -26,7 +26,8 @@ fixed-range	proofs::selection::fixed_passes_a_free_first_serial	a free first ser
 fixed-range	proofs::selection::fixed_counts_an_occupied_first_serial	an occupied first serial raises each rank by one
 fixed-serial	proofs::selection::fixed_selection_reads_two_digests	fixed serial is in range|fixed serial is in stock
 fixed-retry	proofs::selection::fixed_selection_reads_two_digests	fixed selection returns a serial after accepting a digest
-buyback-value	proofs::inventory::record_win_amount	buyback amount is the rate rounded down
+buyback-value	proofs::inventory::record_win_amount_at_a_lower_rate	buyback amount is the rate rounded down
+buyback-value	proofs::inventory::record_win_amount_at_a_higher_rate	buyback amount is the rate rounded down
 buyback-deadline	proofs::inventory::record_win_deadline	buyback deadline is exact|record win rejects overflowing deadline
 weighted-sample	proofs::selection::weighted_selects_eligible_tier	weighted result requires an eligible tier
 weighted-tier	proofs::selection::weighted_selects_eligible_tier	weighted tier has stock
