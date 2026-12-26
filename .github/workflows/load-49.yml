@@ -1,0 +1,44 @@
+# A trial for #49 that is never merged.
+name: Load trial
+on:
+  pull_request:
+    types: [opened, synchronize]
+permissions:
+  contents: read
+concurrency:
+  group: load-49
+  cancel-in-progress: true
+jobs:
+  load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { name: "before, proofs, 10 per core", ref: f558432cfc077d387015369d2db4a9508d1fcd29, per_core: 10, runs: 8, tests: scripts/ecvrf-proofs.test.ts }
+          - { name: "before, devnet and returns, 10 per core", ref: f558432cfc077d387015369d2db4a9508d1fcd29, per_core: 10, runs: 3, tests: scripts/gacha-devnet.test.ts settler/returns.test.ts }
+          - { name: "before, budget, 10 per core", ref: f558432cfc077d387015369d2db4a9508d1fcd29, per_core: 10, runs: 2, tests: settler/reservation-budget.test.ts -t every.return.is.lost }
+          - { name: "before, all, no load", ref: f558432cfc077d387015369d2db4a9508d1fcd29, per_core: 0, runs: 2, tests: scripts/ecvrf-proofs.test.ts scripts/gacha-devnet.test.ts settler/returns.test.ts settler/reservation-budget.test.ts }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          path: subject
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: subject
+      - name: Repeat the tests under load
+        working-directory: subject
+        env:
+          RESULTS: ${{ runner.temp }}/results
+          TESTS: ${{ matrix.tests }}
+        run: bash ../.github/load-49/run.sh ${{ matrix.per_core }} ${{ matrix.runs }} $TESTS
