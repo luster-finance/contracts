@@ -70,8 +70,11 @@ type State = {
   closed: boolean;
 };
 type Inner = { index: number; instructions: object[] };
+type Version = 'legacy' | 0 | 1 | 2;
 type Landed = {
   slot: number;
+  /** 'legacy' if it is missing, as in the recorded transactions. */
+  version?: Version;
   err: unknown;
   message: unknown;
   accounts: string[];
@@ -90,6 +93,15 @@ function encodeMessage(transaction: Transaction) {
     recentBlockhash: message.recentBlockhash,
     instructions: message.instructions,
   };
+}
+
+/** An answer of the RPC with an error code. */
+export class RpcRefusal extends Error {
+  readonly code: number;
+  constructor(code: number, message: string) {
+    super(message);
+    this.code = code;
+  }
 }
 
 export async function createFakeChain(genesisHash: string) {
@@ -375,7 +387,7 @@ export async function createFakeChain(genesisHash: string) {
   }
 
   /** Run a transaction in the next slot. It changes everything or nothing. */
-  async function land(transaction: Transaction) {
+  async function land(transaction: Transaction, version?: Version) {
     const signature = bs58.encode(transaction.signature!);
     if (landed.has(signature)) return signature;
     const now = slot() + 1;
@@ -435,7 +447,7 @@ export async function createFakeChain(genesisHash: string) {
         if (payment) payments.push({ ...payment, amount: Number(purchased.amount), slot: now });
     }
     const message = encodeMessage(transaction);
-    landed.set(signature, { slot: now, err, message, accounts: message.accountKeys, inner, logs });
+    landed.set(signature, { slot: now, version, err, message, accounts: message.accountKeys, inner, logs });
     return signature;
   }
 
@@ -459,7 +471,14 @@ export async function createFakeChain(genesisHash: string) {
   }
 
   /** Somebody else sends these instructions, directly or through another program. */
-  async function byStranger(purposes: Purpose[], { cpi = false, suffix = Buffer.alloc(0) } = {}) {
+  async function byStranger(
+    purposes: Purpose[],
+    {
+      cpi = false,
+      suffix = Buffer.alloc(0),
+      version,
+    }: { cpi?: boolean; suffix?: Buffer; version?: Version } = {},
+  ) {
     const won = at(slot())?.state === 'Won';
     const account = (pubkey: PublicKey) => ({ pubkey, isSigner: false, isWritable: false });
     const instruction = (name: Purpose, ...keys: PublicKey[]) =>
@@ -499,7 +518,7 @@ export async function createFakeChain(genesisHash: string) {
       });
     }
     transaction.sign(stranger);
-    const signature = (await land(transaction))!;
+    const signature = (await land(transaction, version))!;
     return { signature, err: landed.get(signature)!.err };
   }
 
@@ -568,9 +587,27 @@ export async function createFakeChain(genesisHash: string) {
       case 'getTransaction': {
         const found = visible(params[0] as string);
         if (!found) return null;
+        const { version = 'legacy' } = found;
+        const { maxSupportedTransactionVersion: max } = options as {
+          maxSupportedTransactionVersion?: number;
+        };
+        if (version !== 'legacy' && !(Number(max) >= version))
+          throw new RpcRefusal(
+            -32015,
+            `Transaction version (${version}) is not supported by the requesting client`,
+          );
+        const transactionConfig = {
+          computeUnitLimit: 1_400_000,
+          heapSize: null,
+          loadedAccountsDataSizeLimit: null,
+          priorityFee: null,
+        };
+        const versioned = [{ addressTableLookups: [] }, { transactionConfig }, {}];
+        const extra = version === 'legacy' ? {} : versioned[version];
         return {
           slot: found.slot,
-          transaction: { signatures: [params[0]], message: found.message },
+          version,
+          transaction: { signatures: [params[0]], message: { ...(found.message as object), ...extra } },
           meta: {
             err: found.err,
             fee: 5_000,
@@ -601,7 +638,14 @@ export async function createFakeChain(genesisHash: string) {
     /** Let `getProgramAccounts` find the ticket. */
     index: () => void (indexed = true),
     /** Transactions of others that name the ticket and `named`, after everything that happened so far. */
-    spam(count: number, { named = [] as PublicKey[], err = null as object | null } = {}) {
+    spam(
+      count: number,
+      {
+        named = [],
+        err = null,
+        version,
+      }: { named?: PublicKey[]; err?: object | null; version?: Version } = {},
+    ) {
       const keys = [ticket, ...named].map((pubkey) => ({ pubkey, isSigner: false, isWritable: false }));
       for (let i = 0; i < count; i++) {
         const transaction = new Transaction({
@@ -611,7 +655,7 @@ export async function createFakeChain(genesisHash: string) {
         }).add({ programId: wrapper, keys, data: Buffer.from([i]) });
         const message = encodeMessage(transaction);
         const signature = bs58.encode(createHash('sha512').update(`spam ${landed.size}`).digest());
-        landed.set(signature, { slot: slot(), err, message, accounts: message.accountKeys });
+        landed.set(signature, { slot: slot(), version, err, message, accounts: message.accountKeys });
       }
     },
     /** Remove the history since the purchase, as an RPC does after a while. */
@@ -619,12 +663,13 @@ export async function createFakeChain(genesisHash: string) {
       for (const [signature, { slot }] of landed) if (slot >= accepted) landed.delete(signature);
     },
     /** Put the recorded purchase into its slot and go on from there. */
-    purchase() {
+    purchase(version?: Version) {
       moveTo(accepted);
       states = [{ slot: accepted, state: 'Pending', claimed: false, settledAt: 0, closed: false }];
       const message = encodeMessage(purchase);
       landed.set(purchaseSignature, {
         slot: accepted,
+        version,
         err: null,
         message,
         accounts: message.accountKeys,

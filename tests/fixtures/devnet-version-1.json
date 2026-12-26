@@ -1,0 +1,109 @@
+{
+  "source": "https://api.devnet.solana.com, getTransaction, 2026-12-26",
+  "json": {
+    "blockTime": 1798223683,
+    "meta": {
+      "computeUnitsConsumed": 4793,
+      "costUnits": 6323,
+      "err": null,
+      "fee": 25000,
+      "innerInstructions": [
+        {
+          "index": 0,
+          "instructions": [
+            {
+              "accounts": [
+                4
+              ],
+              "data": "Byo2ZrbHgYrNzxdVLkDVv7ZAT9p8RfxHE5VZtJB7mPnXPqjaTnNLyzw8fZoYByUHM5MpumhamNdX8YhSPptRwz1fEqYzkNkrF5DMJLu3xfuPuod",
+              "programIdIndex": 3,
+              "stackHeight": 2
+            }
+          ]
+        }
+      ],
+      "loadedAddresses": {
+        "readonly": [],
+        "writable": []
+      },
+      "logMessages": [
+        "Program DwnaUnQcmQGnxgvSnXvWcWpSC6NQvtVpfHfcSEsTbcm5 invoke [1]",
+        "Program log: Instruction: CloseOrderProgress",
+        "Program DwnaUnQcmQGnxgvSnXvWcWpSC6NQvtVpfHfcSEsTbcm5 invoke [2]",
+        "Program DwnaUnQcmQGnxgvSnXvWcWpSC6NQvtVpfHfcSEsTbcm5 consumed 426 of 12059 compute units",
+        "Program DwnaUnQcmQGnxgvSnXvWcWpSC6NQvtVpfHfcSEsTbcm5 success",
+        "Program DwnaUnQcmQGnxgvSnXvWcWpSC6NQvtVpfHfcSEsTbcm5 consumed 4793 of 16000 compute units",
+        "Program DwnaUnQcmQGnxgvSnXvWcWpSC6NQvtVpfHfcSEsTbcm5 success"
+      ],
+      "postBalances": [
+        10304696121,
+        0,
+        1771600,
+        422300,
+        0
+      ],
+      "postTokenBalances": [],
+      "preBalances": [
+        10303835321,
+        885800,
+        1771600,
+        422300,
+        0
+      ],
+      "preTokenBalances": [],
+      "rewards": [],
+      "status": {
+        "Ok": null
+      }
+    },
+    "slot": 537037373,
+    "transaction": {
+      "message": {
+        "accountKeys": [
+          "hrTjYczVZfm9s1Z6XprrTF5Ltp8ZJe1f92X94JHcFnF",
+          "49EKbigN8xxCaohZwiA5XJx3msHHXGpzv8WThXXic3nt",
+          "8vRWRXcRty2UqGgbFT1HQQJMck2g1VsiRoVAZv1trb5P",
+          "DwnaUnQcmQGnxgvSnXvWcWpSC6NQvtVpfHfcSEsTbcm5",
+          "F2ZbXmJSpBBRW2RrAWk3xqLzDSkaywAFPJjX344VtEQT"
+        ],
+        "header": {
+          "numReadonlySignedAccounts": 0,
+          "numReadonlyUnsignedAccounts": 3,
+          "numRequiredSignatures": 1
+        },
+        "instructions": [
+          {
+            "accounts": [
+              0,
+              1,
+              2,
+              0,
+              4,
+              3
+            ],
+            "data": "BeKGYsTEm6X",
+            "programIdIndex": 3,
+            "stackHeight": 1
+          }
+        ],
+        "recentBlockhash": "D84ABC1dHXMFuc55SzMC3NuNKVaDtHRtAVSfzTXuBAQT",
+        "transactionConfig": {
+          "computeUnitLimit": 16000,
+          "heapSize": null,
+          "loadedAccountsDataSizeLimit": 4194304,
+          "priorityFee": 20000
+        }
+      },
+      "signatures": [
+        "4AwFYHdveE1gKTVyHs1kXLhrFYPBQ2wXTazRz6xmGmpoqMjXw2tLeHS9VWyDDa3VBJArVyd7TY2wgvnj9pCue4c8"
+      ]
+    },
+    "transactionIndex": 9,
+    "version": 1
+  },
+  "base64": "gQEAAw8AAAC0GuE4lCbV0eFqNw49Tu9DTlOohTStZWDHu+fXe/5iJAEFCncocyWaiOl9Adr1WnrJNGbZoLPcb6ZOWN+toqil5RAursTbnkFO8LoFa79D27j8haMXLUopWpSboZcpjVYX9XWxTUXpL6Gj0b5XJ7pJwTag+42XcrutTPUG+RC6fF/ewFUkIaIjaXGo2jKR/JMG2nFjBfQgBz+DVWE4T64HstjQag2vjF1hn5zrqEwIPb8Rfq4zaUB1c52JMAmfdxkSfCBOAAAAAAAAgD4AAAAAQAADBggAAAECAAQDP6Hrkqzo/5ienm47VA+CwI/MNZGJDUnxa7nX0EHGgoTQD5a+wUwectDNettTOTZFk6J9m72Ih+PdvFKpd+isWfFMSkwjks4J",
+  "refusal": {
+    "code": -32015,
+    "message": "Transaction version (1) is not supported by the requesting client. Please try the request again with the following configuration parameter: \"maxSupportedTransactionVersion\": 1"
+  }
+}

@@ -6,7 +6,7 @@ import bs58 from 'bs58';
 import { poolAddress } from '../client/gacha.mjs';
 import type { SettlerApi } from './api';
 import type { PublicBucket } from './checks';
-import { createFakeChain, recordedPurchase, recordedSeed, type Call } from './fake-chain';
+import { createFakeChain, recordedPurchase, recordedSeed, RpcRefusal, type Call } from './fake-chain';
 import { openSqliteHost } from './sqlite-host';
 
 const genesisHash = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
@@ -105,7 +105,14 @@ export async function openPool(settings: Record<string, string> = {}, startedAt 
     requests.push({ lane, method: call.method, at: now });
     const replaced = await faults.rpc?.(call, lane);
     if (replaced) return replaced;
-    const result = await chain.answer(call);
+    const result = await chain.answer(call).catch((error) => {
+      if (error instanceof RpcRefusal) return error;
+      throw error;
+    });
+    if (result instanceof RpcRefusal) {
+      const { code, message } = result;
+      return Response.json({ jsonrpc: '2.0', id: call.id, error: { code, message } });
+    }
     if (result === undefined) return new Response('', { status: 504 });
     return Response.json({ jsonrpc: '2.0', id: call.id, result });
   }) as typeof fetch;

@@ -73,6 +73,8 @@ function fixture(outcome: DrawOutcome = settled) {
     ticketState: 'settled',
     /** The RPC does not have the transactions of the ticket. */
     forgotten: false,
+    /** A transaction of the ticket has a version that the SDK does not read. */
+    newer: false,
     missed: 0,
     readAt: 0,
     saved: [] as SavedProof[],
@@ -90,6 +92,7 @@ function fixture(outcome: DrawOutcome = settled) {
     finalizedSlot: async () => s.slot,
     async readRecord() {
       if (s.forgotten) throw new RpcFailure('history');
+      if (s.newer) throw new RpcFailure('version');
       return { outcome, admission, proof: s.proof };
     },
     readTicket: async () => ({ state: s.ticketState }),
@@ -382,6 +385,22 @@ test('a record whose history is missing stays unpublished, and is read again aft
   expect(s.events).toEqual([{ code: 'history-unavailable', ticket }]);
   s.forgotten = false;
   setTime(now);
+  await checker.checkAll();
+  expect(s.published).toBe(true);
+  expect(record().outcome.status).toBe('settled');
+});
+
+test('a record with a transaction in a newer version waits for a client that reads it', async () => {
+  const { s, checker, setTime, record } = fixture();
+  Object.assign(s, { slot: accepted + 1_000, newer: true });
+  for (let missed = 1; missed <= 3; missed++) {
+    await checker.checkAll();
+    await checker.checkAll();
+    expect(s).toMatchObject({ published: false, missed });
+    setTime(s.readAt);
+  }
+  expect(s.events).toEqual([{ code: 'check-unavailable', ticket, reason: 'version' }]);
+  s.newer = false;
   await checker.checkAll();
   expect(s.published).toBe(true);
   expect(record().outcome.status).toBe('settled');

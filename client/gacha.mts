@@ -19,6 +19,7 @@ import {
   type AccountInfo,
   type Connection,
   Ed25519Program,
+  type Finality,
   PublicKey,
   SolanaJSONRPCErrorCode,
   SystemProgram,
@@ -759,6 +760,28 @@ export function decodeEcvrfCloseEvent(packet: TraceInstruction, parent?: TraceIn
   }
 }
 
+/** The newest transaction version that this client reads. */
+export const maxTransactionVersion = 1;
+
+/** Whether the RPC found the transaction, and its version is newer than `maxTransactionVersion`. */
+export const isNewerTransaction = (error: unknown) =>
+  errorCode(error) === SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION;
+
+/**
+ * Read one transaction in any version up to `maxTransactionVersion`, or null if the RPC does not have it.
+ * Throws the error of the RPC, which `isNewerTransaction` recognizes for a newer version.
+ */
+export function readTransaction(
+  connection: Connection,
+  signature: string,
+  commitment: Finality = 'finalized',
+) {
+  return connection.getTransaction(signature, {
+    commitment,
+    maxSupportedTransactionVersion: maxTransactionVersion,
+  });
+}
+
 function executedInstructions(tx: VersionedTransactionResponse) {
   const message = tx.transaction.message;
   const keys = message.getAccountKeys({ accountKeysFromLookups: tx.meta?.loadedAddresses });
@@ -833,7 +856,7 @@ async function readAdmission(connection: Connection, draw: EcvrfAdmission, sysva
       [address, recordAddress, ecvrfConfigAddress(pool), ...sysvars],
       'finalized',
     ),
-    connection.getTransaction(draw.signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 }),
+    readTransaction(connection, draw.signature),
   ]);
   const [ticketAccount, recordAccount] = accounts.slice(0, 2).map(openAccount);
   const [configAccount, ...extra] = accounts.slice(2);
@@ -959,10 +982,7 @@ async function verifyEcvrfDeliveryState(
   }
   const { ticket, record } = state;
   const settled = record.settlement;
-  const tx = await connection.getTransaction(delivered.signature, {
-    commitment: 'finalized',
-    maxSupportedTransactionVersion: 0,
-  });
+  const tx = await readTransaction(connection, delivered.signature);
   const settleTag = digest('global:settle_ecvrf').subarray(0, 8);
   if (
     !settled ||
@@ -1372,6 +1392,8 @@ type EcvrfTransaction = {
   instructions: ExecutedInstruction[];
   logs?: string[] | null;
   missingTrace?: boolean;
+  /** The answer of the RPC about a transaction with a version that this client does not read. */
+  newer?: unknown;
 };
 
 function ecvrfTransactions(
@@ -1387,13 +1409,10 @@ function ecvrfTransactions(
   async function fetchTransaction(signature: string): Promise<EcvrfTransaction | null> {
     let tx: VersionedTransactionResponse | null;
     try {
-      tx = await ecvrfRpc(
-        connection.getTransaction(signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 }),
-      );
+      tx = await ecvrfRpc(readTransaction(connection, signature));
     } catch (error) {
-      const unsupported = SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION;
-      if (error instanceof EcvrfReadError && errorCode(error.cause) === unsupported)
-        return { slot: -1, instructions: [], missingTrace: true };
+      if (error instanceof EcvrfReadError && isNewerTransaction(error.cause))
+        return { slot: -1, instructions: [], missingTrace: true, newer: error.cause };
       throw error;
     }
     if (!tx) return null;
@@ -1462,6 +1481,7 @@ function ecvrfTransactions(
         throw new EcvrfReadError('historyUnavailable', `Missing finalized execution trace for ${signature}`);
       throw new EcvrfReadError('transactionMismatch', `Transaction ${signature} does not match ${kind}`);
     }
+    let newer: unknown;
     for (let i = 0; ; i++) {
       if (i === history.length && moreHistory) {
         const before = history.at(-1)?.signature;
@@ -1475,12 +1495,15 @@ function ecvrfTransactions(
       if (!entry || entry.slot < minSlot) break;
       if (entry.err !== null || entry.slot > latestSlot) continue;
       const tx = await load(entry.signature);
+      newer ??= tx?.newer;
       const found = tx?.slot === entry.slot && find(tx, entry.signature);
       if (found) return found;
     }
     throw new EcvrfReadError(
       'transactionNotFound',
       `No matching finalized ${kind} transaction for ${ticket}`,
+      // The step may be in a transaction that this client does not read.
+      newer === undefined ? undefined : { cause: newer },
     );
   };
 }

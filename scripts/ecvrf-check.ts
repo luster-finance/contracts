@@ -22,6 +22,9 @@ export type DrawOutcome =
   | { status: 'settled'; signature: string; slot: number; slotHash: string }
   | { status: 'refunded'; signature: string; slot: number };
 
+/** What the accounts of an open ticket show without its transactions. */
+export type OutcomeState = { status: 'settled'; slot: number } | { status: 'refunded' };
+
 type ProgramState = { deployedSlot: number; upgradeAuthority: string | null };
 export type ProgramsView = {
   contextSlot: number;
@@ -295,12 +298,16 @@ export function createEcvrfChecker({ genesisHash, store, chain, clock, report }:
     try {
       await run(ticket);
     } catch (error) {
-      if (await lacksHistory(ticket, error).catch(() => false)) {
-        // One answer does not show that the history is lost, so the record stays unpublished.
+      const newer = error instanceof RpcFailure && error.reason === 'version';
+      if (newer || (await lacksHistory(ticket, error).catch(() => false))) {
+        // One answer does not show that the history is lost, so the record stays unpublished. A newer version of
+        // the SDK can read the rest.
         const missed = await store.missedHistory(ticket);
         const { first, factor, longest } = HISTORY_WAIT;
         await store.awaitHistory(ticket, clock.now() + Math.min(first * factor ** missed, longest));
-        if (!missed) report({ code: 'history-unavailable', ticket });
+        if (missed) return;
+        if (newer) report({ code: 'check-unavailable', ticket, reason: 'version' });
+        else report({ code: 'history-unavailable', ticket });
         return;
       }
       report({ code: 'check-unavailable', ticket, reason: failureReason(error) });

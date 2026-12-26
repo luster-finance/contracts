@@ -40,6 +40,7 @@ import {
 } from '@solana/web3.js';
 import type { Marketplace } from '../../client/types/marketplace';
 import idl from '../../client/idl/marketplace.json' with { type: 'json' };
+import { readTransaction } from '../../client/gacha.mjs';
 import { coreProgram } from '../../client/payments.mjs';
 import * as views from './market-views';
 import { marketplace, readCoin } from '../fixtures/web/contracts/marketplace';
@@ -86,7 +87,7 @@ async function send(k: Keypair[], ix: TransactionInstruction | TransactionInstru
     { commitment: 'confirmed' },
   );
   if (events) {
-    const tx = await c.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
+    const tx = await readTransaction(c, sig, 'confirmed');
     assert.ok(tx?.meta && !tx.meta.err && tx.meta.computeUnitsConsumed);
     assert.deepEqual(
       [...parser.parseLogs(tx.meta.logMessages ?? [])].map((e) => e.name),
@@ -372,10 +373,7 @@ async function checkOfferSettlement(
   offer: PublicKey,
   extra: { listing?: PublicKey; vault?: PublicKey } = {},
 ) {
-  const tx = await c.getTransaction(signature, {
-    commitment: 'confirmed',
-    maxSupportedTransactionVersion: 0,
-  });
+  const tx = await readTransaction(c, signature, 'confirmed');
   assert.ok(tx?.meta && !tx.meta.err);
   const { meta } = tx;
   const balance = (key: PublicKey) => {
@@ -479,10 +477,7 @@ await send([bidder], await web.makeOffer(buyer, another.asset, revoked, webPrice
 const escrow = await c.getBalance(web.offerAddress(buyer, revoked));
 const balanceBeforeCancel = await c.getBalance(buyer);
 const returned = await send([bidder], await web.cancelOffer(buyer, buyer, revoked), ['offerCancelled']);
-const cancelled = await c.getTransaction(returned, {
-  commitment: 'confirmed',
-  maxSupportedTransactionVersion: 0,
-});
+const cancelled = await readTransaction(c, returned, 'confirmed');
 assert.ok(cancelled?.meta);
 assert.equal((await c.getBalance(buyer)) + cancelled.meta.fee - balanceBeforeCancel, escrow);
 assert.equal(await web.readOffer(buyer, revoked), null);

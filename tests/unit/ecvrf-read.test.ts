@@ -23,11 +23,13 @@ import {
   ecvrfRecordAddress,
   EcvrfReadError,
   gachaProgram,
+  isNewerTransaction,
   machinePrize,
   poolAddress,
   readEcvrfDraw,
   readEcvrfProof,
   readFixedEcvrfAdmission,
+  readTransaction,
   requestEcvrfInstructions,
   restoreEcvrfProof,
   verifyEcvrfDelivery,
@@ -43,6 +45,7 @@ import type { Gacha } from '../../client/types/gacha';
 import { decodeTransaction } from '../../indexer/decode';
 import type { Draw } from '../../indexer/model';
 import { Store } from '../../indexer/store';
+import devnet from '../fixtures/devnet-version-1.json';
 import fixtures from '../fixtures/ecvrf-contract.json';
 
 const fixed = fixtures[0];
@@ -171,6 +174,31 @@ function tx(
   };
 }
 
+type Version = 'legacy' | 0 | 1 | 2;
+/** The answer of an RPC about the same transaction in another version, as Devnet gives it. */
+function inVersion(version: Version, source: ReturnType<typeof tx>, max: unknown) {
+  if (typeof version === 'number' && !(Number(max) >= version))
+    return new RpcFailure(
+      -32015,
+      `Transaction version (${version}) is not supported by the requesting client`,
+    );
+  const { addressTableLookups, ...message } = source.transaction.message;
+  const transactionConfig = {
+    computeUnitLimit: 200_000,
+    heapSize: null,
+    loadedAccountsDataSizeLimit: null,
+    priorityFee: 0,
+  };
+  const versioned = [{ addressTableLookups }, { transactionConfig }, {}];
+  const fields = version === 'legacy' ? {} : versioned[version];
+  return {
+    ...source,
+    version,
+    transaction: { ...source.transaction, message: { ...message, ...fields } },
+    meta: { ...source.meta, loadedAddresses: { readonly: [], writable: [] } },
+  };
+}
+
 const accountRead = 'getMultipleAccounts';
 const transactionRead = 'getTransaction';
 const historyRead = 'getSignaturesForAddress';
@@ -198,6 +226,7 @@ async function scenario(
     funded = [] as readonly ('ticket' | 'record')[],
     mint = nativeMint,
     mask = fixed.masks[0],
+    version = 0 as Version,
     suffix = {} as Partial<Record<GachaInstruction, Buffer>>,
   } = {},
 ) {
@@ -472,10 +501,13 @@ async function scenario(
           }),
         };
       case 'getTransaction':
-        assert.deepEqual(params[1], { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
+        const { commitment, maxSupportedTransactionVersion: max } = params[1] as Record<string, unknown>;
+        assert.equal(commitment, 'finalized');
         const signature = String(params[0]);
         const tx = transactions.get(signature);
-        return tx ? { ...tx, meta: { ...tx.meta, logMessages: logs.get(signature) ?? null } } : null;
+        if (!tx) return null;
+        const logMessages = logs.get(signature) ?? null;
+        return inVersion(version, { ...tx, meta: { ...tx.meta, logMessages } as typeof tx.meta }, max);
       case 'getSlot':
         return accountSlot;
       case 'getSignaturesForAddress': {
@@ -507,10 +539,7 @@ test.each([false, true])(
       await readEcvrfDraw(after.connection, known),
       await readEcvrfDraw(before.connection, known),
     );
-    const tx = await after.connection.getTransaction(closeSignature, {
-      maxSupportedTransactionVersion: 0,
-      commitment: 'finalized',
-    });
+    const tx = await readTransaction(after.connection, closeSignature);
     assert(tx?.meta);
     const closed = decodeEcvrfClosures(tx);
     assert.equal(closed.status, 'known');
@@ -696,10 +725,7 @@ test.each(
       const { settlement } = proof.outcome;
       for (const connection of [open.connection, closed.connection])
         if (settlement) await verifyEcvrfFinalizedAward(connection, proof.admission, settlement);
-      const close = await closed.connection.getTransaction(closeSignature, {
-        maxSupportedTransactionVersion: 0,
-        commitment: 'finalized',
-      });
+      const close = await readTransaction(closed.connection, closeSignature);
       assert(close);
       const source = closed.transactions.get(closeSignature)!;
       const signatures = [purchaseSignature, ...Object.values(outcome), claimSignature, closeSignature];
@@ -871,10 +897,7 @@ test('a delivery is checked against history after both accounts close', async ()
 
 test('a close event needs the event authority and the close of the same ticket as its parent', async () => {
   const { connection } = await scenario('won', { claimed: true, closed: true });
-  const closed = await connection.getTransaction(closeSignature, {
-    maxSupportedTransactionVersion: 0,
-    commitment: 'finalized',
-  });
+  const closed = await readTransaction(connection, closeSignature);
   assert(closed?.meta?.innerInstructions);
   const keys = closed.transaction.message.getAccountKeys();
   const address = (index: number) => keys.get(index)!.toBase58();
@@ -1485,11 +1508,128 @@ test.each([
   },
 );
 
+for (const version of ['legacy', 0, 1] as const)
+  test(`a draw in version ${version} transactions gives the same results`, async () => {
+    async function results(version: Version, cpi: boolean) {
+      const found = [];
+      const requests: string[] = [];
+      for (const state of ['pending', 'won', 'refunded'] as const) {
+        const claimed = state !== 'pending';
+        const open = await scenario(state, { claimed, cpi, version });
+        found.push(
+          await readEcvrfDraw(open.connection, { ticket }),
+          await readEcvrfDraw(open.connection, read),
+        );
+        requests.push(...methods(open.calls));
+        if (state === 'pending') continue;
+        const closed = await scenario(state, { claimed, cpi, version, closed: true });
+        const proof = await readEcvrfProof(open.connection, { ticket });
+        found.push(
+          proof,
+          await restoreEcvrfProof(closed.connection, { ticket }),
+          await readEcvrfDraw(closed.connection, { ticket }),
+          await verifyEcvrfProof(closed.connection, proof, read),
+        );
+        const { settlement } = proof.outcome;
+        if (settlement)
+          for (const { connection } of [open, closed])
+            found.push(await verifyEcvrfFinalizedAward(connection, proof.admission, settlement));
+        requests.push(...methods(open.calls), ...methods(closed.calls));
+      }
+      return { found, requests };
+    }
+    for (const cpi of [false, true]) assert.deepEqual(await results(version, cpi), await results(0, cpi));
+  });
+
+test('a version 1 transaction of Devnet is read with its accounts, instructions, inner instructions and logs', async () => {
+  const { slot, meta, transaction } = devnet.json;
+  const [signature] = transaction.signatures;
+  const { connection, calls } = rpc(({ params }) => {
+    const { maxSupportedTransactionVersion: max } = params[1] as { maxSupportedTransactionVersion: number };
+    return max < 1 ? new RpcFailure(devnet.refusal.code, devnet.refusal.message) : devnet.json;
+  });
+  const found = await readTransaction(connection, signature);
+  assert(found?.meta);
+  assert.deepEqual([found.version, found.slot, found.transaction.signatures], [1, slot, [signature]]);
+  assert.deepEqual([found.meta.err, found.meta.logMessages], [null, meta.logMessages]);
+  assert.deepEqual<unknown>(found.meta.innerInstructions, meta.innerInstructions);
+  const { message } = found.transaction;
+  const keys = message.getAccountKeys({ accountKeysFromLookups: found.meta.loadedAddresses });
+  assert.deepEqual(keys.keySegments().flat().map(String), transaction.message.accountKeys);
+  assert.deepEqual(
+    message.compiledInstructions.map(({ programIdIndex, accountKeyIndexes, data }) => ({
+      programIdIndex,
+      accounts: accountKeyIndexes,
+      data: bs58.encode(data),
+      stackHeight: 1,
+    })),
+    transaction.message.instructions,
+  );
+  assert.deepEqual(calls.length, 1);
+});
+
+test('missing, failed and newer transactions are distinguishable', async () => {
+  const answers = new Map<string, unknown>([
+    ['missing', null],
+    ['failed', new RpcFailure(-32011, 'Transaction history is not available from this node')],
+    ['limited', new Response('Too Many Requests', { status: 429 })],
+    ['malformed', { ...devnet.json, transaction: { signatures: [] } }],
+    // An RPC that ignores the limit.
+    ['unlimited', { ...devnet.json, version: 2 }],
+    ['newer', new RpcFailure(-32015, 'Transaction version (2) is not supported by the requesting client')],
+  ]);
+  const { connection } = rpc(({ params }) => answers.get(String(params[0])));
+  assert.equal(await readTransaction(connection, 'missing'), null);
+  for (const signature of ['failed', 'limited', 'malformed', 'unlimited'])
+    await assert.rejects(readTransaction(connection, signature), (error) => !isNewerTransaction(error));
+  await assert.rejects(readTransaction(connection, 'newer'), isNewerTransaction);
+});
+
+test('a changed version 1 transaction is not accepted', async () => {
+  const { connection, transactions } = await scenario('won', { version: 1 });
+  const { admission, outcome } = await readEcvrfProof(connection, read);
+  assert(outcome.settlement);
+  const award = () => verifyEcvrfFinalizedAward(connection, admission, outcome.settlement!);
+  await award();
+  for (const signature of [purchaseSignature, settlementSignature]) {
+    const original = transactions.get(signature)!;
+    const { message } = original.transaction;
+    const swapped = message.accountKeys.map((key) =>
+      key === ticket.toBase58() ? otherTicket.toBase58() : key,
+    );
+    const failed = { InstructionError: [0, { Custom: 7005 }] } as never;
+    for (const [change, codes] of [
+      [{ slot: original.slot + 1 }, ['transactionMismatch']],
+      [{ meta: { ...original.meta, err: failed } }, ['transactionMismatch']],
+      [
+        { transaction: { ...original.transaction, message: { ...message, instructions: [] } } },
+        ['transactionMismatch'],
+      ],
+      [
+        { transaction: { ...original.transaction, message: { ...message, accountKeys: swapped } } },
+        ['transactionMismatch'],
+      ],
+    ] as const) {
+      transactions.set(signature, { ...original, ...change } as typeof original);
+      await assert.rejects(award());
+      await assert.rejects(
+        readEcvrfDraw(connection, { ...read, settlementSignature }),
+        (error) => error instanceof EcvrfReadError && (codes as readonly string[]).includes(error.code),
+      );
+    }
+    transactions.delete(signature);
+    await assert.rejects(award());
+    await assert.rejects(readEcvrfDraw(connection, read), hasCode('transactionNotFound'));
+    transactions.set(signature, original);
+  }
+  await award();
+});
+
 test('a transaction that the client cannot parse does not hide the settlement', async () => {
   const { connection, replies } = await scenario('won');
   replies.set(
     unrelatedSignature,
-    new RpcFailure(-32015, 'Transaction version (1) is not supported by the requesting client'),
+    new RpcFailure(-32015, 'Transaction version (2) is not supported by the requesting client'),
   );
   const unresolved = tx(wrongSignature, settleSlot, []);
   const lookup = { accountKey: otherTicket.toBase58(), writableIndexes: [0], readonlyIndexes: [] };

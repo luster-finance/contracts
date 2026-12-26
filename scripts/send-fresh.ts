@@ -1,12 +1,18 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type Connection, type Keypair, SendTransactionError, type Transaction } from '@solana/web3.js';
 import bs58 from 'bs58';
+import { signVersion1 } from './version-1';
 
 /** Longer than any blockhash is valid. */
 const OUTCOME_TIMEOUT_MS = 120_000;
 
 /** The transaction has no effect: its preflight failed, it landed with an error, or it expired. */
 export class NotAccepted extends Error {}
+
+function sign(transaction: Transaction, signer: Keypair) {
+  transaction.sign(signer);
+  return { signature: bs58.encode(transaction.signature!), serialized: transaction.serialize() };
+}
 
 /**
  * Send once with a blockhash of its own. web3.js reuses one for 30 seconds, and with short slots that is
@@ -17,7 +23,7 @@ export async function sendFresh(
   connection: Connection,
   transaction: Transaction,
   signer: Keypair,
-  { timeoutMs = OUTCOME_TIMEOUT_MS, delayMs = 100 } = {},
+  { timeoutMs = OUTCOME_TIMEOUT_MS, delayMs = 100, version1 = false } = {},
 ) {
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed').catch(() => {
     throw new NotAccepted('No blockhash was available');
@@ -25,10 +31,9 @@ export async function sendFresh(
   transaction.recentBlockhash = blockhash;
   transaction.lastValidBlockHeight = lastValidBlockHeight;
   transaction.feePayer = signer.publicKey;
-  transaction.sign(signer);
-  const signature = bs58.encode(transaction.signature!);
+  const { signature, serialized } = version1 ? signVersion1(transaction, signer) : sign(transaction, signer);
   try {
-    await connection.sendRawTransaction(transaction.serialize(), { preflightCommitment: 'confirmed' });
+    await connection.sendRawTransaction(serialized, { preflightCommitment: 'confirmed' });
   } catch (error) {
     const message = error instanceof SendTransactionError ? error.transactionError.message : '';
     if (message.startsWith('Transaction simulation failed')) throw new NotAccepted(message);

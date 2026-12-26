@@ -354,7 +354,7 @@ impl Localnet {
         let record = self.call(
             "getTransaction",
             json!([signature,{
-                "commitment":commitment,"encoding":"json","maxSupportedTransactionVersion":0
+                "commitment":commitment,"encoding":"json","maxSupportedTransactionVersion":1
             }]),
         );
         (!record.is_null()).then(|| {
