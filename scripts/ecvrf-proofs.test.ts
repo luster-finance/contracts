@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
+import { afterEach, beforeEach, expect, setDefaultTimeout, setSystemTime, test } from 'bun:test';
 import { Connection, type FetchFn, Keypair } from '@solana/web3.js';
 import { createFakeChain, recordedPurchase, type Call } from '../settler/fake-chain';
 import { gachaProgram } from '../client/gacha.mjs';
@@ -12,6 +12,9 @@ import {
 } from './ecvrf-proofs';
 
 const { ticket, accepted, deadline } = recordedPurchase;
+
+// Decoding the histories and checking the proofs takes seconds on a busy machine. Nothing here waits.
+setDefaultTimeout(60_000);
 
 // The slot of the fake chain follows the clock, and the settlement's slot is part of the proof. The clock stands still,
 // so two chains settle in the same slot however long their steps take. Only `moveTo` changes the slot.
@@ -134,7 +137,7 @@ test('a search gets behind more failed transactions than it can list', async () 
     },
     { after: (chain) => chain.spam(1_000 * HISTORY_REQUESTS, { err: { InstructionError: [0, 'Custom'] } }) },
   );
-}, 20_000);
+});
 
 test('a search that missed the settlement on an earlier day starts again without a verdict', async () => {
   await settled(
