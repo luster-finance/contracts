@@ -120,6 +120,8 @@ The three buyback harnesses together cover every positive value, every rate from
 - They start from the state that `insert` leaves in an empty machine, without calling `insert`. `insert_adds_one_prize` proves that `insert` makes that state. If `insert` starts to write another field, add the field to `machine_with_one_prize`.
 - No assertion compares the amount with the value. The limit follows from the checked property: amount times 10,000 is at most value times bps, which is at most value times 10,000. This step relies on `Policy::validate` keeping the rate at or below 10,000 bps.
 
+The two harnesses for the amount use the Kissat solver that comes with Kani, because it suits the comparison of two products better than the default one. The choice of solver changes no property, input or assumption.
+
 The admission harness supplies typed accounts and a symbolic clock. Anchor account constraints, authenticated quotes, CPI and deposit transfers remain covered by their own checks.
 
 ### How the payment rows work
