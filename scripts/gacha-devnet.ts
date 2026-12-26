@@ -163,7 +163,7 @@ if (manifest) {
     assert.deepEqual(row, identity);
   }
 }
-const { signatures: journal, save } = openMintJournal('.demo', clusters.devnet.genesisHash, gachaProgram);
+const record = approval ? openMintJournal('.demo', clusters.devnet.genesisHash, gachaProgram) : null;
 const finalized = new Connection(clusters.devnet.rpc, 'finalized');
 const unpack = <T>(
   key: PublicKey | string,
@@ -193,7 +193,8 @@ async function checkCollection(minted: number) {
   assert.equal(collection.uri, collectionMeta.uri);
   return collection;
 }
-if (approval) {
+if (approval && record) {
+  const { signatures: journal, save } = record;
   const admin = devnetPayer();
   if (command === 'initialize') {
     const signature = await createPool(approval, admin, plan);
@@ -254,7 +255,8 @@ console.log(
   'queue',
   pool.queue.length,
 );
-if (command === 'seed' && !manifest) {
+if (record && command === 'seed' && !manifest) {
+  const { signatures: journal } = record;
   assert.equal(pool.queue.length, 0, 'Seeding manifest must capture the before-draw snapshot');
   assert.equal(held, inventorySize);
   // Backfill an interrupted operator journal from the finalized creation transactions.

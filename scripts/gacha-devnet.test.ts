@@ -1,8 +1,9 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import clusters from '../client/clusters.json' with { type: 'json' };
+import idl from '../client/idl/gacha.json' with { type: 'json' };
 
 const base = 'https://testnet.luster.finance/inventory';
 const directory = mkdtempSync(join(tmpdir(), 'luster-metadata-'));
@@ -141,8 +142,8 @@ test.each(['initialize', 'seed', 'verify'])('%s stops at the record of another p
   expect(code).not.toBe(0);
 });
 
-test.each(['initialize', 'seed'])('%s sends nothing when its journal has no folder', async (command) => {
-  const approved = (await check()).stdout.trim().split(' ').at(-1)!;
+/** Let the commands get past the checks of the cluster and the program. Every account is an empty program. */
+function answerDevnet() {
   const account = { executable: true, owner: '11111111111111111111111111111111', lamports: 1, rentEpoch: 0 };
   writeFileSync(
     answersPath,
@@ -151,14 +152,51 @@ test.each(['initialize', 'seed'])('%s sends nothing when its journal has no fold
       getAccountInfo: { context: { slot: 1 }, value: { ...account, data: ['', 'base64'] } },
     }),
   );
-  // With a folder the command gets as far as the key, which this test does not have.
-  expect((await run(command, program, approved)).stderr).toContain('Set PRIVATE_KEY or DEMO_PAYER');
-  expect(existsSync(join(journalFolder, 'inventory-mints'))).toBe(true);
+}
 
-  rmSync(journalFolder, { recursive: true });
-  writeFileSync(journalFolder, 'a file in place of the folder');
+// If this breaks, the operator loses the signatures of the new pool or finds them mixed with those of another one.
+test.each(['initialize', 'seed'])('%s keeps its journal for this cluster and program', async (command) => {
+  const approved = (await check()).stdout.trim().split(' ').at(-1)!;
+  answerDevnet();
+  // This test has no key, so the command stops there, after it opened the journal.
+  expect((await run(command, program, approved)).stderr).toContain('Set PRIVATE_KEY or DEMO_PAYER');
+
+  // A damaged journal stops the command only if it is the one that the command reads.
+  const journal = join('inventory-mints', `${clusters.devnet.genesisHash}-${idl.address}.json`);
+  writeFileSync(join(journalFolder, journal), '{"1": "own co');
   const { code, stderr } = await run(command, program, approved);
-  expect(stderr).toMatch(/EEXIST|ENOTDIR/);
+  expect(stderr).toContain(`Cannot read the creation signatures in ${join('.demo', journal)}`);
   expect(stderr).not.toContain('Set PRIVATE_KEY or DEMO_PAYER');
   expect(code).not.toBe(0);
+});
+
+// If this breaks, the operator pays for a transaction whose signature cannot be saved.
+test.each(['initialize', 'seed'])('%s sends nothing when it cannot save its journal', async (command) => {
+  const approved = (await check()).stdout.trim().split(' ').at(-1)!;
+  answerDevnet();
+  const refused = async (reason: RegExp) => {
+    const { code, stderr } = await run(command, program, approved);
+    expect(stderr).toMatch(reason);
+    expect(stderr).toContain('Nothing was sent. Make .demo/inventory-mints a writable folder');
+    expect(stderr).not.toContain('Set PRIVATE_KEY or DEMO_PAYER');
+    expect(code).not.toBe(0);
+  };
+  writeFileSync(journalFolder, 'a file in place of the folder');
+  await refused(/EEXIST|ENOTDIR/);
+
+  rmSync(journalFolder);
+  const records = join(journalFolder, 'inventory-mints');
+  mkdirSync(records, { recursive: true });
+  chmodSync(records, 0o555);
+  await refused(/EACCES/);
+});
+
+// If this breaks, nobody can check the pool from a checkout that they cannot write to.
+test('verify reads the pool without writing to the checkout', async () => {
+  answerDevnet();
+  chmodSync(workspace, 0o555);
+  const { stderr } = await run('verify').finally(() => chmodSync(workspace, 0o755));
+  // Devnet answers that no pool exists, so verify got as far as reading it.
+  expect(stderr).toContain('undefined !== 100');
+  expect(existsSync(journalFolder)).toBe(false);
 });

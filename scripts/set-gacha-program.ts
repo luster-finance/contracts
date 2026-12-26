@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { proveVRF, publicKeyFromSeed, verifyVRF, vrfProofToHash } from '@collectorcrypt/ecvrf';
 import { PublicKey } from '@solana/web3.js';
 import { digest, replayMachineDraw, selectSerial } from '../client/gacha.mjs';
@@ -18,6 +18,37 @@ const next = program.toBase58();
 assert.equal(next, argument, 'Pass the program ID in canonical base58');
 assert.ok(PublicKey.isOnCurve(program.toBytes()), 'A program keypair has an address on the curve');
 assert.notEqual(next, recorded, 'The recorded demo program must not be replaced');
+
+/** A file that stays is named here, so that it never hides the error that led to the removal. */
+const remove = (path: string) => {
+  try {
+    rmSync(path, { force: true });
+  } catch (error) {
+    console.error(`Could not remove ${path}. Delete it by hand. ${error}`);
+  }
+};
+
+// One run at a time, from the first read to the last write. The lock is a symbolic link, because creating one stores its
+// text in the same step. A lock that a killed run left stays, because that run may have changed some of the files.
+const lock = '.set-gacha-program.lock';
+const has = (error: unknown, code: string) => (error as NodeJS.ErrnoException).code === code;
+try {
+  symlinkSync(`${process.pid}:${next}`, lock);
+} catch (error) {
+  if (!has(error, 'EEXIST')) throw error;
+  let owner: string;
+  try {
+    owner = readlinkSync(lock);
+  } catch (gone) {
+    if (!has(gone, 'ENOENT')) throw gone;
+    throw new Error('Nothing was changed. The earlier run ended just now. Run this again');
+  }
+  const [holder, target] = owner.split(':');
+  throw new Error(
+    `Nothing was changed, because process ${holder}, which sets ${target}, holds ${lock}. Wait for it to end. If \`ps -p ${holder} -o args=\` does not show set-gacha-program, that run was killed: in git diff, undo only the changes that put in ${target} and keep every other change, then delete ${lock} and run this again`,
+  );
+}
+process.once('exit', () => remove(lock));
 
 const current: string = JSON.parse(readFileSync('client/idl/gacha.json', 'utf8')).address;
 const targets: [path: string, count: number, around: (id: string) => string][] = [
@@ -173,7 +204,7 @@ try {
     replaced++;
   }
 } catch (error) {
-  for (const [path] of edits) rmSync(path + '.tmp', { force: true });
+  for (const [path] of edits) remove(path + '.tmp');
   if (replaced)
     console.error(
       `${replaced} of ${edits.length} files already have the new program ID. Compare them with git diff and restore them before the next run.`,

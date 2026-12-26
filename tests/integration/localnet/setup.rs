@@ -1,4 +1,7 @@
-use super::rpc::{integer, ix, pda, Localnet};
+use super::{
+    ecvrf::hex,
+    rpc::{integer, ix, pda, Localnet},
+};
 use anchor_lang::{
     prelude::Pubkey,
     solana_program::{bpf_loader_upgradeable::get_program_data_address, program_pack::Pack},
@@ -199,6 +202,19 @@ pub fn seed(net: &Localnet) {
     let state = net.read::<Pool>(pool(), "confirmed");
     assert_eq!(state.seeded, 100);
     assert_eq!(state.available, (1u128 << 100) - 1);
+    // The operator approves this hash before any coin exists. If the program computes another one, the coins are minted
+    // and cannot be changed when the pool script notices it.
+    let coins: Vec<_> = (1..=100)
+        .map(|serial: u8| {
+            let metadata = digest(&[serial.to_string().as_bytes()]);
+            json!({"serial":serial,"metadataSha256":hex(&metadata)})
+        })
+        .collect();
+    let approved: String =
+        serde_json::from_slice(&net.sdk_output("inventory root", json!({ "coins": coins })))
+            .unwrap();
+    assert_eq!(hex(&state.root), approved, "SDK inventory root");
+    println!("SDK PASS inventory root");
 }
 
 #[derive(Clone, Copy)]

@@ -30,6 +30,7 @@ import idl from '../../client/idl/gacha.json';
 import { initializePaidInstruction, updatePaidConfigInstruction } from '../../client/payments.mjs';
 import type { Gacha } from '../../client/types/gacha';
 import { proveEcvrfAdmission } from '../../scripts/ecvrf-prover';
+import { inventoryHash, type PoolPlan } from '../../scripts/gacha-pool';
 
 // Rust supplies the scenario, signs the transaction and checks the finalized result.
 const [, , action, payload] = process.argv;
@@ -253,6 +254,11 @@ if (action === 'ecvrf capture proof' || action === 'ecvrf restore proof') {
       : await restoreEcvrfProof(accountReadsUnavailable, options);
   assert.deepEqual(await verifyEcvrfProof(accountReadsUnavailable, proof, expected), { status: 'verified' });
   console.log(JSON.stringify(proof));
+  process.exit(0);
+}
+
+if (action === 'inventory root') {
+  console.log(JSON.stringify(inventoryHash(args.coins as PoolPlan['coins'])));
   process.exit(0);
 }
 

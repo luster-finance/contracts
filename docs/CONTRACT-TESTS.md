@@ -83,6 +83,7 @@ The [SDK contract check](../tests/e2e/draw-sdk.ts) reads the live accounts and r
 | SDK path | Live check |
 | --- | --- |
 | `initializeInventory`, `initializePaidInstruction`, `updatePaidConfigInstruction`, `seedInstruction` | Initialization, quote signer and treasury rotation, and the first inventory seed compare the SDK instruction with the Rust instruction. |
+| `appendInventoryHash` | After the 100 coins are minted, the root in the pool equals the hash that `inventoryHash` in `scripts/gacha-pool.ts` computes from the same metadata hashes. |
 | `encodeEcvrfQuote`, `requestEcvrfInstructions` | Completed purchases match independently built Rust bytes: the fixed pool in SOL only, and weighted machines in SPL and Token-2022 only. No test completes a fixed-pool purchase paid in tokens. |
 | `settleEcvrfInstruction`, `verifyEcvrfFinalizedDelivery`, `verifyEcvrfFinalizedAward` | Proof delivery, finalized admission and proof replay, and rejection of changed proofs, outputs, commitments, slot hashes and candidates. |
 | `readEcvrfSlotHash` | Two connections to the local validator return the recorded hash. [Offline tests](../tests/unit/ecvrf-slot-hash.test.ts) cover every pair of source results. |
