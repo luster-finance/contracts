@@ -44,7 +44,7 @@ afterAll(() => rmSync(folder, { recursive: true, force: true }));
 test('the signatures of another deployment are never read', () => {
   const [program, another] = [Keypair.generate().publicKey, Keypair.generate().publicKey];
   const records = join(folder, 'inventory-mints');
-  const other = JSON.stringify({ initialize: 'other pool', 1: 'other coin' }, null, 2);
+  const other = JSON.stringify({ initialize: 'other pool', 1: 'other coin' });
   const foreign = [
     // The single file from before each deployment had its own.
     join(folder, 'inventory-mints.json'),
@@ -63,6 +63,22 @@ test('the signatures of another deployment are never read', () => {
   expect(openMintJournal(folder, 'genesis', another).signatures).toEqual(JSON.parse(other));
   for (const path of foreign) expect(readFileSync(path, 'utf8')).toBe(other);
   expect(readdirSync(records)).toHaveLength(3);
+});
+
+// If this breaks, a second command removes the signatures that another one saved, or is about to save.
+test('opening a journal changes no file and leaves none', () => {
+  const program = Keypair.generate().publicKey;
+  const directory = join(folder, 'opened');
+  const records = join(directory, 'inventory-mints');
+  openMintJournal(directory, 'genesis', program);
+  expect(readdirSync(records)).toEqual([]);
+
+  const name = `genesis-${program.toBase58()}.json`;
+  const before = { [name]: '{"1":"own coin"}', [name + '.tmp']: '{"1":"own coin","2":"next coin"}' };
+  for (const [file, contents] of Object.entries(before)) writeFileSync(join(records, file), contents);
+  expect(openMintJournal(directory, 'genesis', program).signatures).toEqual({ 1: 'own coin' });
+  const after = readdirSync(records).map((file) => [file, readFileSync(join(records, file), 'utf8')]);
+  expect(Object.fromEntries(after)).toEqual(before);
 });
 
 // If this breaks, the operator pays for coins whose signatures are lost, or loses the damaged file that still has some.

@@ -8,7 +8,7 @@ import {
   type TransactionInstruction,
 } from '@solana/web3.js';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   appendInventoryHash,
@@ -24,6 +24,8 @@ const TRANSACTION_FEE = 5_000;
 const POOL_BYTES = 3_294;
 const COLLECTION_BYTES = 49;
 const COIN_BYTES = 75;
+/** More than the journal of a full pool needs: 101 signatures of up to 88 characters with their keys. */
+const JOURNAL_BYTES = 16_384;
 /** Metaplex Core keeps this fee for each created asset. */
 const CORE_FEE = 1_500_000;
 
@@ -68,7 +70,7 @@ function readJournal(path: string): Record<string, string> {
 /**
  * Open the operator's record of the creation signatures. Each cluster and program has its own coins, so each pair has
  * its own file, and the signatures of another deployment are never read. Only a command that sends may open it, because
- * opening writes the file.
+ * opening checks that the folder can be written to. The record itself stays as it is until `save`.
  */
 export function openMintJournal(directory: string, genesisHash: string, program: PublicKey) {
   const path = join(directory, 'inventory-mints', `${genesisHash}-${program.toBase58()}.json`);
@@ -77,10 +79,16 @@ export function openMintJournal(directory: string, genesisHash: string, program:
     writeFileSync(path + '.tmp', JSON.stringify(signatures, null, 2));
     renameSync(path + '.tmp', path);
   };
-  // Save once before anything is sent, because a signature that cannot be saved is noticed too late.
+  // Before anything is sent, because a signature that cannot be saved is noticed too late. Another command may use the
+  // record or its .tmp file at the same time, so the trial file belongs to this process alone.
+  const trial = `${path}.${process.pid}.trial`;
   try {
     mkdirSync(dirname(path), { recursive: true });
-    save();
+    try {
+      writeFileSync(trial, ' '.repeat(JOURNAL_BYTES));
+    } finally {
+      rmSync(trial, { force: true });
+    }
   } catch (error) {
     throw new Error(
       `Cannot save the creation signatures: ${error}. Nothing was sent. Make ${dirname(path)} a writable folder with free space and run the command again`,

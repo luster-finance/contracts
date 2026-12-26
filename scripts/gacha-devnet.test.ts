@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import clusters from '../client/clusters.json' with { type: 'json' };
@@ -160,10 +160,14 @@ test.each(['initialize', 'seed'])('%s keeps its journal for this cluster and pro
   answerDevnet();
   // This test has no key, so the command stops there, after it opened the journal.
   expect((await run(command, program, approved)).stderr).toContain('Set PRIVATE_KEY or DEMO_PAYER');
-  expect(readdirSync(journalFolder, { recursive: true })).toEqual([
-    'inventory-mints',
-    join('inventory-mints', `${clusters.devnet.genesisHash}-${idl.address}.json`),
-  ]);
+
+  // A damaged journal stops the command only if it is the one that the command reads.
+  const journal = join('inventory-mints', `${clusters.devnet.genesisHash}-${idl.address}.json`);
+  writeFileSync(join(journalFolder, journal), '{"1": "own co');
+  const { code, stderr } = await run(command, program, approved);
+  expect(stderr).toContain(`Cannot read the creation signatures in ${join('.demo', journal)}`);
+  expect(stderr).not.toContain('Set PRIVATE_KEY or DEMO_PAYER');
+  expect(code).not.toBe(0);
 });
 
 // If this breaks, the operator pays for a transaction whose signature cannot be saved.
