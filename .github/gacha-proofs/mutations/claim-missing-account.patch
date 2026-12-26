@@ -1,0 +1,11 @@
+--- a/programs/gacha/src/tickets.rs
++++ b/programs/gacha/src/tickets.rs
+@@ -68,7 +68,7 @@ pub fn claim(ctx: Context<ClaimPayment>) -> Result<()> {
+             &a.recipient_token,
+             &a.token_program,
+         ) else {
+-            return err!(MachineError::InvalidPayment);
++            return Ok(());
+         };
+         require_keys_eq!(t.payment_mint, mint.key(), MachineError::InvalidPayment);
+         require_keys_eq!(
