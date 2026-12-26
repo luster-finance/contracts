@@ -11,7 +11,7 @@ Use the [coverage table](#coverage) when a diff changes a listed function, its i
 
 Kani runs only on GitHub Actions. A result holds only for the commit of its run. This repository and its Actions logs are public, so the public log has only the number of each result.
 
-1. Start the [Gacha proofs workflow](../../../.github/workflows/gacha-proofs.yml). Its `on:` block names the events, branches and paths that start it, so push a commit that matches them. A draft pull request runs no proof, and marking it ready starts them. Use `gh run rerun <run id>` to repeat a run.
+1. Start the [Gacha proofs workflow](../../../.github/workflows/gacha-proofs.yml). Its `on:` block names the events, branches and paths that start it, so push a commit that matches them. A draft pull request runs no proof, and marking it ready starts them. Use `gh run rerun <run id>` to repeat a run. Rerunning a run from the time when the pull request was a draft still runs no proof, because a rerun keeps the original event.
 2. Read the build step first. It compiles the harnesses and verifies nothing. Its errors are public.
 3. Read the last two lines of `Count the results` in each of the seven jobs. The job fails unless every count except `passed` and `caught` is zero.
 
