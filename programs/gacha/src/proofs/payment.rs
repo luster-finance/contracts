@@ -967,10 +967,20 @@ fn check_no_refund(mut accounts: SettleEcvrf) {
     );
 }
 
+// Every attribute of a harness adds to the depth of the macro expansion, and 15 of them pass the
+// limit of the compiler. A set counts as one.
+kani::stub_set!(
+    no_error_strings,
+    stub(crate::InventoryError::name, no_error_name),
+    stub(
+        <crate::InventoryError as std::fmt::Display>::fmt,
+        no_error_text
+    ),
+);
+
 #[kani::proof]
 #[kani::unwind(33)]
-#[kani::stub(crate::InventoryError::name, no_error_name)]
-#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
+#[kani::use_stub_set(no_error_strings)]
 #[kani::stub(<Clock as SolanaSysvar>::get, clock)]
 #[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
 #[kani::stub(<EcvrfDelivered as anchor_lang::Event>::data, no_delivered_log)]
@@ -1036,8 +1046,7 @@ fn a_fixed_settlement_ends_the_purchase() {
 #[kani::proof]
 // The comparison of the four stock masks reads 64 bytes.
 #[kani::unwind(65)]
-#[kani::stub(crate::InventoryError::name, no_error_name)]
-#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
+#[kani::use_stub_set(no_error_strings)]
 #[kani::stub(<Clock as SolanaSysvar>::get, clock)]
 #[kani::stub(<DrawRefunded as anchor_lang::Event>::data, no_refund_log)]
 #[kani::stub(<DrawFulfilled as anchor_lang::Event>::data, no_fulfilled_log)]
