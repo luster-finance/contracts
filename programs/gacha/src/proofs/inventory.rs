@@ -353,14 +353,28 @@ pub(super) fn machine_with_one_prize(buyback_bps: u16, value: u64) -> Machine {
     machine
 }
 
-// `record_win_deadline` covers every slot. This harness leaves out only the slots for which
-// `record_win` fails, because the transaction then keeps no amount.
-#[kani::proof]
-fn record_win_amount() {
+// Anchor puts the name and the message of an error next to its number. Only the number decides whether
+// two errors are equal, so no property reads the text. Without these stubs, Kani can build the
+// strings of every variant at a place that converts an error.
+pub(super) fn no_error_name(_: &InventoryError) -> String {
+    String::new()
+}
+
+pub(super) fn no_error_text(
+    _: &InventoryError,
+    _: &mut std::fmt::Formatter<'_>,
+) -> std::fmt::Result {
+    Ok(())
+}
+
+/// One win at the rate `bps`. Returns the declared value and the buyback amount.
+///
+/// `record_win_deadline` covers every slot. This check leaves out only the slots for which
+/// `record_win` fails, because the transaction then keeps no amount.
+fn check_win_amount(bps: u16) -> (u64, u64) {
     let value: u64 = kani::any();
-    let bps: u16 = kani::any();
     let slot: u64 = kani::any();
-    kani::assume(value > 0 && bps <= 10_000);
+    kani::assume(value > 0);
     kani::assume(u128::from(slot) + BUYBACK_SLOTS <= u128::from(u64::MAX));
     let mut machine = machine_with_one_prize(bps, value);
     let mut ticket = pending_ticket();
@@ -375,11 +389,39 @@ fn record_win_amount() {
         paid <= scaled && scaled - paid < 10_000,
         "buyback amount is the rate rounded down",
     );
+    (value, ticket.buyback_amount)
+}
+
+// The next two harnesses split the rates at a power of two and cover 0 through 10,000 together.
+const RATE_SPLIT: u16 = 8_192;
+
+#[kani::proof]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
+#[kani::solver(kissat)]
+fn record_win_amount_at_a_lower_rate() {
+    let bps: u16 = kani::any();
+    kani::assume(bps < RATE_SPLIT);
+    let (value, amount) = check_win_amount(bps);
+    kani::cover!(bps == 0, "zero buyback rate");
     kani::cover!(
-        bps == 10_000 && ticket.buyback_amount == u64::MAX,
+        value == 1 && bps == RATE_SPLIT - 1 && amount == 0,
+        "lower rate rounded down to zero"
+    );
+}
+
+#[kani::proof]
+#[kani::stub(crate::InventoryError::name, no_error_name)]
+#[kani::stub(<crate::InventoryError as std::fmt::Display>::fmt, no_error_text)]
+#[kani::solver(kissat)]
+fn record_win_amount_at_a_higher_rate() {
+    let bps: u16 = kani::any();
+    kani::assume((RATE_SPLIT..=10_000).contains(&bps));
+    let (value, amount) = check_win_amount(bps);
+    kani::cover!(
+        bps == 10_000 && amount == u64::MAX,
         "maximum buyback amount"
     );
-    kani::cover!(bps == 0, "zero buyback rate");
     kani::cover!(value == 1 && bps == 9_999, "amount rounded down to zero");
 }
 
