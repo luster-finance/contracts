@@ -135,7 +135,7 @@ The harnesses in `payment.rs` call the handlers themselves. They build the accou
 
 ### Error text
 
-The harnesses in `payment.rs` and the two for the buyback amount replace the name and the message of an `InventoryError` with an empty text. The harnesses for a token claim do the same with the text of a public key, which Anchor puts into the message for a wrong owner. Anchor compares two errors only by their number, and no assertion reads the text. The number, every check of the program and every input stay as they are. So these harnesses do not check what an error says.
+The harnesses in `payment.rs` and the two for the buyback amount replace the name and the message of an `InventoryError` with an empty text. The harnesses for a token claim do the same with the text of a public key, which Anchor puts into the message for a wrong owner. Anchor compares two errors only by their number, and no assertion reads the text. The number, every check of the program and every input stay as they are. So these harnesses do not check what an error says, or that building its text cannot fail.
 
 ### How the token claim is split
 

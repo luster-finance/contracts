@@ -392,8 +392,7 @@ fn check_win_amount(bps: u16) -> (u64, u64) {
     (value, ticket.buyback_amount)
 }
 
-// The next two harnesses split the rates at a power of two and cover 0 through 10,000 together. The
-// lower rates have 13 bits, so the width of the product already shows that the amount fits in a u64.
+// The next two harnesses split the rates at a power of two and cover 0 through 10,000 together.
 const RATE_SPLIT: u16 = 8_192;
 
 #[kani::proof]
