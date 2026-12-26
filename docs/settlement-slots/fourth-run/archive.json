@@ -1,0 +1,11 @@
+{
+  "run": "https://github.com/luster-finance/contracts/actions/runs/51247895995",
+  "commit": "524026f0bdb6df2a97732080b53134123e32a443",
+  "files": [
+    {
+      "name": "load-4.json",
+      "artifact": 17627324984,
+      "sha256": "b22f2d8ac7ba75f60746d630fb70e4e39a931aa725d20101c2fbe7d3ebbbcbcc"
+    }
+  ]
+}

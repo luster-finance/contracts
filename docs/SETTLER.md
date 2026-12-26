@@ -575,7 +575,7 @@ The settlement of a purchase must happen within 96 slots, so a purchase that is 
 
 ### Slots from purchase to settlement
 
-Ten conditions were measured on local validators on 2026-12-23. [Conditions and limits](../scripts/settlement-slots.ts)
+Ten conditions were measured on local validators on 2026-12-23. [Conditions and limits](https://github.com/luster-finance/contracts/blob/e5d276729dda804db0e0cf34e0eef613cf8577d4/scripts/settlement-slots.ts)
 
 - **Eight conditions passed.** The largest adjusted value was 19 slots normally, with a limit of 48, and 47 after one or two lost sends, with a limit of 72. The five conditions without a limit ended every purchase with a settlement or a claimed refund.
 - **Under load, all 30 purchases settled within the limit.** The fourth and last attempt of `load` was valid: the largest adjusted value was 21 slots, with a limit of 48, at 179.9 ms per slot on average. The first three attempts were not valid, because the validator's slots were too long. None of their 90 purchases exceeded 48 or stayed open. [Fourth run](https://github.com/luster-finance/contracts/actions/runs/51247895995)
@@ -585,4 +585,13 @@ Local slots are not Devnet's, so the first deployment still checks five test pur
 
 The measured commits are `e25c183`, `7c849e6`, `0d29553`, and `524026f` for the fourth attempt of `load`. Since then, fixes changed when reservations are refused, how expired or unreadable transactions are followed up, and when lost refunds are searched for. A settlement that is on time takes the same steps, and the pool is still read every three seconds, except after a day with [many unused reservations](#unused-reservations). In the files of `client/` that the settler uses, only the program ID has changed, from `23zgpnQBPdeDgmb4dukJE9zouBhx2JWpVzaEq6TNdUzf` to `GgRzFpvF1PGi93duTHQewroTukCY7NhBQR6ruo92NCy6`, and in the program itself. Only the fourth attempt ran with the new ID.
 
-The results are in `docs/settlement-slots/`, `second-run/` and `third-run/` as they were uploaded. An `archive.json` in each names the run, artifacts and SHA-256. The report lists every purchase, the reasons for each later run and the times of all decisions: `bun scripts/measure-settlement.ts report docs/settlement-slots docs/settlement-slots/second-run docs/settlement-slots/third-run <output directory>`. The fourth run is not among these files. Its attempt was the last one, so do not add the label `measure-settlement` again or rerun its job. `just build` and `bash scripts/measure-settlement.sh <condition>` run one condition locally. `load` needs Linux and four cores.
+The results are in `docs/settlement-slots/`, `second-run/`, `third-run/` and `fourth-run/` as they were uploaded. An `archive.json` in each names the run, artifacts and SHA-256. The measurement is finished, and its scripts and workflow were removed after `e5d2767`. That commit still writes the report, which lists every purchase, the reasons for each later run and the times of all decisions:
+
+```sh
+git worktree add --detach <folder> e5d2767
+results=$PWD/docs/settlement-slots
+mkdir -p <output folder>
+(cd <folder> && bun install --frozen-lockfile --ignore-scripts && bun scripts/measure-settlement.ts report "$results" "$results/second-run" "$results/third-run" "$results/fourth-run" <output folder>)
+```
+
+Use absolute paths for both folders.
