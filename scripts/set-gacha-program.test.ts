@@ -89,13 +89,19 @@ test('a temporary file that cannot be removed hides neither the error nor what t
 // If this breaks, two runs mix their program IDs, or one reports success and the other undoes its change.
 test('a run that starts during another one stops and changes nothing', () => {
   // Two more runs, so the test also sees a refused run that removes the lock of the first one.
-  const start = `for (let i = 0; i < 2; i++) {
+  const start = `let refusal;
+  for (let i = 0; i < 2; i++) {
     const { status, stderr } = spawnSync(process.execPath, ['${script}', '${other}'], { encoding: 'utf8' });
+    refusal = stderr;
     console.error('Later run ended with', status, stderr);
-  }`;
+  }
+  const [, command] = /\`(ps [^\`]+)\`/.exec(refusal);
+  console.error('Holder:', spawnSync(command, { shell: true, encoding: 'utf8' }).stdout);`;
   const { exitCode, stderr, pid, changed, left } = run(on('writeFileSync', files[0], start));
   expect(Array.from(stderr.matchAll(/Later run ended with (\d)/g), ([, code]) => code)).toEqual(['1', '1']);
   expect(stderr.split(`process ${pid}, which sets ${next}`)).toHaveLength(3);
+  // The command in the message must show a run that is still alive.
+  expect(stderr).toMatch(/Holder: .*set-gacha-program/);
   expect({ exitCode, changed, left }).toEqual({ exitCode: 0, changed: files, left: [] });
 });
 
@@ -115,7 +121,7 @@ test('after a killed run the next one says whose lock is left and how to go on',
     changed: files.slice(0, 2),
   });
   expect(blocked.stderr).toContain(`process ${killed.pid}, which sets ${next}`);
-  expect(blocked.stderr).toContain(`If \`ps -p ${killed.pid}\` does not show set-gacha-program`);
+  expect(blocked.stderr).toContain(`If \`ps -p ${killed.pid} -o args=\` does not show set-gacha-program`);
   expect(blocked.stderr).toContain(`undo only the changes that put in ${next}`);
   expect(blocked.stderr).toContain(`delete ${lock}`);
 

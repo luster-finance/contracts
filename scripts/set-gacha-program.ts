@@ -45,7 +45,7 @@ try {
   }
   const [holder, target] = owner.split(':');
   throw new Error(
-    `Nothing was changed, because process ${holder}, which sets ${target}, holds ${lock}. Wait for it to end. If \`ps -p ${holder}\` does not show set-gacha-program, that run was killed: in git diff, undo only the changes that put in ${target} and keep every other change, then delete ${lock} and run this again`,
+    `Nothing was changed, because process ${holder}, which sets ${target}, holds ${lock}. Wait for it to end. If \`ps -p ${holder} -o args=\` does not show set-gacha-program, that run was killed: in git diff, undo only the changes that put in ${target} and keep every other change, then delete ${lock} and run this again`,
   );
 }
 process.once('exit', () => remove(lock));
