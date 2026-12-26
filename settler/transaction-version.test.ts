@@ -100,6 +100,44 @@ test('a settlement of somebody else is judged by its slot in every version', asy
   }
 });
 
+/** A claim that the SDK does not read, and `others` more transactions of the ticket. */
+async function buyWithUnreadClaim(others: number) {
+  await buyUntil(() => world.chain.state()?.state === 'Won');
+  expect((await world.chain.byStranger(['claim'], { version: 2 })).err).toBeNull();
+  world.chain.spam(others);
+  world.requests.length = 0;
+}
+
+test('a record in a version that the SDK does not read is read again after longer and longer waits', async () => {
+  await buyWithUnreadClaim(25);
+  await world.run(60 * MINUTE);
+  expect(world.requests.length).toBeLessThan(400);
+  world.requests.length = 0;
+  await world.run(60 * MINUTE);
+  expect(world.requests.length).toBeLessThan(100);
+  expect(world.row()).toMatchObject({ outcome: 'settled', judged: 1 });
+  expect(world.logs.filter(({ code }) => code === 'check-unavailable')).toMatchObject([
+    { reason: 'version' },
+  ]);
+  expect((await world.status()).state).toBe('open');
+});
+
+test('a failed request does not make a record wait longer', async () => {
+  await buyWithUnreadClaim(0);
+  let failures = 3;
+  // Only the read of the proof asks for the finalized slot.
+  world.faults.rpc = ({ method, params }) =>
+    method === 'getSlot' && JSON.stringify(params).includes('finalized') && failures-- > 0
+      ? new Response('', { status: 429 })
+      : undefined;
+  await world.run(5 * MINUTE);
+  expect(failures).toBeLessThan(0);
+  expect(world.row()).toMatchObject({ outcome: 'settled', published: 1 });
+  expect(world.logs.filter(({ code }) => code === 'check-unavailable')).toMatchObject(
+    Array.from({ length: 3 }, () => ({ reason: 'rateLimit' })),
+  );
+});
+
 const reads = ['getTransaction', 'getSignatureStatuses'];
 const reply = (id: unknown, body: object) => Response.json({ jsonrpc: '2.0', id, ...body });
 /** Answers about a transaction that is in the list of the pool. */

@@ -20,6 +20,7 @@ import {
   closeEcvrfTicketInstruction,
   ecvrfConfigAddress,
   ecvrfRecordAddress,
+  EcvrfReadError,
   gachaProgram,
   isNewerTransaction,
   poolAddress,
@@ -630,7 +631,11 @@ export function connectEcvrfChain(options: Options): RelayerChain {
         return { admission: data.ecvrf.admission, outcome: outcomeOf(data), proof };
       } catch (error) {
         if (!isNewerFailure(error)) throw error;
-        const { admission, outcome, proof } = await rpc(readDrawByProof(connection, ticket, purchase));
+        const read = readDrawByProof(connection, ticket, purchase).catch((failure) => {
+          // Only a request that failed can succeed soon. The rest needs an SDK that reads the version.
+          throw failure instanceof EcvrfReadError && !isAnswer(failure) ? failure : error;
+        });
+        const { admission, outcome, proof } = await rpc(read);
         const { status, signature, slot, settlement } = outcome;
         if (status === 'refunded') return { admission, outcome: { status, signature, slot }, proof };
         return { admission, outcome: { status, signature, slot, slotHash: settlement.slotHash }, proof };

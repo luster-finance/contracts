@@ -1625,6 +1625,66 @@ test('a changed version 1 transaction is not accepted', async () => {
   await award();
 });
 
+test.each([false, true])(
+  'inner instructions, loaded addresses, another transaction or another signature are not accepted in version 1 (closed: %s)',
+  async (closed) => {
+    const options = { claimed: true, cpi: true, version: 1, closed } as const;
+    const { connection, transactions, replies } = await scenario('won', options);
+    const known = { ...read, settlementSignature };
+    const { admission, outcome } = await readEcvrfProof((await scenario('won')).connection, read);
+    const reads = [
+      () => readEcvrfDraw(connection, known),
+      () => verifyEcvrfFinalizedAward(connection, admission, outcome.settlement!),
+      ...(closed ? [() => restoreEcvrfProof(connection, { ...known, closeSignature })] : []),
+    ];
+    for (const accepted of reads) await accepted();
+
+    for (const signature of [purchaseSignature, settlementSignature]) {
+      const answer = (source = transactions.get(signature)!) => {
+        const found = inVersion(1, source, 1);
+        assert(!(found instanceof RpcFailure));
+        return structuredClone(found);
+      };
+      const { message } = answer().transaction;
+      const ticketAt = message.accountKeys.indexOf(ticket.toBase58());
+      const withInner = (change: (ix: { accounts: number[]; data: string }) => void) => {
+        const found = answer();
+        for (const { instructions } of found.meta.innerInstructions) instructions.forEach(change);
+        return found;
+      };
+      const loaded = answer();
+      // The ticket is no account of the message. Only the loaded addresses name it, which version 1 cannot have.
+      loaded.transaction.message.accountKeys[ticketAt] = otherTicket.toBase58();
+      Object.assign(loaded.meta, { loadedAddresses: { writable: [ticket.toBase58()], readonly: [] } });
+      for (const { instructions } of loaded.meta.innerInstructions)
+        for (const ix of instructions)
+          ix.accounts = ix.accounts.map((index) => (index === ticketAt ? message.accountKeys.length : index));
+      const other = answer(transactions.get(wrongSignature));
+      const renamed = answer();
+      renamed.transaction.signatures = [wrongSignature];
+
+      for (const [name, changed] of Object.entries({
+        'without inner instructions': { ...answer(), meta: { ...answer().meta, innerInstructions: [] } },
+        'without a trace': { ...answer(), meta: { ...answer().meta, innerInstructions: null } },
+        'other inner accounts': withInner((ix) => void (ix.accounts = ix.accounts.toReversed())),
+        'other inner data': withInner(
+          (ix) => void (ix.data = bs58.encode(bs58.decode(ix.data).fill(1, 0, 8))),
+        ),
+        'loaded addresses': loaded,
+        'another transaction': { ...other, slot: answer().slot },
+        // Only the reads of a closed ticket compare the signature. An open one has its accounts.
+        ...(closed && { 'another signature': renamed }),
+      })) {
+        replies.set(signature, changed);
+        for (const refused of reads)
+          await assert.rejects(refused(), (error) => error instanceof Error, `${name} of ${signature}`);
+      }
+      replies.delete(signature);
+      for (const accepted of reads) await accepted();
+    }
+  },
+);
+
 test('a transaction that the client cannot parse does not hide the settlement', async () => {
   const { connection, replies } = await scenario('won');
   replies.set(
