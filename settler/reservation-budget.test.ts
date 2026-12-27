@@ -19,8 +19,9 @@ import { createPoolService, utcDay, type ReturnRun, type WinnerRun } from './ser
 import { openSqliteHost } from './sqlite-host';
 import { createPoolStore } from './store';
 
-// One day of the model takes seconds of computing, and minutes on a machine that is busy with other work. So the tests
-// have ten minutes. `run` itself ends a model that makes no progress.
+// One day of the model takes seconds of computing, and minutes on a machine that is busy with other work. So the tests of
+// whole days have ten minutes. `run` ends a model whose alarm makes no progress, but a call that never answers waits for
+// the limit of its test.
 const DAY = 86_400_000;
 const start = Math.floor(1_790_000_000_000 / DAY) * DAY;
 const SLOT_MS = 250;
@@ -962,7 +963,7 @@ test.each(Object.keys(losses))(
     expect(result).toMatchObject({ settled: 15, refunds: 0 });
     expect(result.slots).toBeLessThanOrEqual(slots);
   },
-  600_000,
+  60_000,
 );
 
 // The pool is then read every 30 seconds, and the deadline is 24 seconds after the purchase. Reading every
@@ -979,5 +980,5 @@ test.each([
     show(name, result);
     expect(result.settled + result.refunds).toBe(15);
   },
-  600_000,
+  60_000,
 );
