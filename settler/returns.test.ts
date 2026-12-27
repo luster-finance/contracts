@@ -1,5 +1,5 @@
 // Returns of storage deposits, through the worker's own Durable Object. See pool-host.ts.
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { Keypair, Transaction } from '@solana/web3.js';
 import { gachaProgram, poolAddress } from '../client/gacha.mjs';
 import { HISTORY_REQUESTS } from '../scripts/ecvrf-proofs';
@@ -15,6 +15,8 @@ const DAY = 24 * 60 * MINUTE;
 /** Late in the UTC day the winners' claims have requests left, so a win is claimed by itself. */
 const EVENING = Date.UTC(2026, 11, 24, 20);
 const all = { CLOSE_TICKETS: 'all' };
+// Some tests compute several days. `world.run` itself ends an alarm that makes no progress.
+setDefaultTimeout(60_000);
 let world: Awaited<ReturnType<typeof openPool>>;
 afterEach(() => world.close());
 

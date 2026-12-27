@@ -1,5 +1,5 @@
-import { expect, test } from 'bun:test';
-import { Connection, Keypair } from '@solana/web3.js';
+import { afterEach, beforeEach, expect, setDefaultTimeout, setSystemTime, test } from 'bun:test';
+import { Connection, type FetchFn, Keypair } from '@solana/web3.js';
 import { createFakeChain, recordedPurchase, type Call } from '../settler/fake-chain';
 import { gachaProgram } from '../client/gacha.mjs';
 import {
@@ -13,6 +13,14 @@ import {
 
 const { ticket, accepted, deadline } = recordedPurchase;
 
+// Decoding the histories and checking the proofs takes seconds on a busy machine. Nothing here waits.
+setDefaultTimeout(60_000);
+
+// The slot of the fake chain follows the clock, and the settlement's slot is part of the proof. The clock stands still,
+// so two chains settle in the same slot however long their steps take. Only `moveTo` changes the slot.
+beforeEach(() => void setSystemTime(new Date()));
+afterEach(() => void setSystemTime());
+
 type Chain = Awaited<ReturnType<typeof createFakeChain>>;
 
 class RpcError extends Error {
@@ -23,7 +31,7 @@ class RpcError extends Error {
   }
 }
 
-/** The recorded purchase after its settlement, read over HTTP. */
+/** The recorded purchase after its settlement, read through the JSON of the RPC. */
 async function settled<T>(
   read: (connection: Connection, chain: Chain) => Promise<T>,
   { pending, after }: { pending?: (chain: Chain) => void; after?: (chain: Chain) => unknown } = {},
@@ -35,43 +43,35 @@ async function settled<T>(
   await chain.byStranger(['settle']);
   await after?.(chain);
   chain.moveTo(deadline + 400);
-  const server = Bun.serve({
-    port: 0,
-    async fetch(request) {
-      const call = (await request.json()) as Call & { id: string };
-      try {
-        return Response.json({ jsonrpc: '2.0', id: call.id, result: await chain.answer(call) });
-      } catch (error) {
-        if (!(error instanceof RpcError)) throw error;
-        const { code, message } = error;
-        return Response.json({ jsonrpc: '2.0', id: call.id, error: { code, message } });
-      }
-    },
-  });
-  try {
-    return await read(new Connection(server.url.href), chain);
-  } finally {
-    await server.stop(true);
-  }
+  const answer = async (_: unknown, init?: { body?: unknown }) => {
+    const call = JSON.parse(String(init?.body)) as Call;
+    try {
+      return Response.json({ jsonrpc: '2.0', id: call.id, result: await chain.answer(call) });
+    } catch (error) {
+      if (!(error instanceof RpcError)) throw error;
+      const { code, message } = error;
+      return Response.json({ jsonrpc: '2.0', id: call.id, error: { code, message } });
+    }
+  };
+  return read(new Connection('http://127.0.0.1:1', { fetch: answer as unknown as FetchFn }), chain);
 }
 
 test('a proof is checked against the ticket and the saved purchase, not against its own values', async () => {
-  await settled(async (connection) => {
+  await settled(async (connection, chain) => {
     const { proof } = await readDrawWithProof(connection, ticket);
     expect(proof).not.toBeNull();
-    // `slot` is when the outcome was read, and the fake chain moves on between two reads.
-    const sameProof = (again: typeof proof) => {
-      expect(again).toEqual({ ...proof!, slot: again!.slot });
-      expect(again!.slot).toBeGreaterThanOrEqual(proof!.slot);
-    };
-    sameProof((await readDrawWithProof(connection, ticket, proof!.purchase)).proof);
+    // A later read sees the outcome at a later slot, and still gives the same bytes.
+    chain.moveTo(deadline + 501);
+    const later = (await readDrawWithProof(connection, ticket, proof!.purchase)).proof!;
+    expect(later.slot).toBeGreaterThan(proof!.slot);
+    expect(later).toEqual({ ...proof!, slot: later.slot });
     // The draw is still readable, so its settlement is recorded and judged without this proof.
     const other = '1'.repeat(64);
     const without = await readDrawWithProof(connection, ticket, other);
     expect(without.data.status).toBe('settled');
     expect(without.proof).toBeNull();
     const options = { closed: false, search: {} };
-    sameProof(await readProof(connection, ticket, { purchase: proof!.purchase }, options));
+    expect(await readProof(connection, ticket, { purchase: proof!.purchase }, options)).toEqual(later);
     await expect(readProof(connection, ticket, { purchase: other }, options)).rejects.toThrow();
     await expect(
       readProof(connection, Keypair.generate().publicKey.toBase58(), { purchase: proof!.purchase }, options),
@@ -141,7 +141,7 @@ test('a search gets behind more failed transactions than it can list', async () 
     },
     { after: (chain) => chain.spam(1_000 * HISTORY_REQUESTS, { err: { InstructionError: [0, 'Custom'] } }) },
   );
-}, 20_000);
+});
 
 test('a search that missed the settlement on an earlier day starts again without a verdict', async () => {
   await settled(
