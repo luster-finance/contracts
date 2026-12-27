@@ -57,17 +57,21 @@ async function settled<T>(
 }
 
 test('a proof is checked against the ticket and the saved purchase, not against its own values', async () => {
-  await settled(async (connection) => {
+  await settled(async (connection, chain) => {
     const { proof } = await readDrawWithProof(connection, ticket);
     expect(proof).not.toBeNull();
-    expect((await readDrawWithProof(connection, ticket, proof!.purchase)).proof).toEqual(proof);
+    // A later read sees the outcome at a later slot, and still gives the same bytes.
+    chain.moveTo(deadline + 501);
+    const later = (await readDrawWithProof(connection, ticket, proof!.purchase)).proof!;
+    expect(later.slot).toBeGreaterThan(proof!.slot);
+    expect(later).toEqual({ ...proof!, slot: later.slot });
     // The draw is still readable, so its settlement is recorded and judged without this proof.
     const other = '1'.repeat(64);
     const without = await readDrawWithProof(connection, ticket, other);
     expect(without.data.status).toBe('settled');
     expect(without.proof).toBeNull();
     const options = { closed: false, search: {} };
-    expect(await readProof(connection, ticket, { purchase: proof!.purchase }, options)).toEqual(proof!);
+    expect(await readProof(connection, ticket, { purchase: proof!.purchase }, options)).toEqual(later);
     await expect(readProof(connection, ticket, { purchase: other }, options)).rejects.toThrow();
     await expect(
       readProof(connection, Keypair.generate().publicKey.toBase58(), { purchase: proof!.purchase }, options),
