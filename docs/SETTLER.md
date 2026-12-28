@@ -291,7 +291,7 @@ QuickNode bills a WebSocket by its size, [15 credits for 0.1 MB](https://www.qui
 
 All Durable Objects of the account share this amount. The feed is open only on days with many unused reservations, and only after the share is spent.
 
-[reservation-budget.test.ts](../settler/reservation-budget.test.ts) runs 24 hours on a model clock, with 250 ms per slot and the limit of 10,000. `SHOW_BUDGET=1 bun test settler/reservation-budget.test.ts` prints the table.
+The tables below record results from the model on December 23, 2026. The 24-hour model used 250 ms per slot and a limit of 10,000 requests. `SHOW_BUDGET=1 bun test settler/reservation-budget.test.ts` prints results for the checked-out version.
 
 | Case | Requests | New purchases stop | Buyers refused | Most slots |
 | --- | --- | --- | --- | --- |
@@ -352,12 +352,12 @@ The same test buys once at 15 different times after the last read, with the shar
 
 "The connection begins" means that the next connection starts shortly before, during or after the purchase.
 
-**What remains:**
+**Operational notes.** The figures from synthetic scenarios below come from the December 23, 2026 model.
 
 - **More than about 55 purchases a day together with many unused reservations.** With 72 purchases, new ones stop after 21.2 hours, until midnight UTC.
 - **A feed that fails all day.** With 48 purchases, new ones stop after 23.2 hours with one buyer who never buys, and after 18.2 hours with ten. If the reservations have pauses as well, it is 16.7 hours, because each restart of the worker reads the chain again. Purchases still settle, after up to 66 slots.
 - **Transfers and logs from others in every slot** together with 48 purchases: new ones stop after 22.7 hours with ten wallets, and after 22.2 hours with 13 reservations at once every 135 seconds.
-- **Logs that arrive long after the account.** Up to two seconds between the two messages change nothing. If the logs of every purchase came five seconds later, after its settlement, they would count as another purchase. With 48 purchases, new ones would then stop after 23.2 hours with 13 reservations at once. The real difference has not been measured.
+- **Additional notifications for the same receipt.** A later log notification can prompt another finalized HTTP read. The settlement job and finalized chain state determine what work remains for that receipt.
 - **A purchase that both the account and the logs leave out,** while the feed stays connected. After 20 MB of logs in a day, only the account is left, so losing its one message is enough. The deadline is 96 slots, or 24 seconds, and the pool is read every 30. In the test, 11 of 15 settled, after up to 93 slots, and 4 were refunded. A refund, and a settlement after 73 slots or more, stops the pool until [an operator resumes it](#automatic-stop-and-resume). This needs a spent share, so it cannot happen in the usual state. Reading every 15 seconds would settle all 15, after up to 65 slots. But it takes 2,880 reads more a day, so with ten wallets and 48 purchases, new ones would stop after 17.7 hours instead of not at all. Until the purchase is found, the pool still answers `reserved`. The program refuses a purchase made with that quote, with `DrawInProgress`, while the first draw is open.
 - **A node that answers over HTTP far behind the feed.** At 15 seconds, a settlement can take more than 72 slots, which stops the pool, even within the share and without any unused reservation. With the feed, it took up to 67 slots. At 20 seconds, all 15 purchases settled, but after up to 91 slots. Further behind, they are refunded, because the deadline is 24 seconds after the purchase.
 - Anyone who uses all 30 reservations of a minute keeps others from getting a quote. This limit does not depend on the requests.
