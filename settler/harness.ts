@@ -7,7 +7,6 @@ import { Response as SocketResponse, WebSocketPair } from 'miniflare';
 import { createTestHarness, type TestHarnessOptions } from 'wrangler';
 import { gachaProgram, poolAddress } from '../client/gacha.mjs';
 import { createFakeChain, recordedPurchase, recordedSeed, type Call } from './fake-chain.ts';
-import { RESERVATION_GRACE } from './guard.ts';
 
 export const pool = poolAddress.toBase58();
 export const genesisHash = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
@@ -167,12 +166,9 @@ export function mockFeed(harness: Awaited<ReturnType<typeof startHarness>>) {
     async reserve(n: number) {
       const now = Date.now();
       const input = reservation(n, now);
-      const firstDay = Math.floor(now / 86_400_000);
-      const lastDay = Math.floor((input.expiresAt + RESERVATION_GRACE) / 86_400);
+      const day = Math.floor(now / 86_400_000);
       const storage = await harness.storage();
-      for (let day = firstDay; day <= lastDay; day++) {
-        await storage.exec(`INSERT OR IGNORE INTO numbers VALUES ('watchReads:${day}', 9000)`);
-      }
+      await storage.exec(`INSERT OR IGNORE INTO numbers VALUES ('watchReads:${day}', 9000)`);
       return harness.call('reserve', input);
     },
     disconnect() {
