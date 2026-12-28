@@ -125,6 +125,7 @@ function start(host: ReturnType<typeof previous>, balance: number) {
       state: () => null,
       pending: () => ({ tickets: new Map(), accountUntil: 0 }),
       acknowledge() {},
+      reconcileAccount: () => undefined,
       lostAt: () => 0,
       distrust() {},
     },

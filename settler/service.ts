@@ -173,7 +173,7 @@ type Ports = {
     /** Whether the settling RPC serves transactions. Without them, every purchase would end as a refund. */
     servesHistory(): Promise<boolean>;
     readPurchase(ticket: string): Promise<PurchaseView>;
-    queueHead(): Promise<string | null>;
+    queueHead(onFinalizedRead?: (slot: number) => void): Promise<string | null>;
     finalizedSlot(): Promise<number>;
     readOutcome(ticket: string): Promise<{ outcome: OutcomeState }>;
     feePayerBalance(): Promise<number>;
@@ -513,7 +513,7 @@ export function createPoolService(ports: Ports) {
     readRequested = false;
     let head: string | null;
     try {
-      head = await chain.queueHead();
+      head = await chain.queueHead(feed.reconcileAccount());
     } catch (error) {
       readRequested ||= requested;
       report({ code: 'queue-unavailable', reason: failureReason(error) });
@@ -536,7 +536,7 @@ export function createPoolService(ports: Ports) {
         } else if (!corroborated.has(head) && missed?.ticket !== head && !tracksReceipt(head))
           missed = { ticket: head, at: now };
       }
-      feed.acknowledge(head, now);
+      feed.acknowledge(head);
     }
     return { head };
   }

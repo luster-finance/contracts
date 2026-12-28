@@ -170,6 +170,7 @@ function fixture(closing?: Closing) {
         state: () => s.feed && { until: s.feed.since + 12_000, ...s.feed },
         pending: () => ({ tickets: s.feedTickets, accountUntil: 0 }),
         acknowledge: (ticket) => void s.feedTickets.delete(ticket),
+        reconcileAccount: () => undefined,
         lostAt: () => s.feedLostAt,
         distrust: () => void (s.feed = null),
       },

@@ -90,7 +90,10 @@ function fixture() {
     settle,
     slot: (slot = ++s.slot) => say({ method: 'slotNotification', params: { result: { slot } } }),
     account: (data: string) =>
-      say({ method: 'accountNotification', params: { result: { value: { data: [data, 'base64'] } } } }),
+      say({
+        method: 'accountNotification',
+        params: { result: { context: { slot: s.slot }, value: { data: [data, 'base64'] } } },
+      }),
     async connected() {
       feed.open();
       await settle();
@@ -365,6 +368,19 @@ test('the pool keeps recent purchase observations after the subscription closes'
   expect(feed.state()).toBeNull();
   expect([...feed.pending().tickets.keys()]).toEqual([PublicKey.default.toBase58()]);
   expect(feed.pending().accountUntil).toBe(s.now + 30_000);
+});
+
+test('a finalized pool read answers the carried account observation', async () => {
+  const { s, feed, account, logs, connected } = fixture();
+  await connected();
+  account(await pool(1, 0));
+  logs(purchased);
+  s.on!.close();
+
+  expect(feed.pending().accountUntil).toBe(s.now + 30_000);
+  feed.reconcileAccount()?.(s.slot);
+  expect(feed.pending().accountUntil).toBe(0);
+  expect([...feed.pending().tickets.keys()]).toEqual([PublicKey.default.toBase58()]);
 });
 
 test('only the program can report a purchase from the pool', () => {

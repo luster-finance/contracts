@@ -566,7 +566,11 @@ test('ticket, status and queue reads follow the finalized accounts', async () =>
       queue: [new PublicKey(fixed.buyer), ticketAddress],
     });
   accounts.set(poolAddress.toBase58(), account(await pool(1)));
-  expect(await chain.queueHead()).toBe(fixed.ticket);
+  const observed: number[] = [];
+  expect(await chain.queueHead((slot) => observed.push(slot))).toBe(fixed.ticket);
+  expect(observed).toEqual([accepted + 3]);
+  expect(connection.getAccountInfoAndContext).toHaveBeenCalledWith(poolAddress, 'finalized');
+  expect(connection.getAccountInfoAndContext).toHaveBeenCalledTimes(1);
   accounts.set(poolAddress.toBase58(), account(await pool(2)));
   expect(await chain.queueHead()).toBeNull();
 });

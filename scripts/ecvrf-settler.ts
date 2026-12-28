@@ -70,7 +70,7 @@ export interface SettlementChain {
   confirmedSlot(): Promise<number>;
   finalizedBlockHeight(): Promise<number>;
   /** The oldest unsettled ticket of the finalized fixed pool. */
-  queueHead(): Promise<string | null>;
+  queueHead(onFinalizedRead?: (slot: number) => void): Promise<string | null>;
   /** Refunded tickets whose principal is still in escrow. A refund removes its ticket from the queue. */
   unclaimedRefunds(): Promise<string[]>;
   /** Null when the finalized ticket no longer needs the transaction. */

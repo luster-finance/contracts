@@ -30,8 +30,10 @@ export type PoolFeed = {
   state(): FeedState;
   /** Recent ticket hints and a pending account observation from a connection that ended. */
   pending(): { tickets: ReadonlyMap<string, number>; accountUntil: number };
-  /** This ticket has a saved job or was found by a finalized queue read that started at `readAt`. */
-  acknowledge(ticket: string, readAt?: number): void;
+  /** This ticket has a saved job or was found by a finalized queue read. */
+  acknowledge(ticket: string): void;
+  /** Match a finalized pool read to the account observation held when the read begins. */
+  reconcileAccount(): ((slot: number) => void) | undefined;
   /** When a working connection was last lost, in milliseconds, or 0. */
   lostAt(): number;
   /** Drop a connection that contradicts the settling RPC. */
@@ -100,8 +102,16 @@ type Message = {
   id?: number;
   result?: unknown;
   method?: string;
-  params?: { result: { slot?: number; value?: unknown } };
+  params?: { result: { slot?: number; context?: { slot?: number }; value?: unknown } };
 };
+
+type AccountObservation = { until: number; slot: number | null };
+
+function mergeAccountObservations(earlier: AccountObservation | null, later: AccountObservation) {
+  if (!earlier) return later;
+  const slot = earlier.slot === null || later.slot === null ? null : Math.max(earlier.slot, later.slot);
+  return { until: Math.max(earlier.until, later.until), slot };
+}
 
 type Connection = {
   socket: FeedSocket | null;
@@ -112,8 +122,7 @@ type Connection = {
   openedAt: number;
   since: number;
   until: number;
-  purchase: boolean;
-  purchaseAt: number;
+  account: AccountObservation | null;
 };
 
 /** A subscription to the pool, so that an unused reservation costs few reads. */
@@ -141,13 +150,13 @@ export function createPoolFeed(ports: {
   let logBytes = 0;
   // Hints belong to the pool, so they can outlive the socket that received them.
   const tickets = new Map<string, number>();
-  let accountUntil = 0;
+  let account: AccountObservation | null = null;
   const logsFit = () => logTraffic.today() < LOG_REQUESTS;
 
   function pending() {
     const now = clock.now();
     for (const [ticket, until] of tickets) if (now >= until) tickets.delete(ticket);
-    return { tickets, accountUntil };
+    return { tickets, accountUntil: account?.until ?? 0 };
   }
 
   function end(socket?: FeedSocket | null) {
@@ -161,7 +170,9 @@ export function createPoolFeed(ports: {
   function drop() {
     const connection = current;
     current = null;
-    if (connection?.purchase) accountUntil = Math.max(accountUntil, connection.purchaseAt + PURCHASE_LAG_MS);
+    const observed = connection?.account;
+    if (observed)
+      account = mergeAccountObservations(account && account.until > clock.now() ? account : null, observed);
     end(connection?.socket);
   }
 
@@ -184,7 +195,7 @@ export function createPoolFeed(ports: {
         if (current !== connection) return;
         if (clock.now() - wantedAt > KEPT_MS) {
           drop();
-          if (pending().tickets.size || accountUntil > clock.now()) onChange();
+          if (pending().tickets.size || (account?.until ?? 0) > clock.now()) onChange();
           return;
         }
         if (clock.now() - connection.heardAt <= SILENCE_MS) return listenFor(connection);
@@ -213,11 +224,16 @@ export function createPoolFeed(ports: {
       connection.slot = slot;
       connection.heardAt = clock.now();
     } else if (method === 'accountNotification') {
-      const before = connection.purchase;
-      connection.purchase = hasPurchase((params!.result.value as { data: [string, string] }).data[0]);
-      if (connection.purchase && !before) {
-        connection.purchaseAt = clock.now();
-        connection.until = connection.purchaseAt + PURCHASE_LAG_MS;
+      const { context, value } = params!.result;
+      const before = connection.account;
+      const purchase = hasPurchase((value as { data: [string, string] }).data[0]);
+      const at = context?.slot;
+      const slot = typeof at === 'number' && Number.isSafeInteger(at) && at >= 0 ? at : null;
+      connection.account = purchase
+        ? mergeAccountObservations(before, { until: before?.until ?? clock.now() + PURCHASE_LAG_MS, slot })
+        : null;
+      if (!before && connection.account) {
+        connection.until = connection.account.until;
         onChange();
       }
     } else if (method === 'logsNotification') {
@@ -291,8 +307,7 @@ export function createPoolFeed(ports: {
         openedAt: 0,
         since: 0,
         until: 0,
-        purchase: false,
-        purchaseAt: 0,
+        account: null,
       };
       listenFor(current);
       void start(current);
@@ -300,14 +315,21 @@ export function createPoolFeed(ports: {
     state() {
       if (current && clock.now() - current.heardAt > SILENCE_MS) lose('silent');
       if (!current?.openedAt) return null;
-      const { since, until, purchase } = current;
-      return { since, until, purchase };
+      const { since, until, account } = current;
+      return { since, until, purchase: account !== null };
     },
     pending,
-    acknowledge(ticket, readAt) {
+    acknowledge(ticket) {
       tickets.delete(ticket);
-      // The queue was nonempty in both observations. Keep account news newer than the read.
-      if (readAt !== undefined && readAt >= accountUntil - PURCHASE_LAG_MS) accountUntil = 0;
+    },
+    reconcileAccount() {
+      const observed = account;
+      if (!observed || observed.slot === null || clock.now() >= observed.until) return;
+      const { slot } = observed;
+      return (finalizedSlot) => {
+        if (account === observed && Number.isSafeInteger(finalizedSlot) && finalizedSlot >= slot)
+          account = null;
+      };
     },
     lostAt: () => lostAt,
     distrust() {

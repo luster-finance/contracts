@@ -483,11 +483,15 @@ export function connectEcvrfChain(options: Options): RelayerChain {
     finalizedSlot: () => rpc(connection.getSlot('finalized')),
     finalizedBlockHeight: () => rpc(connection.getBlockHeight('finalized')),
 
-    async queueHead() {
-      const account = await rpc(connection.getAccountInfo(poolAddress, 'finalized'));
+    async queueHead(onFinalizedRead) {
+      const { context, value: account } = await rpc(
+        connection.getAccountInfoAndContext(poolAddress, 'finalized'),
+      );
       if (!account?.owner.equals(gachaProgram)) throw new RpcFailure('format');
       const pool = coder.decode('pool', account.data);
-      return pool.queue[pool.settled]?.toBase58() ?? null;
+      const head = pool.queue[pool.settled]?.toBase58() ?? null;
+      onFinalizedRead?.(context.slot);
+      return head;
     },
 
     unclaimedWins: () => fixedTickets([0, 1]),
