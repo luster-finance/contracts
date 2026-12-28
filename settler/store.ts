@@ -639,6 +639,7 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
 
     /** Pending tickets without a job, because they are unsupported or could not be read. */
     unsaved: () => all<{ ticket: string }>('SELECT ticket FROM unsaved').map(({ ticket }) => ticket),
+    hasUnsaved: (ticket: string) => all('SELECT 1 FROM unsaved WHERE ticket = ?', ticket).length > 0,
     unsavedSlot: (ticket: string) =>
       all<{ slot: number }>('SELECT slot FROM unsaved WHERE ticket = ?', ticket)[0]?.slot ?? 0,
     addUnsaved(ticket: string, slot: number) {

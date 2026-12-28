@@ -1757,11 +1757,13 @@ test('a purchase that only the logs name does not end the feed', async () => {
   expect(s.feed).not.toBeNull();
 });
 
-test('saved jobs answer their own receipt hints', async () => {
-  const { s, service, save } = await saving();
+test('durably tracked purchases answer their own receipt hints', async () => {
+  const { s, service, save, store } = await saving();
   s.feed = { since: 1, purchase: false };
   await save('finished', { outcome: 'settled', finished: true });
+  store.addUnsaved('tracked', accepted);
   s.feedTickets.set('finished', s.now + 30_000);
+  s.feedTickets.set('tracked', s.now + 30_000);
   const next = s.alarm;
 
   await service.notifyPurchase();
@@ -1772,6 +1774,21 @@ test('saved jobs answer their own receipt hints', async () => {
   await service.notifyPurchase();
   expect([...s.feedTickets.keys()]).toEqual(['open']);
   expect(s.alarm).toBe(s.now);
+});
+
+test('a finalized receipt can pass to its own tracking record', async () => {
+  const { s, store, wake } = await saving();
+  s.feed = { since: 1, purchase: true };
+  s.feedTickets.set('head', s.now + 30_000);
+  s.feedTickets.set('other', s.now + 30_000);
+  s.head = 'head';
+  s.progress.set('head', { status: 'waiting', for: 'finality' });
+
+  await wake();
+  expect(s.heads.at(-1)).toBe('head');
+  expect(store.hasUnsaved('head')).toBe(true);
+  expect(store.hasUnsaved('other')).toBe(false);
+  expect([...s.feedTickets.keys()]).toEqual(['other']);
 });
 
 test('scheduled pool checks can find a purchase without a subscription', async () => {
