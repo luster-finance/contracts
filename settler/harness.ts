@@ -2,6 +2,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Keypair } from '@solana/web3.js';
 import bs58 from 'bs58';
+// Wrangler uses Miniflare's response type to carry the WebSocket into workerd.
+import { Response as SocketResponse, WebSocketPair } from 'miniflare';
 import { createTestHarness, type TestHarnessOptions } from 'wrangler';
 import { gachaProgram, poolAddress } from '../client/gacha.mjs';
 import { createFakeChain, recordedPurchase, recordedSeed, type Call } from './fake-chain.ts';
@@ -124,6 +126,62 @@ export async function startHarness(changes: Record<string, string> = {}) {
   };
 }
 type R2Like = Parameters<typeof import('./checks.ts').recordPublisher>[0];
+
+export function mockFeed(harness: Awaited<ReturnType<typeof startHarness>>) {
+  const upgrades: { url: string; token: string | null; subscriptions: string[] }[] = [];
+  let socket: { send(message: string): void; close(): void } | null = null;
+  let slot = 0;
+  harness.onUpgrade((request) => {
+    const subscriptions: string[] = [];
+    upgrades.push({ url: request.url, token: request.headers.get('x-token'), subscriptions });
+    const [client, server] = Object.values(new WebSocketPair());
+    server.accept();
+    server.addEventListener('message', ({ data }) => {
+      const { id, method } = JSON.parse(String(data)) as { id: number; method: string };
+      subscriptions.push(method);
+      server.send(JSON.stringify({ jsonrpc: '2.0', id, result: id }));
+    });
+    server.addEventListener('close', () => {
+      if (socket === server) socket = null;
+    });
+    socket = server;
+    return new SocketResponse(null, { status: 101, webSocket: client }) as unknown as Response;
+  });
+
+  function connected() {
+    if (!socket) throw new Error('The feed is disconnected');
+    return socket;
+  }
+  function notify(method: string, result: object) {
+    connected().send(JSON.stringify({ jsonrpc: '2.0', method, params: { result } }));
+  }
+  const ticking = setInterval(() => {
+    if (socket) notify('slotNotification', { slot: ++slot });
+  }, 250);
+  return {
+    upgrades,
+    async useForReservations() {
+      const day = Math.floor(Date.now() / 86_400_000);
+      await (
+        await harness.storage()
+      ).exec(`INSERT INTO numbers VALUES ('watchReads:${day}', 9000), ('watchReads:${day + 1}', 9000)`);
+    },
+    disconnect() {
+      const previous = connected();
+      socket = null;
+      previous.close();
+    },
+    stop: () => clearInterval(ticking),
+    logs: (logs: string[]) => notify('logsNotification', { value: { err: null, logs } }),
+    account(queue: number, settled: number) {
+      // The subscription requests the slice from the settled count through the queue length.
+      const data = Buffer.alloc(53);
+      data[0] = settled;
+      data.writeUInt32LE(queue, data.length - 4);
+      notify('accountNotification', { value: { data: [data.toString('base64'), 'base64'] } });
+    },
+  };
+}
 
 export const reservation = (n: number) => ({
   pool,

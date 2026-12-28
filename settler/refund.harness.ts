@@ -3,26 +3,42 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { recordedPurchase } from './fake-chain.ts';
 import { REQUESTS_PER_PURCHASE } from './guard.ts';
-import { pool, reservation, startHarness, until } from './harness.ts';
+import { mockFeed, pool, reservation, startHarness, until } from './harness.ts';
 
 const { ticket, buyer, accepted, deadline } = recordedPurchase;
 const harness = await startHarness();
 const { chain, call, calls } = harness;
+const feed = mockFeed(harness);
 before(async () => {
-  await harness.listen();
   await harness.deploy({ REFUND_DRILL: `1:${buyer}` });
+  await harness.listen();
+  await feed.useForReservations();
 });
-after(() => harness.close());
+after(async () => {
+  feed.stop();
+  await harness.close();
+});
 
 test('the drill refunds and claims in two transactions without a settlement', async () => {
   assert.equal((await call('reserve', reservation(1))).state, 'reserved');
+  assert.ok(await until(() => harness.logged().includes('feed-open'), 10_000), 'the feed opens');
   calls.length = 0;
   chain.purchase();
+  assert.ok(await until(() => chain.slot() >= accepted + 2, 5_000));
+  feed.account(1, 0);
   assert.ok(await until(() => harness.logged().includes('refund-drill'), 15_000), 'the drill starts');
   assert.deepEqual(chain.sent, []);
   // The first eight seconds are real. The rest of the deadline is skipped and accounted for below.
   await until(() => chain.slot() >= accepted + 32, 10_000);
   chain.moveTo(deadline - 2);
+  assert.ok(
+    await until(() => {
+      const state = chain.state();
+      return state?.state === 'Refunded' && chain.slot() >= state.slot + 2;
+    }, 15_000),
+    'the refund is finalized',
+  );
+  feed.account(0, 0);
   assert.ok(await until(() => chain.state()?.claimed === true, 25_000), 'the principal is claimed');
   assert.deepEqual(
     chain.sent.map(({ purpose }) => purpose),
