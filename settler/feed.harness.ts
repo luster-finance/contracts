@@ -6,6 +6,7 @@ import { PublicKey } from '@solana/web3.js';
 import { gachaProgram, poolAddress } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json' with { type: 'json' };
 import { recordedPurchase } from './fake-chain.ts';
+import { WATCHED_GAP_MS } from './guard.ts';
 import { mockFeed, pool, startHarness, until } from './harness.ts';
 
 const harness = await startHarness();
@@ -73,12 +74,26 @@ test('the feed reconnects after a temporary disconnect', async () => {
   assert.deepEqual(feed.upgrades[1].subscriptions, subscriptions);
 });
 
-test('a purchase from the reconnected feed settles in time', async () => {
-  await sleep(15_000);
+test('a purchase from the reconnected feed settles in time', { timeout: 75_000 }, async () => {
+  const idleAfter = Date.now() + 15_000;
+  assert.ok(
+    await until(() => {
+      const [previous, latest] = poolReads.slice(-2);
+      return latest >= idleAfter && latest - previous >= WATCHED_GAP_MS - 1_000;
+    }, 50_000),
+    'an idle read completes after a full polling interval',
+  );
+  const idleRead = poolReads.at(-1)!;
+  const reads = poolReads.length;
   chain.purchase();
   assert.ok(await until(() => chain.slot() >= recordedPurchase.accepted + 2, 5_000));
+  assert.equal(poolReads.length, reads, 'the pool is still idle before the purchase notification');
   feed.logs(purchaseLogs());
-  assert.ok(await until(() => chain.state()?.state === 'Won', 15_000), 'the purchase settles');
+  const notificationWindow = idleRead + WATCHED_GAP_MS / 2 - Date.now();
+  assert.ok(
+    await until(() => poolReads.length > reads && chain.state()?.state === 'Won', notificationWindow),
+    'the purchase notification settles the purchase before the next idle read',
+  );
   feed.account(1, 1);
   const slots = chain.state()!.settledAt - recordedPurchase.accepted;
   console.log(`slots from the purchase to its settlement: ${slots}`);

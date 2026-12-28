@@ -168,7 +168,14 @@ export function mockFeed(harness: Awaited<ReturnType<typeof startHarness>>) {
       const input = reservation(n, now);
       const day = Math.floor(now / 86_400_000);
       const storage = await harness.storage();
-      await storage.exec(`INSERT OR IGNORE INTO numbers VALUES ('watchReads:${day}', 9000)`);
+      // Keep the feed fixture in the same read budget across midnight. Daily cleanup can still remove past days.
+      await storage.exec(`
+        DROP TRIGGER IF EXISTS keep_feed_budget;
+        CREATE TRIGGER keep_feed_budget BEFORE DELETE ON numbers
+          WHEN OLD.name = 'watchReads:${day + 1}'
+          BEGIN SELECT RAISE(IGNORE); END;
+        INSERT OR IGNORE INTO numbers VALUES ('watchReads:${day}', 9000), ('watchReads:${day + 1}', 9000);
+      `);
       return harness.call('reserve', input);
     },
     disconnect() {
