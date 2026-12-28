@@ -1757,6 +1757,23 @@ test('a purchase that only the logs name does not end the feed', async () => {
   expect(s.feed).not.toBeNull();
 });
 
+test('saved jobs answer their own receipt hints', async () => {
+  const { s, service, save } = await saving();
+  s.feed = { since: 1, purchase: false };
+  await save('finished', { outcome: 'settled', finished: true });
+  s.feedTickets.set('finished', s.now + 30_000);
+  const next = s.alarm;
+
+  await service.notifyPurchase();
+  expect(s.feedTickets.size).toBe(0);
+  expect(s.alarm).toBe(next);
+
+  s.feedTickets.set('open', s.now + 30_000);
+  await service.notifyPurchase();
+  expect([...s.feedTickets.keys()]).toEqual(['open']);
+  expect(s.alarm).toBe(s.now);
+});
+
 test('scheduled pool checks can find a purchase without a subscription', async () => {
   const { s, wake } = await saving();
   s.head = 'ticket';
@@ -1777,6 +1794,20 @@ test('an accepted purchase gets a pass every three seconds, also while the feed 
   expect(s.alarm! - s.now).toBe(3_000);
 });
 
+test('a settlement pass reuses the finalized read that checks the subscription', async () => {
+  const { s, save, wake } = await saving();
+  await save('ticket');
+  s.feed = { since: 1, purchase: true };
+  s.feedTickets.set('ticket', s.now + 30_000);
+  s.head = 'ticket';
+  const { head } = s.reads;
+
+  await wake();
+  expect(s.reads.head).toBe(head + 1);
+  expect(s.heads.at(-1)).toBe('ticket');
+  expect(s.feedTickets.size).toBe(0);
+});
+
 test('a purchase that was found but not saved is read again with the next pass', async () => {
   for (const feed of [null, { since: 1, purchase: false }, { since: start * 1_000, purchase: true }]) {
     const { s, save, wake } = await saving();
@@ -1794,7 +1825,7 @@ test('a purchase that was found but not saved is read again with the next pass',
     expect(s.reads.head).toBe(head + 2);
     await save('ticket');
     await wake();
-    expect(s.reads.head).toBe(head + 2);
+    expect(s.reads.head).toBe(head + 3);
   }
 });
 

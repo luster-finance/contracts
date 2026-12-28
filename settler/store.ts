@@ -551,6 +551,7 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
     number: (name: Named) => read(name),
     setNumber: (name: Named, value: number) => write(name, value),
 
+    hasJob: (ticket: string) => all('SELECT 1 FROM jobs WHERE ticket = ?', ticket).length > 0,
     countUnfinished: () =>
       all<{ n: number }>(
         `SELECT (SELECT count(*) FROM jobs WHERE ${unfinished}) + (SELECT count(*) FROM unsaved) AS n`,

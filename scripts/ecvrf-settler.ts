@@ -373,15 +373,16 @@ export function createEcvrfSettler({
 
     /**
      * Advance the queue head and every saved ticket. One ticket cannot stop another. A caller that has just
-     * read the head passes it, so that a second read cannot lose it.
+     * read the head passes it, including null for an empty queue or an unavailable read.
      */
     async advanceAll(known?: string | null) {
       const head =
-        known ??
-        (await chain.queueHead().catch((error) => {
-          report({ code: 'queue-unavailable', reason: failureReason(error) });
-          return null;
-        }));
+        known === undefined
+          ? await chain.queueHead().catch((error) => {
+              report({ code: 'queue-unavailable', reason: failureReason(error) });
+              return null;
+            })
+          : known;
       const tickets = new Set([...(head ? [head] : []), ...(await store.unfinished())]);
       return new Map(
         await Promise.all([...tickets].map(async (ticket) => [ticket, await advance(ticket)] as const)),

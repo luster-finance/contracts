@@ -30,8 +30,8 @@ export type PoolFeed = {
   state(): FeedState;
   /** Recent ticket hints and a pending account observation from a connection that ended. */
   pending(): { tickets: ReadonlyMap<string, number>; accountUntil: number };
-  /** A finalized HTTP read found this ticket. Leave other tickets for a later read. */
-  acknowledge(ticket: string): void;
+  /** This ticket has a saved job or was found by a finalized queue read that started at `readAt`. */
+  acknowledge(ticket: string, readAt?: number): void;
   /** When a working connection was last lost, in milliseconds, or 0. */
   lostAt(): number;
   /** Drop a connection that contradicts the settling RPC. */
@@ -113,6 +113,7 @@ type Connection = {
   since: number;
   until: number;
   purchase: boolean;
+  purchaseAt: number;
 };
 
 /** A subscription to the pool, so that an unused reservation costs few reads. */
@@ -160,7 +161,7 @@ export function createPoolFeed(ports: {
   function drop() {
     const connection = current;
     current = null;
-    if (connection?.purchase) accountUntil = Math.max(accountUntil, connection.until);
+    if (connection?.purchase) accountUntil = Math.max(accountUntil, connection.purchaseAt + PURCHASE_LAG_MS);
     end(connection?.socket);
   }
 
@@ -215,7 +216,8 @@ export function createPoolFeed(ports: {
       const before = connection.purchase;
       connection.purchase = hasPurchase((params!.result.value as { data: [string, string] }).data[0]);
       if (connection.purchase && !before) {
-        connection.until = clock.now() + PURCHASE_LAG_MS;
+        connection.purchaseAt = clock.now();
+        connection.until = connection.purchaseAt + PURCHASE_LAG_MS;
         onChange();
       }
     } else if (method === 'logsNotification') {
@@ -290,6 +292,7 @@ export function createPoolFeed(ports: {
         since: 0,
         until: 0,
         purchase: false,
+        purchaseAt: 0,
       };
       listenFor(current);
       void start(current);
@@ -301,8 +304,10 @@ export function createPoolFeed(ports: {
       return { since, until, purchase };
     },
     pending,
-    acknowledge(ticket) {
+    acknowledge(ticket, readAt) {
       tickets.delete(ticket);
+      // The queue was nonempty in both observations. Keep account news newer than the read.
+      if (readAt !== undefined && readAt >= accountUntil - PURCHASE_LAG_MS) accountUntil = 0;
     },
     lostAt: () => lostAt,
     distrust() {

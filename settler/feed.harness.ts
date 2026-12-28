@@ -110,8 +110,8 @@ test('a repeated purchase notification leaves the completed settlement unchanged
   assert.ok(await until(() => Date.now() - (poolReads.at(-1) ?? 0) < 1_000, 40_000));
   const first = poolReads.length;
   feed.logs(purchaseLogs());
-  // The idle feed polls every 30 seconds. A second reply in this window proves the first pass finished.
-  assert.ok(await until(() => poolReads.length >= first + 2, 10_000), 'the replay was checked');
+  // The saved job covers this receipt. Wait for the next regular reconciliation.
+  assert.ok(await until(() => poolReads.length > first, WATCHED_GAP_MS + 12_000), 'the pool was checked');
   assert.deepEqual(
     chain.sent.map(({ purpose }) => purpose),
     sent,

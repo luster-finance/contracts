@@ -229,7 +229,7 @@ export function createPoolService(ports: Ports) {
   let judgeAgainAt = 0;
   let fullMinute = 0;
   let warned: number | null = null;
-  /** When the pool was last read for unused reservations alone. */
+  /** When the last successful pool read began. */
   let poolReadAt = 0;
   let denials = 0;
   let checkedOpening = 0;
@@ -396,8 +396,9 @@ export function createPoolService(ports: Ports) {
         await applyConfig();
         checkFeed();
         found = null;
-        let head: string | null = null;
-        if (!accepted()) {
+        let head: string | null;
+        const following = accepted();
+        if (!following) {
           found = await findPurchase();
           head = found === 'unsure' ? null : found.head;
           if (!head) {
@@ -406,11 +407,11 @@ export function createPoolService(ports: Ports) {
             return found === 'unsure' && clock.now() < store.number('watchUntil') + LAST_PURCHASE_MS;
           }
           found = null;
-        }
+        } else head = (await readQueue())?.head ?? null;
         const progress = await settler.advanceAll(head);
         await trackUnsaved(progress);
         // Nothing follows this purchase yet, so the next pass has to find it again.
-        if (head && !accepted()) poolReadAt = 0;
+        if (!following && head && !accepted()) poolReadAt = 0;
         await judge();
         flushState();
         // A record that cannot be published yet waits for the slow interval. A stopped settlement still
@@ -460,9 +461,15 @@ export function createPoolService(ports: Ports) {
   const checkingOpening = (seen: FeedState, readAt: number) =>
     seen !== null && seen.since !== checkedOpening && readAt < seen.since + LAG_MS;
 
+  function acknowledgeSavedHint(ticket: string) {
+    if (missed?.ticket === ticket && feed.pending().tickets.has(ticket)) missed = null;
+    feed.acknowledge(ticket);
+  }
+
   /** Whether a read at this time could still miss something reported by the feed. */
   function hasNews(seen: FeedState, readAt: number) {
     const { tickets, accountUntil } = feed.pending();
+    for (const ticket of tickets.keys()) if (store.hasJob(ticket)) acknowledgeSavedHint(ticket);
     return (
       readRequested ||
       seen?.purchase ||
@@ -490,6 +497,13 @@ export function createPoolService(ports: Ports) {
     }
     if (reserved && now - poolReadAt < watchGap()) return 'unsure';
     store.countWatchRead(day);
+    const read = await readQueue();
+    return !read || (!read.head && hasNews(feed.state(), poolReadAt)) ? 'unsure' : read;
+  }
+
+  /** Use the same finalized observation to check the feed whether or not there are saved jobs. */
+  async function readQueue() {
+    const now = clock.now();
     const requested = readRequested;
     readRequested = false;
     let head: string | null;
@@ -498,19 +512,22 @@ export function createPoolService(ports: Ports) {
     } catch (error) {
       readRequested ||= requested;
       report({ code: 'queue-unavailable', reason: failureReason(error) });
-      return 'unsure';
+      return null;
     }
     poolReadAt = now;
     const seen = feed.state();
     denials = seen?.purchase && !head && now >= seen.until ? denials + 1 : 0;
     if (denials >= FEED_DENIALS) feed.distrust();
-    if (!head && hasNews(feed.state(), now)) return 'unsure';
     if (head) {
-      if (feed.pending().tickets.has(head) || seen?.purchase || checkingOpening(seen, now)) {
-        if (seen) checkedOpening = seen.since;
-        if (missed?.ticket === head) missed = null;
-      } else if (seen && missed?.ticket !== head) missed = { ticket: head, at: now };
-      feed.acknowledge(head);
+      const hinted = feed.pending().tickets.has(head);
+      if (hinted && missed?.ticket === head) missed = null;
+      if (seen && now >= seen.since) {
+        if (hinted || seen.purchase || checkingOpening(seen, now)) {
+          checkedOpening = seen.since;
+          if (missed?.ticket === head) missed = null;
+        } else if (missed?.ticket !== head && !store.hasJob(head)) missed = { ticket: head, at: now };
+      }
+      feed.acknowledge(head, now);
     }
     return { head };
   }
@@ -536,9 +553,8 @@ export function createPoolService(ports: Ports) {
   async function trackUnsaved(progress: ReadonlyMap<string, SettlementProgress>) {
     try {
       for (const [ticket, state] of progress) {
-        if (await store.settlement.load(ticket)) {
-          if (missed?.ticket === ticket && feed.pending().tickets.has(ticket)) missed = null;
-          feed.acknowledge(ticket);
+        if (store.hasJob(ticket)) {
+          acknowledgeSavedHint(ticket);
           store.dropUnsaved(ticket);
         } else if (!store.unsaved().includes(ticket))
           store.addUnsaved(
@@ -1099,6 +1115,8 @@ export function createPoolService(ports: Ports) {
   return {
     ...api,
     notifyPurchase() {
+      const seen = feed.state();
+      if (seen && !hasNews(seen, poolReadAt)) return Promise.resolve();
       readRequested = true;
       return settlementAlarm.set(clock.now());
     },
