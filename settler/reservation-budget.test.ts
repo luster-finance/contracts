@@ -65,6 +65,14 @@ type Feed =
   | 'silent'
   /** Somebody writes to the pool's account in every slot, and names it in 20 KB of logs a second. */
   | 'noisy';
+type PoolRead = {
+  at: number;
+  worker: number;
+  subscribed: boolean;
+  reservations: { request_id: string; expires_at: number }[];
+  watchReads: number;
+  previousWatchReads: number;
+};
 type Plan = {
   /** Seconds between two reservations that nobody uses. */
   unusedEvery?: number;
@@ -100,6 +108,7 @@ type Plan = {
   returnsLostUntil?: number;
   /** Hours after which nobody reserves or buys. */
   quietAfter?: number;
+  observePoolRead?: (read: PoolRead) => void;
 };
 
 /** The size of real messages, because the provider bills it. */
@@ -184,6 +193,7 @@ async function run({
   behind = 0,
   accountLate = 0,
   logsLate = 0,
+  observePoolRead,
 }: Plan) {
   const begin = start + from;
   const end = begin + hours * 3_600_000;
@@ -191,13 +201,15 @@ async function run({
   let alarm: number | null = null;
   let lastEvent = begin;
   let sent = 0;
+  let worker = 0;
   const events: { at: number; code: string }[] = [];
   const admitted: number[] = [];
   const competingPurchases = new Set<string>();
   const pending: Promise<void>[] = [];
   const tickets: Ticket[] = [];
   const statuses = new Map<string, { slot: number; error: null }>();
-  const store = createPoolStore(openSqliteHost(), { mode: returns ? 'all' : 'off' });
+  const storage = openSqliteHost();
+  const store = createPoolStore(storage, { mode: returns ? 'all' : 'off' });
   const countTraffic = (requests = 1) => {
     for (let i = 0; i < requests; i++) store.countRequest('settle', utcDay(now));
   };
@@ -264,6 +276,16 @@ async function run({
     finalizedBlockHeight: async () => finalized(),
     async queueHead() {
       if (!store.countUnfinished()) count();
+      observePoolRead?.({
+        at: now,
+        worker,
+        subscribed: socket !== null,
+        reservations: storage.sql
+          .exec('SELECT request_id, expires_at FROM reservations')
+          .toArray() as PoolRead['reservations'],
+        watchReads: store.watchReads(utcDay(now)),
+        previousWatchReads: store.watchReads(utcDay(now) - 1),
+      });
       return headAt(finalized() - behind);
     },
     async unclaimedRefunds() {
@@ -457,6 +479,7 @@ async function run({
 
   const clock = { now: () => now };
   const boot = () => {
+    worker++;
     const winner = winnerCalls();
     const settler = createEcvrfSettler({
       store: store.settlement,
@@ -954,6 +977,57 @@ const losses: Record<string, [plan: Plan, slots: number]> = {
 const show = (name: string, { settled, refunds, slots }: Awaited<ReturnType<typeof buyOnce>>) => {
   if (process.env.SHOW_BUDGET) console.log(`| ${[name, settled, refunds, slots ?? '-'].join(' | ')} |`);
 };
+
+test.each([DAY - 60_000, DAY])('the feed settles a purchase near midnight UTC at offset %d', async (from) => {
+  const result = await run({ ...ONE, from, hours: 1 / 60, buyAt: 28 });
+  expect(result.connections).toBe(1);
+  expect(result.codes).toContain('feed-open');
+  expect(result).toMatchObject({ accepted: 1, open: 0, refunds: 0 });
+  expect(result.slots).not.toBeNull();
+  expect(result.slots!).toBeLessThanOrEqual(19);
+});
+
+test('an open reservation resumes regular pool reads at midnight UTC', async () => {
+  const midnight = start + DAY;
+  const from = DAY - 60_000;
+  const purchaseAt = 80;
+  const reads: PoolRead[] = [];
+  const result = await run({
+    ...ONE,
+    from,
+    hours: 100 / 3_600,
+    buyAt: purchaseAt,
+    observePoolRead: (read) => reads.push(read),
+  });
+
+  const before = reads.filter(({ at, subscribed }) => at < midnight && subscribed);
+  const purchaseTime = start + from + purchaseAt * 1_000;
+  const after = reads.filter(({ at }) => at >= midnight && at < purchaseTime);
+  const [lastBefore, earlier] = before.toReversed();
+  expect(lastBefore.at - earlier.at).toBe(30_000);
+  expect(lastBefore.watchReads).toBeGreaterThan(4_000);
+  expect(after.length).toBeGreaterThan(3);
+  const [firstAfter] = after;
+  expect(firstAfter.watchReads).toBe(1);
+  expect(firstAfter.previousWatchReads).toBe(0);
+  expect(after.slice(1).map(({ at }, i) => at - after[i].at)).toEqual(Array(after.length - 1).fill(3_000));
+
+  const reservation = {
+    request_id: '1'.padStart(32, '0'),
+    expires_at: (start + from) / 1_000 + 90,
+  };
+  for (const read of [lastBefore, ...after]) {
+    expect(read).toMatchObject({ worker: lastBefore.worker, subscribed: true, reservations: [reservation] });
+  }
+  expect(result).toMatchObject({
+    connections: 1,
+    accepted: 1,
+    slots: expect.any(Number),
+    open: 0,
+    refunds: 0,
+  });
+});
+
 test.each(Object.keys(losses))(
   'a purchase is settled although it meets a loss: %s',
   async (name) => {

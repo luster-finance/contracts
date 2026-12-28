@@ -30,8 +30,8 @@ export async function testLogs(configured: string, sentTo: string, header: strin
       if (mode === 'redirect')
         return new Response(null, { status: 307, headers: { location: `https://elsewhere.example/${key}` } });
     });
-    await harness.listen();
     await harness.deploy({ CHECK_RPC_URLS: '', RPC_NAMES: 'settle' }, { SOLANA_RPC_URLS: configured });
+    await harness.listen();
   });
   after(() => harness.close());
 

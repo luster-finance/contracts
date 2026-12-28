@@ -1,33 +1,62 @@
 // A refund drill from its reservation to the claimed refund, the stop and the public record.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { recordedPurchase } from './fake-chain.ts';
 import { REQUESTS_PER_PURCHASE } from './guard.ts';
-import { pool, reservation, startHarness, until } from './harness.ts';
+import { mockFeed, pool, startHarness, until } from './harness.ts';
 
 const { ticket, buyer, accepted, deadline } = recordedPurchase;
 const harness = await startHarness();
-const { chain, call, calls } = harness;
+const { chain, call, calls, poolReads } = harness;
+const feed = mockFeed(harness);
 before(async () => {
-  await harness.listen();
   await harness.deploy({ REFUND_DRILL: `1:${buyer}` });
+  await harness.listen();
 });
-after(() => harness.close());
+after(async () => {
+  feed.stop();
+  await harness.close();
+});
 
 test('the drill refunds and claims in two transactions without a settlement', async () => {
-  assert.equal((await call('reserve', reservation(1))).state, 'reserved');
+  assert.equal((await feed.reserve(1)).state, 'reserved');
+  assert.ok(await until(() => harness.logged().includes('feed-open'), 10_000), 'the feed opens');
   calls.length = 0;
   chain.purchase();
+  assert.ok(await until(() => chain.slot() >= accepted + 2, 5_000));
+  feed.account(1, 0);
   assert.ok(await until(() => harness.logged().includes('refund-drill'), 15_000), 'the drill starts');
   assert.deepEqual(chain.sent, []);
   // The first eight seconds are real. The rest of the deadline is skipped and accounted for below.
   await until(() => chain.slot() >= accepted + 32, 10_000);
   chain.moveTo(deadline - 2);
+  assert.ok(
+    await until(() => {
+      const state = chain.state();
+      return state?.state === 'Refunded' && chain.slot() >= state.slot + 2;
+    }, 15_000),
+    'the refund is finalized',
+  );
   assert.ok(await until(() => chain.state()?.claimed === true, 25_000), 'the principal is claimed');
   assert.deepEqual(
     chain.sent.map(({ purpose }) => purpose),
     ['refund', 'claim'],
   );
+});
+
+test('the refund notification restores idle pool polling', async () => {
+  const window = 10_000;
+  const beforeNotification = poolReads.length;
+  assert.ok(
+    await until(() => poolReads.length >= beforeNotification + 2, window),
+    'polling still follows the purchase',
+  );
+  const atDelivery = poolReads.length;
+  feed.account(0, 0);
+  await sleep(window);
+  assert.equal(poolReads.length, atDelivery, 'the refund notification ends the fast polling');
+  assert.ok(!harness.logged().includes('feed-lost'), 'the feed remains connected');
 });
 
 test('the refund stops the pool and its record names the drill', async () => {
