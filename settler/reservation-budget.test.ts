@@ -954,6 +954,16 @@ const losses: Record<string, [plan: Plan, slots: number]> = {
 const show = (name: string, { settled, refunds, slots }: Awaited<ReturnType<typeof buyOnce>>) => {
   if (process.env.SHOW_BUDGET) console.log(`| ${[name, settled, refunds, slots ?? '-'].join(' | ')} |`);
 };
+
+test.each([DAY - 60_000, DAY])('the feed settles a purchase near midnight UTC at offset %d', async (from) => {
+  const result = await run({ ...ONE, from, hours: 1 / 60, buyAt: 28 });
+  expect(result.connections).toBe(1);
+  expect(result.codes).toContain('feed-open');
+  expect(result).toMatchObject({ accepted: 1, open: 0, refunds: 0 });
+  expect(result.slots).not.toBeNull();
+  expect(result.slots!).toBeLessThanOrEqual(19);
+});
+
 test.each(Object.keys(losses))(
   'a purchase is settled although it meets a loss: %s',
   async (name) => {

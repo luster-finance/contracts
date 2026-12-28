@@ -7,6 +7,7 @@ import { Response as SocketResponse, WebSocketPair } from 'miniflare';
 import { createTestHarness, type TestHarnessOptions } from 'wrangler';
 import { gachaProgram, poolAddress } from '../client/gacha.mjs';
 import { createFakeChain, recordedPurchase, recordedSeed, type Call } from './fake-chain.ts';
+import { RESERVATION_GRACE } from './guard.ts';
 
 export const pool = poolAddress.toBase58();
 export const genesisHash = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
@@ -38,6 +39,7 @@ type Intercept = (request: Request, call: Call) => Promise<Response | void> | Re
 export async function startHarness(changes: Record<string, string> = {}) {
   const chain = await createFakeChain(genesisHash);
   const calls: { host: string; method: string }[] = [];
+  const poolReads: number[] = [];
   let intercept: Intercept = () => {};
   let webFails: (() => Response) | null = null;
   let upgrade: (request: Request) => Response = () => new Response('', { status: 404 });
@@ -55,9 +57,10 @@ export async function startHarness(changes: Record<string, string> = {}) {
     const replaced = await intercept(request, call);
     if (replaced) return replaced;
     const result = await chain.answer(call);
-    return result === undefined
-      ? new Response('', { status: 504 })
-      : Response.json({ jsonrpc: '2.0', id: call.id, result });
+    if (result === undefined) return new Response('', { status: 504 });
+    const response = Response.json({ jsonrpc: '2.0', id: call.id, result });
+    if (call.method === 'getAccountInfo' && call.params?.[0] === pool) poolReads.push(Date.now());
+    return response;
   }) as typeof fetch;
 
   const options = (
@@ -93,6 +96,7 @@ export async function startHarness(changes: Record<string, string> = {}) {
     server,
     chain,
     calls,
+    poolReads,
     intercept: (next: Intercept) => void (intercept = next),
     /** Answer the WebSocket connections of the worker. Without it they are refused. */
     onUpgrade: (next: typeof upgrade) => void (upgrade = next),
@@ -160,11 +164,16 @@ export function mockFeed(harness: Awaited<ReturnType<typeof startHarness>>) {
   }, 250);
   return {
     upgrades,
-    async useForReservations() {
-      const day = Math.floor(Date.now() / 86_400_000);
-      await (
-        await harness.storage()
-      ).exec(`INSERT INTO numbers VALUES ('watchReads:${day}', 9000), ('watchReads:${day + 1}', 9000)`);
+    async reserve(n: number) {
+      const now = Date.now();
+      const input = reservation(n, now);
+      const firstDay = Math.floor(now / 86_400_000);
+      const lastDay = Math.floor((input.expiresAt + RESERVATION_GRACE) / 86_400);
+      const storage = await harness.storage();
+      for (let day = firstDay; day <= lastDay; day++) {
+        await storage.exec(`INSERT OR IGNORE INTO numbers VALUES ('watchReads:${day}', 9000)`);
+      }
+      return harness.call('reserve', input);
     },
     disconnect() {
       const previous = connected();
@@ -183,10 +192,10 @@ export function mockFeed(harness: Awaited<ReturnType<typeof startHarness>>) {
   };
 }
 
-export const reservation = (n: number) => ({
+export const reservation = (n: number, now = Date.now()) => ({
   pool,
   requestId: n.toString(16).padStart(32, '0'),
-  expiresAt: Math.floor(Date.now() / 1_000) + 90,
+  expiresAt: Math.floor(now / 1_000) + 90,
 });
 
 export async function until(condition: () => boolean | Promise<boolean>, ms: number) {

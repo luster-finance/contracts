@@ -1,18 +1,18 @@
 // A refund drill from its reservation to the claimed refund, the stop and the public record.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { recordedPurchase } from './fake-chain.ts';
 import { REQUESTS_PER_PURCHASE } from './guard.ts';
-import { mockFeed, pool, reservation, startHarness, until } from './harness.ts';
+import { mockFeed, pool, startHarness, until } from './harness.ts';
 
 const { ticket, buyer, accepted, deadline } = recordedPurchase;
 const harness = await startHarness();
-const { chain, call, calls } = harness;
+const { chain, call, calls, poolReads } = harness;
 const feed = mockFeed(harness);
 before(async () => {
   await harness.deploy({ REFUND_DRILL: `1:${buyer}` });
   await harness.listen();
-  await feed.useForReservations();
 });
 after(async () => {
   feed.stop();
@@ -20,7 +20,7 @@ after(async () => {
 });
 
 test('the drill refunds and claims in two transactions without a settlement', async () => {
-  assert.equal((await call('reserve', reservation(1))).state, 'reserved');
+  assert.equal((await feed.reserve(1)).state, 'reserved');
   assert.ok(await until(() => harness.logged().includes('feed-open'), 10_000), 'the feed opens');
   calls.length = 0;
   chain.purchase();
@@ -38,12 +38,25 @@ test('the drill refunds and claims in two transactions without a settlement', as
     }, 15_000),
     'the refund is finalized',
   );
-  feed.account(0, 0);
   assert.ok(await until(() => chain.state()?.claimed === true, 25_000), 'the principal is claimed');
   assert.deepEqual(
     chain.sent.map(({ purpose }) => purpose),
     ['refund', 'claim'],
   );
+});
+
+test('the refund notification restores idle pool polling', async () => {
+  const window = 10_000;
+  const beforeNotification = poolReads.length;
+  assert.ok(
+    await until(() => poolReads.length >= beforeNotification + 2, window),
+    'polling still follows the purchase',
+  );
+  const atDelivery = poolReads.length;
+  feed.account(0, 0);
+  await sleep(window);
+  assert.equal(poolReads.length, atDelivery, 'the refund notification ends the fast polling');
+  assert.ok(!harness.logged().includes('feed-lost'), 'the feed remains connected');
 });
 
 test('the refund stops the pool and its record names the drill', async () => {

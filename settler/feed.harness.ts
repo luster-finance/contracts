@@ -6,10 +6,10 @@ import { PublicKey } from '@solana/web3.js';
 import { gachaProgram, poolAddress } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json' with { type: 'json' };
 import { recordedPurchase } from './fake-chain.ts';
-import { mockFeed, pool, reservation, startHarness, until } from './harness.ts';
+import { mockFeed, pool, startHarness, until } from './harness.ts';
 
 const harness = await startHarness();
-const { chain, call, calls } = harness;
+const { chain, call, calls, poolReads } = harness;
 const key = 'made-up-key-1234567890';
 const feed = mockFeed(harness);
 const subscriptions = ['accountSubscribe', 'slotSubscribe', 'logsSubscribe'];
@@ -45,7 +45,6 @@ before(async () => {
   );
   await harness.listen();
   assert.deepEqual(await call('status', pool), { state: 'open' });
-  await feed.useForReservations();
 });
 after(async () => {
   feed.stop();
@@ -53,7 +52,7 @@ after(async () => {
 });
 
 test('the feed connects with its key in a header and replaces the reads', async () => {
-  assert.equal((await call('reserve', reservation(1))).state, 'reserved');
+  assert.equal((await feed.reserve(1)).state, 'reserved');
   assert.ok(await until(() => openings() === 1, 10_000), 'the feed opens');
   assert.deepEqual(feed.upgrades, [{ url: 'https://feed.quiknode.pro/', token: key, subscriptions }]);
   assert.ok(!harness.logged().includes(key));
@@ -65,11 +64,11 @@ test('the feed connects with its key in a header and replaces the reads', async 
 });
 
 test('the feed reconnects after a temporary disconnect', async () => {
-  assert.equal((await call('reserve', reservation(2))).state, 'reserved');
-  calls.length = 0;
+  assert.equal((await feed.reserve(2)).state, 'reserved');
+  const readsBeforeDisconnect = poolReads.length;
   feed.disconnect();
   assert.ok(await until(() => harness.logged().includes('feed-lost'), 5_000), 'the loss is logged');
-  assert.ok(await until(() => calls.some(({ method }) => method === 'getAccountInfo'), 10_000));
+  assert.ok(await until(() => poolReads.length > readsBeforeDisconnect, 10_000));
   assert.ok(await until(() => openings() === 2, 45_000), 'the feed opens again');
   assert.deepEqual(feed.upgrades[1].subscriptions, subscriptions);
 });
@@ -92,9 +91,12 @@ test('a repeated purchase notification leaves the completed settlement unchanged
   const original = await record();
   const sent = chain.sent.map(({ purpose }) => purpose);
   assert.deepEqual(sent, ['settle', 'claim']);
-  const first = calls.length;
+  assert.equal((await feed.reserve(3)).state, 'reserved');
+  assert.ok(await until(() => Date.now() - (poolReads.at(-1) ?? 0) < 1_000, 40_000));
+  const first = poolReads.length;
   feed.logs(purchaseLogs());
-  assert.ok(await until(() => calls.slice(first).some(({ method }) => method === 'getAccountInfo'), 15_000));
+  // The idle feed polls every 30 seconds. A second reply in this window proves the first pass finished.
+  assert.ok(await until(() => poolReads.length >= first + 2, 10_000), 'the replay was checked');
   assert.deepEqual(
     chain.sent.map(({ purpose }) => purpose),
     sent,
