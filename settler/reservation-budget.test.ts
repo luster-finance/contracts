@@ -150,13 +150,13 @@ const { discriminator } = idl.events.find(({ name }) => name === 'DrawRequested'
 const { types } = new BorshCoder(idl as unknown as Idl);
 const program = gachaProgram.toBase58();
 const zero = PublicKey.default;
-const purchaseLogs = [
+const purchaseLogs = (ticket: string) => [
   `Program ${program} invoke [1]`,
   `Program data: ${Buffer.concat([
     Buffer.from(discriminator),
     types.encode('DrawRequested', {
       pool: poolAddress,
-      receipt: zero,
+      receipt: new PublicKey(ticket),
       buyer: zero,
       request_id: Array(16).fill(0),
       seed: Array(32).fill(0),
@@ -446,7 +446,7 @@ async function run({
       feed.on.message(slotMessage(at));
       const bought = tickets.find(({ accepted }) => accepted === at - FINALITY - delay - logsLate);
       const announced = mode !== 'silent' && !lost.includes('logs');
-      if (bought && announced && feed.logs) feed.on.message(logsMessage(at, purchaseLogs));
+      if (bought && announced && feed.logs) feed.on.message(logsMessage(at, purchaseLogs(bought.id)));
       if (mode === 'noisy' && feed.logs && at % 2 === 0) feed.on.message(logsMessage(at, noise));
       const head = mode === 'silent' ? null : headAt(at - FINALITY - delay - accountLate);
       if (head === feed.head && mode !== 'noisy') continue;
@@ -563,7 +563,7 @@ async function run({
           events.push({ at: now, code: event.code });
           if (event.code === 'feed-lost' && event.reason === 'contradicted') contradictions++;
         },
-        onChange: () => (wins ? void service.notifyPurchase() : void (alarm = now)),
+        onChange: () => void service.notifyPurchase(),
         onTraffic: countTraffic,
         logTraffic: {
           count: () => store.countLogTraffic(utcDay(now)),
@@ -655,7 +655,7 @@ async function run({
       buysAt = Infinity;
       expect(headAt(slot())).toBeNull();
       const never = Infinity;
-      const id = `t${tickets.length}`;
+      const id = new PublicKey(tickets.length + 1).toBase58();
       if (store.claimQueue(now, 'pending').n > 1) competingPurchases.add(id);
       tickets.push({
         id,

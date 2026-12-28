@@ -78,6 +78,7 @@ function fixture(closing?: Closing) {
     duringPass: null as null | (() => Promise<void>),
     background: [] as Promise<void>[],
     feed: null as null | (Omit<NonNullable<FeedState>, 'until'> & { until?: number }),
+    feedTickets: new Map<string, number>(),
     feedLostAt: 0,
     feedOpens: 0,
   };
@@ -167,6 +168,8 @@ function fixture(closing?: Closing) {
       feed: {
         open: () => void s.feedOpens++,
         state: () => s.feed && { until: s.feed.since + 12_000, ...s.feed },
+        pending: () => ({ tickets: s.feedTickets, accountUntil: 0 }),
+        acknowledge: (ticket) => void s.feedTickets.delete(ticket),
         lostAt: () => s.feedLostAt,
         distrust: () => void (s.feed = null),
       },
@@ -1741,13 +1744,24 @@ test('a lost feed is followed by one read at once', async () => {
 });
 
 test('a purchase that only the logs name does not end the feed', async () => {
-  const { s, wake } = await saving();
-  s.feed = { since: s.now, purchase: false };
+  const { s, service, wake } = await saving();
+  s.feed = { since: 1, purchase: false };
+  s.feedTickets.set('ticket', s.now + 30_000);
   s.head = 'ticket';
   const { passes } = s;
+  await service.notifyPurchase();
   await wake();
   expect(s.passes).toBe(passes + 1);
+  expect(s.heads.at(-1)).toBe('ticket');
+  expect(s.feedTickets.size).toBe(0);
   expect(s.feed).not.toBeNull();
+});
+
+test('scheduled pool checks can find a purchase without a subscription', async () => {
+  const { s, wake } = await saving();
+  s.head = 'ticket';
+  for (let pass = 0; pass < 5 && s.heads.length === 0; pass++) await wake();
+  expect(s.heads).toEqual(['ticket']);
 });
 
 test('an accepted purchase gets a pass every three seconds, also while the feed watches', async () => {
@@ -1816,7 +1830,7 @@ test('a feed that contradicts the settling RPC is dropped', async () => {
     expect(missed.s.feed).not.toBeNull();
     // The message can also arrive a moment after the read.
     const at = missed.s.now + 100;
-    if (late === 'logs') missed.s.feed = { since: at, until: at + 30_000, purchase: false };
+    if (late === 'logs') missed.s.feedTickets.set('ticket', at + 30_000);
     if (late === 'account') missed.s.feed = { since: 1, until: at + 30_000, purchase: true };
     missed.s.alarm = missed.s.now + 12_000;
     await missed.wake();

@@ -12,9 +12,9 @@ export interface FeedSocket {
 
 /** What the feed last said, or null while it cannot be relied on. */
 export type FeedState = {
-  /** Milliseconds. The feed began, or the logs named a purchase, so the pool must be read after this time. */
+  /** When the current subscription became ready, in milliseconds. */
   since: number;
-  /** Until then, the node that answers over HTTP can still be behind this news, or behind the account. */
+  /** Until then, the HTTP node can still be behind the subscription or its latest pending account. */
   until: number;
   /** Whether a purchase waits for its settlement, according to the account. */
   purchase: boolean;
@@ -28,6 +28,10 @@ export type PoolFeed = {
    */
   open(): void;
   state(): FeedState;
+  /** Recent ticket hints and a pending account observation from a connection that ended. */
+  pending(): { tickets: ReadonlyMap<string, number>; accountUntil: number };
+  /** A finalized HTTP read found this ticket. Leave other tickets for a later read. */
+  acknowledge(ticket: string): void;
   /** When a working connection was last lost, in milliseconds, or 0. */
   lostAt(): number;
   /** Drop a connection that contradicts the settling RPC. */
@@ -65,21 +69,22 @@ function hasPurchase(encoded: string) {
 
 const events = new EventParser(gachaProgram, new BorshCoder(idl as unknown as Idl));
 
-/** Whether the program itself reports a purchase from `pool`. Another program can log the same text. */
-export function logsPurchase(pool: string, { err, logs }: { err: unknown; logs: string[] }) {
-  if (err !== null) return false;
+/** Receipts in successful purchase events emitted by the pool's program. */
+export function purchaseTickets(pool: string, { err, logs }: { err: unknown; logs: string[] }) {
+  const tickets: string[] = [];
+  if (err !== null) return tickets;
   try {
     for (const { name, data } of events.parseLogs(logs))
-      if (name === 'DrawRequested' && String(data.pool) === pool) return true;
+      if (name === 'DrawRequested' && String(data.pool) === pool) tickets.push(String(data.receipt));
   } catch {
     // The parser refuses logs that do not begin with a program. They must not end the feed.
   }
-  return false;
+  return tickets;
 }
 
 /**
- * The account and the logs report every purchase twice, so one lost message delays nothing. Slots show that
- * the node still follows the chain, because a pool without purchases sends nothing.
+ * The account reports whether the queue has a pending purchase. Logs can name a ticket. Slot messages let
+ * the worker check the connection even when the pool is idle.
  */
 export function subscriptions(pool: string, withLogs = true) {
   const commitment = 'finalized';
@@ -133,7 +138,16 @@ export function createPoolFeed(ports: {
   let wantedAt = 0;
   let bytes = 0;
   let logBytes = 0;
+  // Hints belong to the pool, so they can outlive the socket that received them.
+  const tickets = new Map<string, number>();
+  let accountUntil = 0;
   const logsFit = () => logTraffic.today() < LOG_REQUESTS;
+
+  function pending() {
+    const now = clock.now();
+    for (const [ticket, until] of tickets) if (now >= until) tickets.delete(ticket);
+    return { tickets, accountUntil };
+  }
 
   function end(socket?: FeedSocket | null) {
     try {
@@ -144,9 +158,10 @@ export function createPoolFeed(ports: {
   }
 
   function drop() {
-    const socket = current?.socket;
+    const connection = current;
     current = null;
-    end(socket);
+    if (connection?.purchase) accountUntil = Math.max(accountUntil, connection.until);
+    end(connection?.socket);
   }
 
   function lose(reason: string) {
@@ -166,7 +181,11 @@ export function createPoolFeed(ports: {
     later(
       () => {
         if (current !== connection) return;
-        if (clock.now() - wantedAt > KEPT_MS) return drop();
+        if (clock.now() - wantedAt > KEPT_MS) {
+          drop();
+          if (pending().tickets.size || accountUntil > clock.now()) onChange();
+          return;
+        }
         if (clock.now() - connection.heardAt <= SILENCE_MS) return listenFor(connection);
         lose('silent');
         onChange();
@@ -175,13 +194,9 @@ export function createPoolFeed(ports: {
     );
   }
 
-  function announce(connection: Connection) {
-    connection.until = clock.now() + PURCHASE_LAG_MS;
-    onChange();
-  }
-
   function receive(connection: Connection, data: string) {
-    bytes += data.length;
+    const size = Buffer.byteLength(data, 'utf8');
+    bytes += size;
     for (; bytes >= BYTES_PER_REQUEST; bytes -= BYTES_PER_REQUEST) onTraffic();
     const { id, result, method, params } = JSON.parse(data) as Message;
     if (id !== undefined) {
@@ -189,7 +204,7 @@ export function createPoolFeed(ports: {
       connection.waiting.delete(id);
       if (connection.waiting.size || connection.openedAt) return;
       connection.openedAt = connection.since = clock.now();
-      connection.until = connection.since + LAG_MS;
+      connection.until = Math.max(connection.until, connection.since + LAG_MS);
       report({ code: 'feed-open' });
     } else if (method === 'slotNotification') {
       const slot = params!.result.slot!;
@@ -199,21 +214,30 @@ export function createPoolFeed(ports: {
     } else if (method === 'accountNotification') {
       const before = connection.purchase;
       connection.purchase = hasPurchase((params!.result.value as { data: [string, string] }).data[0]);
-      // `purchase` alone keeps the reads going, so a purchase that the logs have named stays the same news.
-      if (connection.purchase && !before) announce(connection);
+      if (connection.purchase && !before) {
+        connection.until = clock.now() + PURCHASE_LAG_MS;
+        onChange();
+      }
     } else if (method === 'logsNotification') {
-      logBytes += data.length;
+      logBytes += size;
       for (; logBytes >= BYTES_PER_REQUEST; logBytes -= BYTES_PER_REQUEST) logTraffic.count();
-      const value = params!.result.value as Parameters<typeof logsPurchase>[1];
-      // The account may have named this purchase already.
-      if (!connection.purchase && logsPurchase(pool, value)) {
-        connection.since = clock.now();
-        announce(connection);
+      const value = params!.result.value as Parameters<typeof purchaseTickets>[1];
+      const receipts = purchaseTickets(pool, value);
+      let changed = false;
+      if (receipts.length) {
+        pending();
+        for (const ticket of receipts) {
+          if (tickets.has(ticket)) continue;
+          tickets.set(ticket, clock.now() + PURCHASE_LAG_MS);
+          changed = true;
+        }
       }
       // The next connection leaves the logs out.
-      if (logsFit()) return;
-      lose('logs');
-      onChange();
+      if (!logsFit()) {
+        lose('logs');
+        changed = true;
+      }
+      if (changed) onChange();
     }
   }
 
@@ -275,6 +299,10 @@ export function createPoolFeed(ports: {
       if (!current?.openedAt) return null;
       const { since, until, purchase } = current;
       return { since, until, purchase };
+    },
+    pending,
+    acknowledge(ticket) {
+      tickets.delete(ticket);
     },
     lostAt: () => lostAt,
     distrust() {

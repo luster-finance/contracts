@@ -232,12 +232,13 @@ export function createPoolService(ports: Ports) {
   /** When the pool was last read for unused reservations alone. */
   let poolReadAt = 0;
   let denials = 0;
-  /** `since` of the news of the feed that led to a purchase. */
-  let answered = 0;
+  let checkedOpening = 0;
+  /** A notification needs a pool read even if the subscription ends before the next pass. */
+  let readRequested = false;
   /** What the pass in progress read for reservations alone, or null when it did not read for them. */
   let found: { head: string | null } | 'unsure' | null = null;
-  /** When a purchase was found that the feed had not named, or 0. */
-  let missedAt = 0;
+  /** A finalized head that the feed still has time to report. */
+  let missed: { ticket: string; at: number } | null = null;
   /** `at` is the time before the read, so its age is never too low. */
   let slot: { value: number; at: number } | null = null;
   /** `finished` is the number of finished tickets before the read. */
@@ -409,7 +410,7 @@ export function createPoolService(ports: Ports) {
         const progress = await settler.advanceAll(head);
         await trackUnsaved(progress);
         // Nothing follows this purchase yet, so the next pass has to find it again.
-        if (head && !accepted()) poolReadAt = answered = 0;
+        if (head && !accepted()) poolReadAt = 0;
         await judge();
         flushState();
         // A record that cannot be published yet waits for the slow interval. A stopped settlement still
@@ -450,14 +451,26 @@ export function createPoolService(ports: Ports) {
     const now = clock.now();
     if (watchOnSchedule(store.watchReads(utcDay(now)), now)) return 0;
     const seen = feed.state();
+    if (hasNews(seen, poolReadAt)) return 0;
     // Something may have happened just before the feed was lost.
     if (!seen) return feed.lostAt() >= poolReadAt ? 0 : UNWATCHED_GAP_MS;
-    return hasNews(seen, poolReadAt) ? 0 : WATCHED_GAP_MS;
+    return WATCHED_GAP_MS;
   }
 
-  /** Whether a read at this time could still miss what the feed knows. */
-  const hasNews = (seen: NonNullable<FeedState>, readAt: number) =>
-    seen.purchase || (seen.since !== answered && readAt < seen.until);
+  const checkingOpening = (seen: FeedState, readAt: number) =>
+    seen !== null && seen.since !== checkedOpening && readAt < seen.since + LAG_MS;
+
+  /** Whether a read at this time could still miss something reported by the feed. */
+  function hasNews(seen: FeedState, readAt: number) {
+    const { tickets, accountUntil } = feed.pending();
+    return (
+      readRequested ||
+      seen?.purchase ||
+      checkingOpening(seen, readAt) ||
+      tickets.size > 0 ||
+      accountUntil > clock.now()
+    );
+  }
 
   /**
    * Look for a purchase, as far as reservations alone justify a read. A wrong feed only delays it. The pool
@@ -477,10 +490,13 @@ export function createPoolService(ports: Ports) {
     }
     if (reserved && now - poolReadAt < watchGap()) return 'unsure';
     store.countWatchRead(day);
+    const requested = readRequested;
+    readRequested = false;
     let head: string | null;
     try {
       head = await chain.queueHead();
     } catch (error) {
+      readRequested ||= requested;
       report({ code: 'queue-unavailable', reason: failureReason(error) });
       return 'unsure';
     }
@@ -488,20 +504,28 @@ export function createPoolService(ports: Ports) {
     const seen = feed.state();
     denials = seen?.purchase && !head && now >= seen.until ? denials + 1 : 0;
     if (denials >= FEED_DENIALS) feed.distrust();
-    const news = seen !== null && hasNews(seen, now);
-    if (!head && news) return 'unsure';
-    if (head && news) answered = seen.since;
-    else if (head && seen) missedAt = now;
+    if (!head && hasNews(feed.state(), now)) return 'unsure';
+    if (head) {
+      if (feed.pending().tickets.has(head) || seen?.purchase || checkingOpening(seen, now)) {
+        if (seen) checkedOpening = seen.since;
+        if (missed?.ticket === head) missed = null;
+      } else if (seen && missed?.ticket !== head) missed = { ticket: head, at: now };
+      feed.acknowledge(head);
+    }
     return { head };
   }
 
   /** The message about a purchase can arrive a moment after the read that found it. */
   function checkFeed() {
-    if (!missedAt || clock.now() < missedAt + LAG_MS) return;
+    if (!missed || clock.now() < missed.at + LAG_MS) return;
     const seen = feed.state();
-    // The account moves only `until`.
-    if (seen && Math.max(seen.since, seen.until - PURCHASE_LAG_MS) < missedAt) feed.distrust();
-    missedAt = 0;
+    if (
+      seen &&
+      Math.max(seen.since, seen.until - PURCHASE_LAG_MS) < missed.at &&
+      !feed.pending().tickets.has(missed.ticket)
+    )
+      feed.distrust();
+    missed = null;
   }
 
   function stop(incident: Omit<StopIncident, 'number' | 'since'>) {
@@ -512,8 +536,11 @@ export function createPoolService(ports: Ports) {
   async function trackUnsaved(progress: ReadonlyMap<string, SettlementProgress>) {
     try {
       for (const [ticket, state] of progress) {
-        if (await store.settlement.load(ticket)) store.dropUnsaved(ticket);
-        else if (!store.unsaved().includes(ticket))
+        if (await store.settlement.load(ticket)) {
+          if (missed?.ticket === ticket && feed.pending().tickets.has(ticket)) missed = null;
+          feed.acknowledge(ticket);
+          store.dropUnsaved(ticket);
+        } else if (!store.unsaved().includes(ticket))
           store.addUnsaved(
             ticket,
             (state.status === 'unsupported' ? state.acceptedSlot : null) ?? (await chain.finalizedSlot()),
@@ -1071,7 +1098,10 @@ export function createPoolService(ports: Ports) {
 
   return {
     ...api,
-    notifyPurchase: () => settlementAlarm.set(clock.now()),
+    notifyPurchase() {
+      readRequested = true;
+      return settlementAlarm.set(clock.now());
+    },
     /** One alarm. The watch sets the next one before anything can fail. */
     async wake() {
       if (!claims) await watch.wake();
@@ -1084,8 +1114,7 @@ export function createPoolService(ports: Ports) {
         }
       }
       // News that arrived after the read of this pass has set the alarm, but the end of the pass can replace it.
-      const seen = feed.state();
-      if (!accepted() && seen && hasNews(seen, poolReadAt)) await watch.soon();
+      if (!accepted() && hasNews(feed.state(), poolReadAt)) await watch.soon();
       advanceClaims();
       reportProofs();
       advanceProofs();

@@ -4,16 +4,16 @@ import { PublicKey } from '@solana/web3.js';
 import { gachaProgram, poolAddress } from '../client/gacha.mjs';
 import idl from '../client/idl/gacha.json';
 import { RpcFailure } from '../scripts/ecvrf-settler';
-import { createPoolFeed, logsPurchase, poolSlice, type FeedEvent, type FeedSocket } from './feed';
+import { createPoolFeed, poolSlice, purchaseTickets, type FeedEvent, type FeedSocket } from './feed';
 
 const { accounts: coder, types } = new BorshCoder(idl as unknown as Idl);
 const program = gachaProgram.toBase58();
 const other = PublicKey.default.toBase58();
 /** The event that the program writes for a purchase. */
-function purchaseEvent(pool = poolAddress) {
+function purchaseEvent(pool = poolAddress, receipt = PublicKey.default) {
   const data = types.encode('DrawRequested', {
     pool,
-    receipt: PublicKey.default,
+    receipt,
     buyer: PublicKey.default,
     request_id: Array(16).fill(0),
     seed: Array(32).fill(0),
@@ -259,6 +259,14 @@ test('received data counts like the requests that it costs', async () => {
   expect(s.traffic).toBeLessThan(300);
 });
 
+test('received text counts in UTF-8 bytes', async () => {
+  const { s, logs, connected } = fixture();
+  await connected();
+  const message = within(other, 'Program log: こんにちは、購入が確定しました');
+  for (let i = 0; i < 800; i++) logs({ err: null, logs: message });
+  expect([s.traffic, s.logTraffic]).toEqual([1, 1]);
+});
+
 test('a silent feed is lost without a pass of the worker', async () => {
   const { s, slot, pass, connected } = fixture();
   await connected();
@@ -301,18 +309,21 @@ test('the logs name a purchase without the account', async () => {
   expect(feed.state()?.until).toBe(s.now - 48_000);
   logs(purchased);
   // The deadline is about 24 seconds after the purchase.
-  expect(feed.state()).toEqual({ since: s.now, until: s.now + 30_000, purchase: false });
+  const ticket = PublicKey.default.toBase58();
+  expect(feed.pending().tickets.get(ticket)).toBe(s.now + 30_000);
+  expect(feed.state()?.purchase).toBe(false);
   expect(s.changes).toBe(1);
   // A settlement and a failed purchase cause no read.
   s.now += 60_000;
   slot();
   logs({ err: null, logs: within(program, 'Program log: Instruction: SettleEcvrf') });
   logs({ ...purchased, err: { InstructionError: [0, { Custom: 1 }] } });
-  expect(feed.state()).toMatchObject({ since: s.now - 60_000, purchase: false });
+  expect(feed.pending().tickets.size).toBe(0);
+  expect(feed.state()?.purchase).toBe(false);
   expect(s.changes).toBe(1);
 });
 
-test('the second message about a purchase is no other news', async () => {
+test('the account and logs report the same purchase independently', async () => {
   for (const [first, delay] of [
     ['account', 250],
     ['account', 1_000],
@@ -328,31 +339,45 @@ test('the second message about a purchase is no other news', async () => {
     const messages = [() => account(bought), () => logs(purchased)];
     if (first === 'logs') messages.reverse();
     messages[0]();
-    const { since, until } = feed.state()!;
-    // The account says by itself how long the purchase waits.
-    expect(since).toBe(first === 'logs' ? s.now : opened);
-    expect(until).toBe(s.now + 30_000);
+    expect(feed.state()?.since).toBe(opened);
     s.now += delay;
     messages[1]();
-    expect(feed.state()).toMatchObject({ since, purchase: true });
+    expect(feed.state()).toMatchObject({ since: opened, purchase: true });
+    const ticket = PublicKey.default.toBase58();
+    expect([...feed.pending().tickets.keys()]).toEqual([ticket]);
     account(await pool(1, 1));
-    expect(feed.state()).toMatchObject({ since, purchase: false });
+    expect(feed.state()).toMatchObject({ since: opened, purchase: false });
     // The logs alone can name the next purchase.
-    logs(purchased);
-    expect(feed.state()).toEqual({ since: s.now, until: s.now + 30_000, purchase: false });
+    const next = new PublicKey(1);
+    logs({ err: null, logs: within(program, purchaseEvent(poolAddress, next)) });
+    feed.acknowledge(ticket);
+    expect([...feed.pending().tickets.keys()]).toEqual([next.toBase58()]);
   }
+});
+
+test('the pool keeps recent purchase observations after the subscription closes', async () => {
+  const { s, feed, account, logs, connected } = fixture();
+  await connected();
+  account(await pool(1, 0));
+  logs(purchased);
+  s.on!.close();
+
+  expect(feed.state()).toBeNull();
+  expect([...feed.pending().tickets.keys()]).toEqual([PublicKey.default.toBase58()]);
+  expect(feed.pending().accountUntil).toBe(s.now + 30_000);
 });
 
 test('only the program can report a purchase from the pool', () => {
   const pool = poolAddress.toBase58();
   const event = purchaseEvent();
-  const reports = (logs: string[]) => logsPurchase(pool, { err: null, logs });
-  expect(reports(purchased.logs)).toBe(true);
+  const reports = (logs: string[]) => purchaseTickets(pool, { err: null, logs });
+  const receipts = [PublicKey.default.toBase58()];
+  expect(reports(purchased.logs)).toEqual(receipts);
   // After another instruction, or called by another program.
-  expect(reports([...within(other), ...purchased.logs])).toBe(true);
-  expect(reports(within(other, `Program ${program} invoke [2]`, event, `Program ${program} success`))).toBe(
-    true,
-  );
+  expect(reports([...within(other), ...purchased.logs])).toEqual(receipts);
+  expect(
+    reports(within(other, `Program ${program} invoke [2]`, event, `Program ${program} success`)),
+  ).toEqual(receipts);
   for (const logs of [
     [],
     [event],
@@ -364,7 +389,7 @@ test('only the program can report a purchase from the pool', () => {
     within(program, 'Program data: AAAA', 'Program data: ?', 'Program log: Instruction: RequestEcvrf'),
     [`Program ${other} success`, `Program ${other} success`],
   ])
-    expect(reports(logs)).toBe(false);
+    expect(reports(logs)).toEqual([]);
 });
 
 test('logs that others cause end at 20 MB a day, and the account stays', async () => {

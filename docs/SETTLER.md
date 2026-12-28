@@ -263,22 +263,22 @@ At 30 credits for each request, 10,400 requests a day are 9.4 million of the 10 
 
 Everyone can reserve and never buy. Until LUS-190, one such buyer used up the day in 7.5 hours. Reads of the pool for unused reservations alone now have their own share of the day: 200 at once, and 2,880 more spread evenly over 24 hours. The read after the last reservation counts there too. The worker refuses nobody for this. More wallets or IP addresses cause no more reads, but [the requests that open reservations hold back](#what-reservations-hold-back) grow from 400 to 2,750 with 13 of them. New purchases then stop at 7,250 requests instead of 9,600. The values are `WATCH_READS` and the two gaps in [settler/guard.ts](../settler/guard.ts).
 
-| State | The pool is read | A purchase is found after |
-| --- | --- | --- |
-| Within the share, which is the usual state | every 3 seconds | at most 3 seconds |
-| Share spent, feed connected | every 30 seconds, and every 3 while the feed names a purchase | about 3 seconds |
-| Share spent, no feed | every 15 seconds | at most 15 seconds, or about 67 slots until the settlement |
-| A purchase is open | every 3 seconds, outside the share | |
+| State | Pool read interval in normal operation |
+| --- | --- |
+| Within the share, which is the usual state | 3 seconds |
+| Share spent, feed connected | 30 seconds while idle, with an earlier read on a purchase notification |
+| Share spent, no feed | 15 seconds while idle |
+| A purchase is open | 3 seconds, outside the share |
 
-**The feed** is a WebSocket to the first URL in `SOLANA_RPC_URLS`, with the same key in the same header. It opens only after the share is spent, and a timer closes it five minutes after the last pass that needed it, without waiting for the cron. The feed settles nothing. Every purchase is read again over HTTP first. It has three subscriptions, all of finalized data:
+**The feed** is a WebSocket to the first URL in `SOLANA_RPC_URLS`, with the same credentials as the HTTP connection. It opens after the share is spent. A timer closes it five minutes after the last pass that needed it. The cron ensures the alarm is scheduled, and periodic HTTP reads continue with or without the feed. The worker verifies purchases over finalized HTTP before processing them. The feed uses these subscriptions:
 
-- **The account of the pool.** A purchase counts only when the queue is longer than the number of settled tickets, so a transfer to the account causes no read.
-- **The logs of transactions that name the pool.** Only the event `DrawRequested` that the program itself wrote counts, so another program cannot cause a read. Everyone can send transactions that name the pool. After 20 MB of logs in a UTC day, which cost as much as 100 requests, the feed connects again without them.
+- **The finalized pool account.** The queue length and settled count show whether a purchase is waiting. A transfer alone leaves both counts unchanged.
+- **Finalized transaction logs that name the pool.** A successful `DrawRequested` event from the pool's program names a receipt. The feed counts payload size in UTF-8 bytes. The daily allowance for logs is 100 units of 200,000 bytes each. When the allowance is spent, the next connection leaves out the logs.
 - **Slots,** which show that the node still follows the chain.
 
-The feed counts as lost when it closes, sends nothing readable, sends no new slot for five seconds, or contradicts what is read over HTTP. A timer notices the silence, so this does not wait for the next pass. The pool is then read once at once, and every 15 seconds until the feed is back. The next attempt follows after 30 seconds, and later after up to ten minutes. One read that finds a purchase before the feed names it is no contradiction. The feed is dropped only if it still has not named the purchase 12 seconds later, or after five reads without a purchase that it named more than 30 seconds before.
+The feed counts as lost when it closes, sends nothing readable, sends no new slot for five seconds, or disagrees with finalized HTTP reads. The worker allows time for a report about a purchase that HTTP found first. It also allows HTTP time to catch up to a pending account notification. A lost feed prompts a pool read. The idle read interval is then 15 seconds until the feed returns. Reconnect attempts start at 30 seconds and back off to ten minutes.
 
-When the feed names a purchase, every pass reads the pool until the purchase is found. If only the logs name it, this ends after 30 seconds, when the deadline has passed. The second message about the same purchase starts nothing new.
+The worker keeps one outstanding log hint per receipt for up to 30 seconds after it arrives. A finalized queue read or saved job for that receipt answers the hint. A late notification can prompt another read. The settlement job and finalized chain state govern processing and retries. Recent observations can remain in memory after the subscription closes. The alarm and periodic reads cover work after a Worker restart.
 
 QuickNode bills a WebSocket by its size, [15 credits for 0.1 MB](https://www.quicknode.com/docs/solana/websocket-billing). A day of slots is about 50 MB or 250 requests, and the worker adds them to its count. Somebody who writes to the account in every slot, and fills the logs, adds about 700 more. QuickNode's page does not say whether the same price applies to Devnet.
 
