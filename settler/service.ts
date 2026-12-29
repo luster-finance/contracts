@@ -398,27 +398,29 @@ export function createPoolService(ports: Ports) {
         await applyConfig();
         checkFeed();
         found = null;
-        let head: string | null;
         const following = accepted();
-        if (!following) {
-          found = await findPurchase();
-          head = found === 'unsure' ? null : found.head;
-          if (!head) {
-            flushState();
-            // After the last reservation a purchase can still wait, and its deadline is seconds away.
-            return (
-              pendingHeads.size > 0 ||
-              (found === 'unsure' && clock.now() < store.number('watchUntil') + LAST_PURCHASE_MS)
-            );
+        const read = following ? ((await readQueue()) ?? 'unsure') : await findPurchase();
+        const head = read === 'unsure' ? null : read.head;
+        if (!following && !head) {
+          found = read;
+          if (read !== 'unsure') {
+            await reconcilePendingHeads(null);
+            if (hasNews(feed.state(), poolReadAt)) found = 'unsure';
           }
-          found = null;
-        } else head = (await readQueue())?.head ?? null;
+          flushState();
+          // After the last reservation a purchase can still wait, and its deadline is seconds away.
+          return (
+            pendingHeads.size > 0 ||
+            (found === 'unsure' && clock.now() < store.number('watchUntil') + LAST_PURCHASE_MS)
+          );
+        }
         const progress = await settler.advanceAll(head);
         await trackUnsaved(progress);
         if (head && pendingHeads.has(head) && tracksReceipt(head)) acknowledgeTrackedReceipt(head);
         // Nothing follows this purchase yet, so the next pass has to find it again.
         if (!following && head && !accepted()) poolReadAt = 0;
         await judge();
+        if (read !== 'unsure') await reconcilePendingHeads(head);
         flushState();
         // A record that cannot be published yet waits for the slow interval. A stopped settlement still
         // turns into a refund at its deadline.
@@ -509,8 +511,7 @@ export function createPoolService(ports: Ports) {
     }
     if (reserved && now - poolReadAt < watchGap()) return 'unsure';
     store.countWatchRead(day);
-    const read = await readQueue();
-    return !read || (!read.head && hasNews(feed.state(), poolReadAt)) ? 'unsure' : read;
+    return (await readQueue()) ?? 'unsure';
   }
 
   /** Use the same finalized observation to check the feed whether or not there are saved jobs. */
@@ -562,6 +563,27 @@ export function createPoolService(ports: Ports) {
 
   function stop(incident: Omit<StopIncident, 'number' | 'since'>) {
     report({ code: 'stopped', ...store.addStop({ ...incident, now: seconds() }) });
+  }
+
+  /** The current head has its own settlement pass. Other heads need their own finalized result. */
+  async function reconcilePendingHeads(head: string | null) {
+    for (const ticket of pendingHeads) {
+      if (ticket === head) continue;
+      if (tracksReceipt(ticket)) {
+        acknowledgeTrackedReceipt(ticket);
+        continue;
+      }
+      try {
+        const view = await chain.readPurchase(ticket);
+        const state = view.state === 'closed' ? (await closedOutcome(ticket))?.status : view.state;
+        if (state !== 'settled' && state !== 'refunded') continue;
+        if (state === 'refunded' && pendingHeads.has(ticket) && !tracksReceipt(ticket))
+          stop({ reason: 'refunded', ticket, slots: null });
+        acknowledgeTrackedReceipt(ticket);
+      } catch (error) {
+        report({ code: 'outcome-unavailable', reason: failureReason(error) });
+      }
+    }
   }
 
   /** Follow pending tickets that no job covers, so that they close the pool and their refund stops it. */
