@@ -941,11 +941,26 @@ test('a stop found while the reservation is being saved is returned', async () =
 test('an older number ends nothing once another incident is saved', () => {
   const { store } = fixture();
   const incident = { reason: 'late', ticket: 'ticket', slots: 80, now: start } as const;
-  expect([store.addStop(incident).number, store.addStop(incident).number]).toEqual([start, start + 1]);
+  expect([store.addStop(incident)?.number, store.addStop(incident)?.number]).toEqual([start, start + 1]);
   expect(store.resume(start, start)).toBe(false);
   expect(store.activeStops()).toHaveLength(2);
   expect(store.resume(start + 1, start)).toBe(true);
   expect(store.activeStops()).toEqual([]);
+});
+
+test('the same refund keeps one stop record through a resume', () => {
+  const { host, store } = fixture();
+  const refund = { reason: 'refunded', ticket: 'first', slots: null, now: start } as const;
+  expect(store.addStop(refund)?.number).toBe(start);
+  expect(store.addStop(refund)).toBeNull();
+  expect(store.activeStops()).toHaveLength(1);
+  expect(store.resume(start, start + 1)).toBe(true);
+
+  const resumed = createPoolStore(host);
+  expect(resumed.addStop({ ...refund, now: start + 2 })).toBeNull();
+  expect(resumed.activeStops()).toEqual([]);
+  expect(resumed.addStop({ ...refund, ticket: 'second' })?.number).toBe(start + 1);
+  expect(resumed.activeStops()).toMatchObject([{ reason: 'refunded', ticket: 'second' }]);
 });
 
 test('an RPC that fails, times out or answers 429 makes the pool unavailable without a reservation', async () => {

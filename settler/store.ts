@@ -675,6 +675,14 @@ export function createPoolStore(storage: SqlStorageHost, closing: Closing = { mo
     /** Save an incident together with the judgement of its ticket. */
     addStop({ reason, ticket, slots, now }: Omit<StopIncident, 'number' | 'since'> & { now: number }) {
       return storage.transactionSync(() => {
+        // A past refund still counts as judged after its incident is resumed.
+        if (
+          reason === 'refunded' &&
+          all("SELECT 1 FROM stops WHERE ticket = ? AND reason = 'refunded' LIMIT 1", ticket).length
+        ) {
+          all("UPDATE jobs SET judged = 1 WHERE ticket = ? AND outcome = 'refunded'", ticket);
+          return null;
+        }
         const last =
           all<{ number: number | null }>('SELECT max(number) AS number FROM stops')[0]?.number ?? 0;
         const number = Math.max(now, last + 1);

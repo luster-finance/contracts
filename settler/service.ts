@@ -562,7 +562,8 @@ export function createPoolService(ports: Ports) {
   }
 
   function stop(incident: Omit<StopIncident, 'number' | 'since'>) {
-    report({ code: 'stopped', ...store.addStop({ ...incident, now: seconds() }) });
+    const saved = store.addStop({ ...incident, now: seconds() });
+    if (saved) report({ code: 'stopped', ...saved });
   }
 
   /** The current head has its own settlement pass. Other heads need their own finalized result. */
