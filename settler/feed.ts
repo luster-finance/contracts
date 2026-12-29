@@ -30,7 +30,7 @@ export type PoolFeed = {
   state(): FeedState;
   /** Recent ticket hints and a pending account observation from a connection that ended. */
   pending(): { tickets: ReadonlyMap<string, number>; accountUntil: number };
-  /** This ticket has a saved job or was found by a finalized queue read. */
+  /** This ticket has a saved job or an explicit tracking entry. */
   acknowledge(ticket: string): void;
   /** Match a finalized pool read to the account observation held when the read begins. */
   reconcileAccount(): ((slot: number) => void) | undefined;

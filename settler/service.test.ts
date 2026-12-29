@@ -1745,17 +1745,25 @@ test('a lost feed is followed by one read at once', async () => {
 });
 
 test('a purchase that only the logs name does not end the feed', async () => {
-  const { s, service, wake } = await saving();
+  const { s, service, save, store, wake } = await saving();
   s.feed = { since: 1, purchase: false };
   s.feedTickets.set('ticket', s.now + 30_000);
   s.head = 'ticket';
+  s.duringPass = () => save('ticket');
   const { passes } = s;
   await service.notifyPurchase();
   await wake();
   expect(s.passes).toBe(passes + 1);
   expect(s.heads.at(-1)).toBe('ticket');
+  expect(store.hasJob('ticket')).toBe(true);
   expect(s.feedTickets.size).toBe(0);
   expect(s.feed).not.toBeNull();
+
+  const next = s.alarm;
+  s.feedTickets.set('ticket', s.now + 30_000);
+  await service.notifyPurchase();
+  expect(s.feedTickets.size).toBe(0);
+  expect(s.alarm).toBe(next);
 });
 
 test('durably tracked purchases answer their own receipt hints', async () => {

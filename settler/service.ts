@@ -239,8 +239,8 @@ export function createPoolService(ports: Ports) {
   let found: { head: string | null } | 'unsure' | null = null;
   /** A finalized head that the feed still has time to report. */
   let missed: { ticket: string; at: number } | null = null;
-  /** Finalized receipts named by the feed that still need a saved job or explicit tracking. */
-  const corroborated = new Set<string>();
+  /** Finalized queue heads that still need a saved job or explicit tracking. */
+  const pendingHeads = new Set<string>();
   /** `at` is the time before the read, so its age is never too low. */
   let slot: { value: number; at: number } | null = null;
   /** `finished` is the number of finished tickets before the read. */
@@ -406,12 +406,16 @@ export function createPoolService(ports: Ports) {
           if (!head) {
             flushState();
             // After the last reservation a purchase can still wait, and its deadline is seconds away.
-            return found === 'unsure' && clock.now() < store.number('watchUntil') + LAST_PURCHASE_MS;
+            return (
+              pendingHeads.size > 0 ||
+              (found === 'unsure' && clock.now() < store.number('watchUntil') + LAST_PURCHASE_MS)
+            );
           }
           found = null;
         } else head = (await readQueue())?.head ?? null;
         const progress = await settler.advanceAll(head);
         await trackUnsaved(progress);
+        if (head && pendingHeads.has(head) && tracksReceipt(head)) acknowledgeTrackedReceipt(head);
         // Nothing follows this purchase yet, so the next pass has to find it again.
         if (!following && head && !accepted()) poolReadAt = 0;
         await judge();
@@ -422,7 +426,7 @@ export function createPoolService(ports: Ports) {
           (state) =>
             state.status !== 'unsupported' && !(state.status === 'stopped' && state.purpose !== 'settle'),
         );
-        return moving || store.unjudged().length > 0;
+        return pendingHeads.size > 0 || moving || store.unjudged().length > 0;
       },
       async recover() {
         if (seconds() >= store.number('scannedAt') + SCAN_INTERVAL) {
@@ -434,14 +438,16 @@ export function createPoolService(ports: Ports) {
     },
     checkAll: ports.checkAll,
     hasWork: async () =>
+      pendingHeads.size > 0 ||
       (await store.settlement.unfinished()).length > 0 ||
       (await store.checks.unpublished(clock.now())).length > 0 ||
       store.unjudged().length > 0 ||
       store.number('stateVersion') !== store.number('stateWritten'),
     // The last reservation has just ended when this is called, so the read of the same pass answers it.
     async queueHead() {
-      if (found === 'unsure') throw new Error('The pool was not read');
-      return found ? found.head : chain.queueHead();
+      const read = found ?? (await readQueue());
+      if (!read || read === 'unsure') throw new Error('The pool was not read');
+      return read.head;
     },
     background: ports.background,
   });
@@ -467,7 +473,7 @@ export function createPoolService(ports: Ports) {
 
   function acknowledgeTrackedReceipt(ticket: string) {
     if (missed?.ticket === ticket && feed.pending().tickets.has(ticket)) missed = null;
-    corroborated.delete(ticket);
+    pendingHeads.delete(ticket);
     feed.acknowledge(ticket);
   }
 
@@ -477,6 +483,7 @@ export function createPoolService(ports: Ports) {
     for (const ticket of tickets.keys()) if (tracksReceipt(ticket)) acknowledgeTrackedReceipt(ticket);
     return (
       readRequested ||
+      pendingHeads.size > 0 ||
       seen?.purchase ||
       checkingOpening(seen, readAt) ||
       tickets.size > 0 ||
@@ -525,25 +532,23 @@ export function createPoolService(ports: Ports) {
     if (denials >= FEED_DENIALS) feed.distrust();
     if (head) {
       const hinted = feed.pending().tickets.has(head);
-      if (hinted) {
-        corroborated.add(head);
-        if (missed?.ticket === head) missed = null;
-      }
+      const tracked = tracksReceipt(head);
       if (seen && now >= seen.since) {
         if (hinted || seen.purchase || checkingOpening(seen, now)) {
           checkedOpening = seen.since;
           if (missed?.ticket === head) missed = null;
-        } else if (!corroborated.has(head) && missed?.ticket !== head && !tracksReceipt(head))
+        } else if (!pendingHeads.has(head) && missed?.ticket !== head && !tracked)
           missed = { ticket: head, at: now };
       }
-      feed.acknowledge(head);
+      if (tracked) acknowledgeTrackedReceipt(head);
+      else pendingHeads.add(head);
     }
     return { head };
   }
 
   /** The message about a purchase can arrive a moment after the read that found it. */
   function checkFeed() {
-    for (const ticket of corroborated) if (tracksReceipt(ticket)) acknowledgeTrackedReceipt(ticket);
+    for (const ticket of pendingHeads) if (tracksReceipt(ticket)) acknowledgeTrackedReceipt(ticket);
     if (!missed || clock.now() < missed.at + LAG_MS) return;
     const seen = feed.state();
     if (
