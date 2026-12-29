@@ -173,7 +173,7 @@ type Ports = {
     /** Whether the settling RPC serves transactions. Without them, every purchase would end as a refund. */
     servesHistory(): Promise<boolean>;
     readPurchase(ticket: string): Promise<PurchaseView>;
-    queueHead(): Promise<string | null>;
+    queueHead(onFinalizedRead?: (slot: number) => void): Promise<string | null>;
     finalizedSlot(): Promise<number>;
     readOutcome(ticket: string): Promise<{ outcome: OutcomeState }>;
     feePayerBalance(): Promise<number>;
@@ -229,15 +229,18 @@ export function createPoolService(ports: Ports) {
   let judgeAgainAt = 0;
   let fullMinute = 0;
   let warned: number | null = null;
-  /** When the pool was last read for unused reservations alone. */
+  /** When the last successful pool read began. */
   let poolReadAt = 0;
   let denials = 0;
-  /** `since` of the news of the feed that led to a purchase. */
-  let answered = 0;
+  let checkedOpening = 0;
+  /** A notification needs a pool read even if the subscription ends before the next pass. */
+  let readRequested = false;
   /** What the pass in progress read for reservations alone, or null when it did not read for them. */
   let found: { head: string | null } | 'unsure' | null = null;
-  /** When a purchase was found that the feed had not named, or 0. */
-  let missedAt = 0;
+  /** A finalized head that the feed still has time to report. */
+  let missed: { ticket: string; at: number } | null = null;
+  /** Finalized queue heads that still need a saved job or explicit tracking. */
+  const pendingHeads = new Set<string>();
   /** `at` is the time before the read, so its age is never too low. */
   let slot: { value: number; at: number } | null = null;
   /** `finished` is the number of finished tickets before the read. */
@@ -395,22 +398,29 @@ export function createPoolService(ports: Ports) {
         await applyConfig();
         checkFeed();
         found = null;
-        let head: string | null = null;
-        if (!accepted()) {
-          found = await findPurchase();
-          head = found === 'unsure' ? null : found.head;
-          if (!head) {
-            flushState();
-            // After the last reservation a purchase can still wait, and its deadline is seconds away.
-            return found === 'unsure' && clock.now() < store.number('watchUntil') + LAST_PURCHASE_MS;
+        const following = accepted();
+        const read = following ? ((await readQueue()) ?? 'unsure') : await findPurchase();
+        const head = read === 'unsure' ? null : read.head;
+        if (!following && !head) {
+          found = read;
+          if (read !== 'unsure') {
+            await reconcilePendingHeads(null);
+            if (hasNews(feed.state(), poolReadAt)) found = 'unsure';
           }
-          found = null;
+          flushState();
+          // After the last reservation a purchase can still wait, and its deadline is seconds away.
+          return (
+            pendingHeads.size > 0 ||
+            (found === 'unsure' && clock.now() < store.number('watchUntil') + LAST_PURCHASE_MS)
+          );
         }
         const progress = await settler.advanceAll(head);
         await trackUnsaved(progress);
+        if (head && pendingHeads.has(head) && tracksReceipt(head)) acknowledgeTrackedReceipt(head);
         // Nothing follows this purchase yet, so the next pass has to find it again.
-        if (head && !accepted()) poolReadAt = answered = 0;
+        if (!following && head && !accepted()) poolReadAt = 0;
         await judge();
+        if (read !== 'unsure') await reconcilePendingHeads(head);
         flushState();
         // A record that cannot be published yet waits for the slow interval. A stopped settlement still
         // turns into a refund at its deadline.
@@ -418,7 +428,7 @@ export function createPoolService(ports: Ports) {
           (state) =>
             state.status !== 'unsupported' && !(state.status === 'stopped' && state.purpose !== 'settle'),
         );
-        return moving || store.unjudged().length > 0;
+        return pendingHeads.size > 0 || moving || store.unjudged().length > 0;
       },
       async recover() {
         if (seconds() >= store.number('scannedAt') + SCAN_INTERVAL) {
@@ -430,14 +440,16 @@ export function createPoolService(ports: Ports) {
     },
     checkAll: ports.checkAll,
     hasWork: async () =>
+      pendingHeads.size > 0 ||
       (await store.settlement.unfinished()).length > 0 ||
       (await store.checks.unpublished(clock.now())).length > 0 ||
       store.unjudged().length > 0 ||
       store.number('stateVersion') !== store.number('stateWritten'),
     // The last reservation has just ended when this is called, so the read of the same pass answers it.
     async queueHead() {
-      if (found === 'unsure') throw new Error('The pool was not read');
-      return found ? found.head : chain.queueHead();
+      const read = found ?? (await readQueue());
+      if (!read || read === 'unsure') throw new Error('The pool was not read');
+      return read.head;
     },
     background: ports.background,
   });
@@ -450,14 +462,36 @@ export function createPoolService(ports: Ports) {
     const now = clock.now();
     if (watchOnSchedule(store.watchReads(utcDay(now)), now)) return 0;
     const seen = feed.state();
+    if (hasNews(seen, poolReadAt)) return 0;
     // Something may have happened just before the feed was lost.
     if (!seen) return feed.lostAt() >= poolReadAt ? 0 : UNWATCHED_GAP_MS;
-    return hasNews(seen, poolReadAt) ? 0 : WATCHED_GAP_MS;
+    return WATCHED_GAP_MS;
   }
 
-  /** Whether a read at this time could still miss what the feed knows. */
-  const hasNews = (seen: NonNullable<FeedState>, readAt: number) =>
-    seen.purchase || (seen.since !== answered && readAt < seen.until);
+  const checkingOpening = (seen: FeedState, readAt: number) =>
+    seen !== null && seen.since !== checkedOpening && readAt < seen.since + LAG_MS;
+
+  const tracksReceipt = (ticket: string) => store.hasJob(ticket) || store.hasUnsaved(ticket);
+
+  function acknowledgeTrackedReceipt(ticket: string) {
+    if (missed?.ticket === ticket && feed.pending().tickets.has(ticket)) missed = null;
+    pendingHeads.delete(ticket);
+    feed.acknowledge(ticket);
+  }
+
+  /** Whether a read at this time could still miss something reported by the feed. */
+  function hasNews(seen: FeedState, readAt: number) {
+    const { tickets, accountUntil } = feed.pending();
+    for (const ticket of tickets.keys()) if (tracksReceipt(ticket)) acknowledgeTrackedReceipt(ticket);
+    return (
+      readRequested ||
+      pendingHeads.size > 0 ||
+      seen?.purchase ||
+      checkingOpening(seen, readAt) ||
+      tickets.size > 0 ||
+      accountUntil > clock.now()
+    );
+  }
 
   /**
    * Look for a purchase, as far as reservations alone justify a read. A wrong feed only delays it. The pool
@@ -477,47 +511,94 @@ export function createPoolService(ports: Ports) {
     }
     if (reserved && now - poolReadAt < watchGap()) return 'unsure';
     store.countWatchRead(day);
+    return (await readQueue()) ?? 'unsure';
+  }
+
+  /** Use the same finalized observation to check the feed whether or not there are saved jobs. */
+  async function readQueue() {
+    const now = clock.now();
+    const requested = readRequested;
+    readRequested = false;
     let head: string | null;
     try {
-      head = await chain.queueHead();
+      head = await chain.queueHead(feed.reconcileAccount());
     } catch (error) {
+      readRequested ||= requested;
       report({ code: 'queue-unavailable', reason: failureReason(error) });
-      return 'unsure';
+      return null;
     }
     poolReadAt = now;
     const seen = feed.state();
     denials = seen?.purchase && !head && now >= seen.until ? denials + 1 : 0;
     if (denials >= FEED_DENIALS) feed.distrust();
-    const news = seen !== null && hasNews(seen, now);
-    if (!head && news) return 'unsure';
-    if (head && news) answered = seen.since;
-    else if (head && seen) missedAt = now;
+    if (head) {
+      const hinted = feed.pending().tickets.has(head);
+      const tracked = tracksReceipt(head);
+      if (seen && now >= seen.since) {
+        if (hinted || seen.purchase || checkingOpening(seen, now)) {
+          checkedOpening = seen.since;
+          if (missed?.ticket === head) missed = null;
+        } else if (!pendingHeads.has(head) && missed?.ticket !== head && !tracked)
+          missed = { ticket: head, at: now };
+      }
+      if (tracked) acknowledgeTrackedReceipt(head);
+      else pendingHeads.add(head);
+    }
     return { head };
   }
 
   /** The message about a purchase can arrive a moment after the read that found it. */
   function checkFeed() {
-    if (!missedAt || clock.now() < missedAt + LAG_MS) return;
+    for (const ticket of pendingHeads) if (tracksReceipt(ticket)) acknowledgeTrackedReceipt(ticket);
+    if (!missed || clock.now() < missed.at + LAG_MS) return;
     const seen = feed.state();
-    // The account moves only `until`.
-    if (seen && Math.max(seen.since, seen.until - PURCHASE_LAG_MS) < missedAt) feed.distrust();
-    missedAt = 0;
+    if (
+      seen &&
+      Math.max(seen.since, seen.until - PURCHASE_LAG_MS) < missed.at &&
+      !feed.pending().tickets.has(missed.ticket)
+    )
+      feed.distrust();
+    missed = null;
   }
 
   function stop(incident: Omit<StopIncident, 'number' | 'since'>) {
-    report({ code: 'stopped', ...store.addStop({ ...incident, now: seconds() }) });
+    const saved = store.addStop({ ...incident, now: seconds() });
+    if (saved) report({ code: 'stopped', ...saved });
+  }
+
+  /** The current head has its own settlement pass. Other heads need their own finalized result. */
+  async function reconcilePendingHeads(head: string | null) {
+    for (const ticket of pendingHeads) {
+      if (ticket === head) continue;
+      if (tracksReceipt(ticket)) {
+        acknowledgeTrackedReceipt(ticket);
+        continue;
+      }
+      try {
+        const view = await chain.readPurchase(ticket);
+        const state = view.state === 'closed' ? (await closedOutcome(ticket))?.status : view.state;
+        if (state !== 'settled' && state !== 'refunded') continue;
+        if (state === 'refunded' && pendingHeads.has(ticket) && !tracksReceipt(ticket))
+          stop({ reason: 'refunded', ticket, slots: null });
+        acknowledgeTrackedReceipt(ticket);
+      } catch (error) {
+        report({ code: 'outcome-unavailable', reason: failureReason(error) });
+      }
+    }
   }
 
   /** Follow pending tickets that no job covers, so that they close the pool and their refund stops it. */
   async function trackUnsaved(progress: ReadonlyMap<string, SettlementProgress>) {
     try {
       for (const [ticket, state] of progress) {
-        if (await store.settlement.load(ticket)) store.dropUnsaved(ticket);
-        else if (!store.unsaved().includes(ticket))
+        if (store.hasJob(ticket)) {
+          store.dropUnsaved(ticket);
+        } else if (!store.hasUnsaved(ticket))
           store.addUnsaved(
             ticket,
             (state.status === 'unsupported' ? state.acceptedSlot : null) ?? (await chain.finalizedSlot()),
           );
+        acknowledgeTrackedReceipt(ticket);
       }
       for (const ticket of store.unsaved().filter((ticket) => !progress.has(ticket))) {
         const view = await chain.readPurchase(ticket);
@@ -1071,7 +1152,12 @@ export function createPoolService(ports: Ports) {
 
   return {
     ...api,
-    notifyPurchase: () => settlementAlarm.set(clock.now()),
+    notifyPurchase() {
+      const seen = feed.state();
+      if (seen && !hasNews(seen, poolReadAt)) return Promise.resolve();
+      readRequested = true;
+      return settlementAlarm.set(clock.now());
+    },
     /** One alarm. The watch sets the next one before anything can fail. */
     async wake() {
       if (!claims) await watch.wake();
@@ -1084,8 +1170,7 @@ export function createPoolService(ports: Ports) {
         }
       }
       // News that arrived after the read of this pass has set the alarm, but the end of the pass can replace it.
-      const seen = feed.state();
-      if (!accepted() && seen && hasNews(seen, poolReadAt)) await watch.soon();
+      if (!accepted() && hasNews(feed.state(), poolReadAt)) await watch.soon();
       advanceClaims();
       reportProofs();
       advanceProofs();

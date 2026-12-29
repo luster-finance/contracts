@@ -120,7 +120,15 @@ function start(host: ReturnType<typeof previous>, balance: number) {
       readOutcome: async () => ({ outcome: {} as DrawOutcome }),
       feePayerBalance: async () => balance,
     },
-    feed: { open() {}, state: () => null, lostAt: () => 0, distrust() {} },
+    feed: {
+      open() {},
+      state: () => null,
+      pending: () => ({ tickets: new Map(), accountUntil: 0 }),
+      acknowledge() {},
+      reconcileAccount: () => undefined,
+      lostAt: () => 0,
+      distrust() {},
+    },
     sources: ['settle'],
     limited: () => false,
     writeState: async () => {},
@@ -158,7 +166,7 @@ test.each(['caef77b', 'dfed09c', 'e60998a', '02e960e'] as const)(
     expect((await service.reserve(request('c'.repeat(32)))).state).toBe('stopped');
     // Incident numbers continue after the last one.
     const next = store.addStop({ reason: 'late', ticket: 'new', slots: 73, now: 76 });
-    expect(next.number).toBe(78);
+    expect(next?.number).toBe(78);
   },
 );
 

@@ -70,7 +70,7 @@ export interface SettlementChain {
   confirmedSlot(): Promise<number>;
   finalizedBlockHeight(): Promise<number>;
   /** The oldest unsettled ticket of the finalized fixed pool. */
-  queueHead(): Promise<string | null>;
+  queueHead(onFinalizedRead?: (slot: number) => void): Promise<string | null>;
   /** Refunded tickets whose principal is still in escrow. A refund removes its ticket from the queue. */
   unclaimedRefunds(): Promise<string[]>;
   /** Null when the finalized ticket no longer needs the transaction. */
@@ -373,15 +373,16 @@ export function createEcvrfSettler({
 
     /**
      * Advance the queue head and every saved ticket. One ticket cannot stop another. A caller that has just
-     * read the head passes it, so that a second read cannot lose it.
+     * read the head passes it, including null for an empty queue or an unavailable read.
      */
     async advanceAll(known?: string | null) {
       const head =
-        known ??
-        (await chain.queueHead().catch((error) => {
-          report({ code: 'queue-unavailable', reason: failureReason(error) });
-          return null;
-        }));
+        known === undefined
+          ? await chain.queueHead().catch((error) => {
+              report({ code: 'queue-unavailable', reason: failureReason(error) });
+              return null;
+            })
+          : known;
       const tickets = new Set([...(head ? [head] : []), ...(await store.unfinished())]);
       return new Map(
         await Promise.all([...tickets].map(async (ticket) => [ticket, await advance(ticket)] as const)),

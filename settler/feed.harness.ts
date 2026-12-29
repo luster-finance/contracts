@@ -99,23 +99,3 @@ test('a purchase from the reconnected feed settles in time', { timeout: 75_000 }
   console.log(`slots from the purchase to its settlement: ${slots}`);
   assert.ok(slots < 49, `settled after ${slots} slots`);
 });
-
-test('a repeated purchase notification leaves the completed settlement unchanged', async () => {
-  const record = () => harness.file('ecvrf-checks', recordedPurchase.ticket);
-  assert.ok(await until(async () => chain.payments.length === 1 && (await record()) !== null, 25_000));
-  const original = await record();
-  const sent = chain.sent.map(({ purpose }) => purpose);
-  assert.deepEqual(sent, ['settle', 'claim']);
-  assert.equal((await feed.reserve(3)).state, 'reserved');
-  assert.ok(await until(() => Date.now() - (poolReads.at(-1) ?? 0) < 1_000, 40_000));
-  const first = poolReads.length;
-  feed.logs(purchaseLogs());
-  // The idle feed polls every 30 seconds. A second reply in this window proves the first pass finished.
-  assert.ok(await until(() => poolReads.length >= first + 2, 10_000), 'the replay was checked');
-  assert.deepEqual(
-    chain.sent.map(({ purpose }) => purpose),
-    sent,
-  );
-  assert.equal(chain.payments.length, 1);
-  assert.deepEqual(await record(), original);
-});

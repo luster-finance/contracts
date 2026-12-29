@@ -78,6 +78,7 @@ function fixture(closing?: Closing) {
     duringPass: null as null | (() => Promise<void>),
     background: [] as Promise<void>[],
     feed: null as null | (Omit<NonNullable<FeedState>, 'until'> & { until?: number }),
+    feedTickets: new Map<string, number>(),
     feedLostAt: 0,
     feedOpens: 0,
   };
@@ -167,6 +168,9 @@ function fixture(closing?: Closing) {
       feed: {
         open: () => void s.feedOpens++,
         state: () => s.feed && { until: s.feed.since + 12_000, ...s.feed },
+        pending: () => ({ tickets: s.feedTickets, accountUntil: 0 }),
+        acknowledge: (ticket) => void s.feedTickets.delete(ticket),
+        reconcileAccount: () => undefined,
         lostAt: () => s.feedLostAt,
         distrust: () => void (s.feed = null),
       },
@@ -937,11 +941,26 @@ test('a stop found while the reservation is being saved is returned', async () =
 test('an older number ends nothing once another incident is saved', () => {
   const { store } = fixture();
   const incident = { reason: 'late', ticket: 'ticket', slots: 80, now: start } as const;
-  expect([store.addStop(incident).number, store.addStop(incident).number]).toEqual([start, start + 1]);
+  expect([store.addStop(incident)?.number, store.addStop(incident)?.number]).toEqual([start, start + 1]);
   expect(store.resume(start, start)).toBe(false);
   expect(store.activeStops()).toHaveLength(2);
   expect(store.resume(start + 1, start)).toBe(true);
   expect(store.activeStops()).toEqual([]);
+});
+
+test('the same refund keeps one stop record through a resume', () => {
+  const { host, store } = fixture();
+  const refund = { reason: 'refunded', ticket: 'first', slots: null, now: start } as const;
+  expect(store.addStop(refund)?.number).toBe(start);
+  expect(store.addStop(refund)).toBeNull();
+  expect(store.activeStops()).toHaveLength(1);
+  expect(store.resume(start, start + 1)).toBe(true);
+
+  const resumed = createPoolStore(host);
+  expect(resumed.addStop({ ...refund, now: start + 2 })).toBeNull();
+  expect(resumed.activeStops()).toEqual([]);
+  expect(resumed.addStop({ ...refund, ticket: 'second' })?.number).toBe(start + 1);
+  expect(resumed.activeStops()).toMatchObject([{ reason: 'refunded', ticket: 'second' }]);
 });
 
 test('an RPC that fails, times out or answers 429 makes the pool unavailable without a reservation', async () => {
@@ -1741,13 +1760,66 @@ test('a lost feed is followed by one read at once', async () => {
 });
 
 test('a purchase that only the logs name does not end the feed', async () => {
-  const { s, wake } = await saving();
-  s.feed = { since: s.now, purchase: false };
+  const { s, service, save, store, wake } = await saving();
+  s.feed = { since: 1, purchase: false };
+  s.feedTickets.set('ticket', s.now + 30_000);
   s.head = 'ticket';
+  s.duringPass = () => save('ticket');
   const { passes } = s;
+  await service.notifyPurchase();
   await wake();
   expect(s.passes).toBe(passes + 1);
+  expect(s.heads.at(-1)).toBe('ticket');
+  expect(store.hasJob('ticket')).toBe(true);
+  expect(s.feedTickets.size).toBe(0);
   expect(s.feed).not.toBeNull();
+
+  const next = s.alarm;
+  s.feedTickets.set('ticket', s.now + 30_000);
+  await service.notifyPurchase();
+  expect(s.feedTickets.size).toBe(0);
+  expect(s.alarm).toBe(next);
+});
+
+test('durably tracked purchases answer their own receipt hints', async () => {
+  const { s, service, save, store } = await saving();
+  s.feed = { since: 1, purchase: false };
+  await save('finished', { outcome: 'settled', finished: true });
+  store.addUnsaved('tracked', accepted);
+  s.feedTickets.set('finished', s.now + 30_000);
+  s.feedTickets.set('tracked', s.now + 30_000);
+  const next = s.alarm;
+
+  await service.notifyPurchase();
+  expect(s.feedTickets.size).toBe(0);
+  expect(s.alarm).toBe(next);
+
+  s.feedTickets.set('open', s.now + 30_000);
+  await service.notifyPurchase();
+  expect([...s.feedTickets.keys()]).toEqual(['open']);
+  expect(s.alarm).toBe(s.now);
+});
+
+test('a finalized receipt can pass to its own tracking record', async () => {
+  const { s, store, wake } = await saving();
+  s.feed = { since: 1, purchase: true };
+  s.feedTickets.set('head', s.now + 30_000);
+  s.feedTickets.set('other', s.now + 30_000);
+  s.head = 'head';
+  s.progress.set('head', { status: 'waiting', for: 'finality' });
+
+  await wake();
+  expect(s.heads.at(-1)).toBe('head');
+  expect(store.hasUnsaved('head')).toBe(true);
+  expect(store.hasUnsaved('other')).toBe(false);
+  expect([...s.feedTickets.keys()]).toEqual(['other']);
+});
+
+test('scheduled pool checks can find a purchase without a subscription', async () => {
+  const { s, wake } = await saving();
+  s.head = 'ticket';
+  for (let pass = 0; pass < 5 && s.heads.length === 0; pass++) await wake();
+  expect(s.heads).toEqual(['ticket']);
 });
 
 test('an accepted purchase gets a pass every three seconds, also while the feed watches', async () => {
@@ -1761,6 +1833,20 @@ test('an accepted purchase gets a pass every three seconds, also while the feed 
   expect(s.alarm! - s.now).toBe(3_000);
   await wake();
   expect(s.alarm! - s.now).toBe(3_000);
+});
+
+test('a settlement pass reuses the finalized read that checks the subscription', async () => {
+  const { s, save, wake } = await saving();
+  await save('ticket');
+  s.feed = { since: 1, purchase: true };
+  s.feedTickets.set('ticket', s.now + 30_000);
+  s.head = 'ticket';
+  const { head } = s.reads;
+
+  await wake();
+  expect(s.reads.head).toBe(head + 1);
+  expect(s.heads.at(-1)).toBe('ticket');
+  expect(s.feedTickets.size).toBe(0);
 });
 
 test('a purchase that was found but not saved is read again with the next pass', async () => {
@@ -1780,7 +1866,7 @@ test('a purchase that was found but not saved is read again with the next pass',
     expect(s.reads.head).toBe(head + 2);
     await save('ticket');
     await wake();
-    expect(s.reads.head).toBe(head + 2);
+    expect(s.reads.head).toBe(head + 3);
   }
 });
 
@@ -1816,7 +1902,7 @@ test('a feed that contradicts the settling RPC is dropped', async () => {
     expect(missed.s.feed).not.toBeNull();
     // The message can also arrive a moment after the read.
     const at = missed.s.now + 100;
-    if (late === 'logs') missed.s.feed = { since: at, until: at + 30_000, purchase: false };
+    if (late === 'logs') missed.s.feedTickets.set('ticket', at + 30_000);
     if (late === 'account') missed.s.feed = { since: 1, until: at + 30_000, purchase: true };
     missed.s.alarm = missed.s.now + 12_000;
     await missed.wake();
