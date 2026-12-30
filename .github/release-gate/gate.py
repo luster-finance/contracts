@@ -80,7 +80,7 @@ def plan(repo, event_name, target, event, head_ref=""):
         "head": head,
         "proofs": not docs_only,
         "binary": event_name == "pull_request" and not docs_only
-        and (not head_ref or head_ref.endswith("-gacha-proofs")),
+        and (not head_ref or head_ref.casefold().endswith("-gacha-proofs")),
         "reason": (
             "unrelated documentation only" if docs_only
             else "verification-relevant or unclassified diff" if complete

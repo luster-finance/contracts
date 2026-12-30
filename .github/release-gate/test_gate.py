@@ -73,6 +73,22 @@ class TargetPlanTest(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "parents"):
             plan(self.repo, "pull_request", merge, {"pull_request": {"base": {"sha": self.base}}})
 
+    def test_mixed_case_proof_branch_requires_binary_comparison(self):
+        branch = "topic-GaChA-PrOoFs"
+        self.git("checkout", "-qb", branch)
+        head = self.commit("programs/gacha/src/settlement.rs", "Synthetic proof-relevant change")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", branch)
+        target = self.git("rev-parse", "HEAD")
+        event = {"pull_request": {"base": {"sha": self.base}, "head": {"sha": head}}}
+        selection = plan(self.repo, "pull_request", target, event, branch)
+        self.assertTrue(selection["binary"])
+        passing_jobs = {"target": "success", "program": "success", "proofs": "success"}
+        require_results(selection, {**passing_jobs, "same-gacha-binary": "success"})
+        for jobs in (passing_jobs, {**passing_jobs, "same-gacha-binary": "skipped"}):
+            with self.subTest(jobs=jobs), self.assertRaisesRegex(GateError, "same-gacha-binary"):
+                require_results(selection, jobs)
+
     def test_gate_rejects_a_moved_base_or_replaced_merge_ref(self):
         target = self.commit("docs/INDEXING.md", "Current")
         verify_current(self.repo, ".", {"refs/heads/main": target})
@@ -130,11 +146,9 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "programs"):
             verify_receipts(self.root, self.identity, selection, (0, 0))
 
-    def test_proof_only_branch_cannot_skip_binary_comparison(self):
+    def test_proof_only_branch_needs_the_binary_receipt(self):
         with self.assertRaisesRegex(GateError, "same-gacha-binary"):
-            require_results({"proofs": True, "binary": True}, {
-                "target": "success", "program": "success", "proofs": "success", "same-gacha-binary": "skipped"
-            })
+            verify_receipts(self.root, self.identity, {"proofs": True, "binary": True}, (24, 48))
 
     def test_old_attempt_wrong_commit_or_wrong_tree_cannot_substitute(self):
         for field, value in (("target", "c" * 40), ("tree", "d" * 40), ("attempt", "2")):
