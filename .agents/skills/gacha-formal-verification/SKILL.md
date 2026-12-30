@@ -11,9 +11,9 @@ Use the [coverage table](#coverage) when a diff changes a listed function, its i
 
 Kani runs only on GitHub Actions. A result holds only for the commit of its run. This repository and its Actions logs are public, so the public log has only the number of each result.
 
-1. Start the [Gacha proofs workflow](../../../.github/workflows/gacha-proofs.yml). Its `on:` block names the events, branches and paths that start it, so push a commit that matches them. A draft pull request runs no proof, and marking it ready starts them. Use `gh run rerun <run id>` to repeat a run. Rerunning a run from the time when the pull request was a draft still runs no proof, because a rerun keeps the original event.
+1. Open or update a ready PR to start the [Contracts workflow](../../../.github/workflows/check.yml). The `target` job decides whether the tested tree needs proofs. It logs the PR merge candidate SHA and tree or the main push SHA and tree. A draft runs no proof. To repeat verification of a current target, use `gh run rerun <run id>` for the entire run. The gate needs every receipt from the same attempt. If the base or PR head moved, update the branch and run again on the new candidate. [Release gate](../../../docs/CONTRACT-RELEASE-GATE.md)
 2. Read the build step first. It compiles the harnesses and verifies nothing. Its errors are public.
-3. Read the last two lines of `Count the results` in each of the eight jobs. The job fails unless every count except `passed` and `caught` is zero.
+3. Read the last two lines of `Count the results` in each of the eight jobs. The job fails unless every count except `passed` and `caught` is zero. The `release-gate` summary records the verified totals and target.
 
    ```text
    proofs: passed N, failed N, timed out N, no result N
@@ -52,7 +52,7 @@ openssl req -x509 -newkey rsa:3072 -nodes -days 30 -subj '/CN=LUS-231 CI explora
 
 ### Compare the program binary
 
-`same-gacha-binary` runs on a branch whose name ends in `-gacha-proofs`. It builds the base and the head at the same path with `compare-sbf.sh`, with the default features and with `--no-default-features` for the recovery build. If the hashes differ, it builds the base again to check whether the base reproduces.
+`same-gacha-binary` runs when proofs are required on a PR branch whose name ends in `-gacha-proofs`. It builds the exact PR base and merge candidate at the same path with `compare-sbf.sh`, with the default features and with `--no-default-features` for the recovery build. If the hashes differ, it builds the base again to check whether the base reproduces.
 
 ## Judge a failure
 
