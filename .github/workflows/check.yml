@@ -10,6 +10,27 @@ concurrency:
   group: contracts-check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  target:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      proofs: ${{ steps.plan.outputs.proofs }}
+      binary: ${{ steps.plan.outputs.binary }}
+      base: ${{ steps.plan.outputs.base }}
+    steps:
+      - name: Require a PR ready for review
+        if: github.event.pull_request.draft
+        run: exit 1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run release gate regression tests
+        run: python3 -B -m unittest discover -s .github/release-gate
+      - name: Plan verification for this target
+        id: plan
+        run: python3 .github/release-gate/gate.py plan
   program:
     # Together these are `just verify`.
     strategy:
@@ -26,7 +47,10 @@ jobs:
           exit 1
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
+      - name: Verify and log the checkout
+        run: python3 .github/release-gate/gate.py identify
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
@@ -60,3 +84,119 @@ jobs:
         with:
           name: contracts-verification-${{ matrix.suite }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/contracts-verification.log
+      - name: Record completed suite
+        run: python3 .github/release-gate/gate.py record "${{ matrix.suite }}"
+      - name: Upload suite receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-evidence-${{ github.run_attempt }}-${{ matrix.suite }}
+          path: ${{ runner.temp }}/${{ matrix.suite }}.json
+          if-no-files-found: error
+  proofs:
+    needs: target
+    if: needs.target.outputs.proofs == 'true'
+    runs-on: ubuntu-24.04
+    # GitHub stops a job after 360 minutes. check-proofs.sh rejects a share that could pass this limit.
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        # Give the longest shares from the two #61 main runs an earlier queue position.
+        share: [7, 6, 5, 8, 4, 1, 3, 2]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify and log the checkout
+        run: python3 .github/release-gate/gate.py identify
+      - name: Install Kani 0.69.0
+        timeout-minutes: 20
+        run: |
+          cargo +stable install --locked kani-verifier --version 0.69.0
+          cargo kani setup
+          cargo kani --version
+          cargo +stable fetch --locked
+      # This step compiles the harnesses and verifies nothing, so its errors can be public.
+      - name: Build the harnesses
+        timeout-minutes: 40
+        run: cargo kani --only-codegen -Z stubbing -p gacha --lib
+      - name: Count the results
+        shell: bash
+        run: |
+          bash .github/gacha-proofs/check-proofs.sh ${{ matrix.share }} ${{ strategy.job-total }} | tee "$RUNNER_TEMP/proof-counts.txt"
+          python3 .github/release-gate/gate.py record "proof-${{ matrix.share }}" "$RUNNER_TEMP/proof-counts.txt"
+      - name: Upload proof receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-evidence-${{ github.run_attempt }}-proof-${{ matrix.share }}
+          path: ${{ runner.temp }}/proof-${{ matrix.share }}.json
+          if-no-files-found: error
+      - name: Save the encrypted log of a failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: share-${{ matrix.share }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/share-${{ matrix.share }}-attempt-${{ github.run_attempt }}.p7m
+          if-no-files-found: ignore
+          retention-days: 1
+  same-gacha-binary:
+    # Wait for the proof runners to free up before starting the comparison.
+    needs: [target, proofs]
+    if: ${{ !cancelled() && needs.target.outputs.binary == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify and log the checkout
+        run: python3 .github/release-gate/gate.py identify
+      - name: Install the pinned SBF builder distribution
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o agave.tar.bz2
+          echo '165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  agave.tar.bz2' | sha256sum -c -
+          tar -xjf agave.tar.bz2
+          echo "$RUNNER_TEMP/solana-release/bin" >> "$GITHUB_PATH"
+      - name: Compare Gacha SBF binaries
+        env:
+          BASE_SHA: ${{ needs.target.outputs.base }}
+        run: bash .github/gacha-proofs/compare-sbf.sh "$BASE_SHA" "$GITHUB_SHA"
+      - name: Record completed comparison
+        run: python3 .github/release-gate/gate.py record same-gacha-binary
+      - name: Upload comparison receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-evidence-${{ github.run_attempt }}-same-gacha-binary
+          path: ${{ runner.temp }}/same-gacha-binary.json
+          if-no-files-found: error
+  release-gate:
+    needs: [target, program, proofs, same-gacha-binary]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download release evidence
+        id: evidence
+        if: needs.target.result == 'success' && needs.program.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: release-evidence-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/release-evidence
+      - name: Require complete evidence for the current target
+        if: ${{ always() }}
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+          EVIDENCE_DOWNLOAD: ${{ steps.evidence.outcome }}
+        run: python3 .github/release-gate/gate.py accept
