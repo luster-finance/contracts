@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test';
 import { openSqliteHost } from '../settler/sqlite-host';
 import { REQUESTS_PER_RETURN, RETURN_REQUESTS_PER_DAY } from '../settler/guard';
 import { createPoolStore, type Closing } from '../settler/store';
-import { HistorySearchPaused, type ReadProofOptions } from './ecvrf-proofs';
+import { HistorySearchPaused, ProofReadPending, type ReadProofOptions } from './ecvrf-proofs';
 import {
   createEcvrfReturner,
   RETURNS_PER_TRANSACTION,
@@ -593,6 +593,23 @@ test('an RPC that does not answer is no missing history', async () => {
   w.readProof = null;
   await returner.prove();
   expect(store.dueProofs(w.now)).toMatchObject([{ ticket: 't0', purchase: 'bought t0' }]);
+});
+
+test('a waiting ticket resumes while another ticket completes', async () => {
+  const { w, store, add, returner, run, closed } = world();
+  await add('t0', {}, { proof: false });
+  await add('t1');
+  w.readProof = () => {
+    throw new ProofReadPending();
+  };
+  await run(MINUTE);
+  expect(closed()).toEqual(['t1']);
+  expect(store.returns.missingProof(w.now)).toMatchObject({ ticket: 't0', reads: 0 });
+  w.readProof = null;
+  await returner.prove();
+  store.markProofPublished('t0');
+  await run(MINUTE);
+  expect(closed()).toEqual(['t0', 't1']);
 });
 
 test('a search that reached its limit goes on the next UTC day from where it paused', async () => {

@@ -1,5 +1,6 @@
 import {
   HistorySearchPaused,
+  ProofReadPending,
   type HistorySearch,
   type KnownSignatures,
   type ReadProofOptions,
@@ -320,6 +321,7 @@ export function createEcvrfReturner({ chain, store, clock, maySpend, onSpend, re
       const missing = reason === 'history' || reason === 'format';
       if (!missing) {
         store.delayProof(ticket, backOff(failures + 1));
+        if (error instanceof ProofReadPending) return true;
         throw error;
       }
       // One outage must not answer all of these reads, so only the second one follows soon.

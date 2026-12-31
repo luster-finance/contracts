@@ -573,7 +573,14 @@ export async function createFakeChain(genesisHash: string) {
           value: (params[0] as string[]).map((signature) => {
             const found = landed.get(signature);
             if (!found || found.slot > slot()) return null;
-            return { slot: found.slot, confirmations: 0, err: found.err, status: { Ok: null } };
+            const final = found.slot <= finalized();
+            return {
+              slot: found.slot,
+              confirmations: final ? null : 0,
+              err: found.err,
+              confirmationStatus: final ? 'finalized' : 'processed',
+              status: found.err === null ? { Ok: null } : { Err: found.err },
+            };
           }),
         };
       case 'getSignaturesForAddress': {

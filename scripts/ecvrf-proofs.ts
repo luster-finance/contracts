@@ -47,6 +47,8 @@ export class HistorySearchPaused extends Error {
 /** The proof disagrees with its own transactions. This never repairs itself, so nothing is published. */
 export class ProofMismatch extends Error {}
 
+export class ProofReadPending extends Error {}
+
 export const proofKey = (genesisHash: string, ticket: string, purchase: string) =>
   `ecvrf-proofs/${genesisHash}/${gachaProgram.toBase58()}/${ticket}/${purchase}.json`;
 
@@ -119,9 +121,17 @@ function ownKinds(transaction: VersionedTransactionResponse, ticket: string) {
 function recorder(
   connection: Connection,
   ticket: string,
-  { limit = Infinity, search = {} as HistorySearch } = {},
+  {
+    limit = Infinity,
+    search = {} as HistorySearch,
+    mayReadStatus = (): boolean => true,
+    readStatus = (...args: Parameters<Connection['getSignatureStatuses']>) =>
+      connection.getSignatureStatuses(...args),
+  } = {},
 ) {
   const transactions = new Map<string, VersionedTransactionResponse | null>();
+  const listed = new Map<string, number>();
+  const own = new Set<string>();
   const { before: start, ...given } = search;
   // The SDK reads these by their signature, not on its way through the history.
   const direct = new Set(Object.values(given));
@@ -142,8 +152,12 @@ function recorder(
           options as never,
         )) as VersionedTransactionResponse | null;
         transactions.set(signature, transaction);
-        if (transaction?.meta?.err === null)
-          for (const kind of ownKinds(transaction, ticket)) reached[kind] = signature;
+        if (transaction?.meta?.err === null) {
+          for (const kind of ownKinds(transaction, ticket)) {
+            own.add(signature);
+            reached[kind] = signature;
+          }
+        }
         return transaction;
       },
     },
@@ -153,11 +167,13 @@ function recorder(
         const before = options?.before;
         if (before) reached.before = before;
         count();
-        return connection.getSignaturesForAddress(
+        const page = await connection.getSignaturesForAddress(
           address,
           { ...options, before: before ?? start },
           commitment,
         );
+        if (limit !== Infinity) for (const entry of page) listed.set(entry.signature, entry.slot);
+        return page;
       },
     },
     getSlot: {
@@ -189,6 +205,22 @@ function recorder(
     if (status === 'mismatch') throw new ProofMismatch('The proof differs from its transactions');
     if (status !== 'verified')
       throw new EcvrfReadError('historyUnavailable', 'The history does not support the proof');
+    const signatures = [proof.admission.signature, proof.outcome.signature].filter((id) => direct.has(id));
+    if (signatures.length) {
+      if (!mayReadStatus()) throw new ProofReadPending('No request is left');
+      const result = await readStatus(signatures, { searchTransactionHistory: true }).catch(() => null);
+      if (
+        !signatures.every((id, i) => {
+          const status = result?.value[i];
+          return (
+            status?.err === null &&
+            status.confirmationStatus === 'finalized' &&
+            status.slot === transactions.get(id)?.slot
+          );
+        })
+      )
+        throw new ProofReadPending('Finalized transaction status is unavailable');
+    }
     return { purchase, body, slot: seenAt };
   }
   /**
@@ -205,7 +237,15 @@ function recorder(
     const complete = reached.purchase && (reached.settlement || reached.refund);
     return complete && error.code !== 'transactionNotFound' ? null : new HistorySearchPaused({});
   }
-  return { recorded, save, paused };
+  const incomplete = (error: unknown) =>
+    isAnswer(error) &&
+    [...own].some((id) => {
+      const transaction = transactions.get(id);
+      if (transaction?.meta?.err !== null) return false;
+      const position = listed.get(id);
+      return transaction.slot > slot || (position !== undefined && transaction.slot !== position);
+    });
+  return { recorded, save, paused, incomplete };
 }
 
 function proofOf({ status, signature, updatedSlot: slot, ecvrf }: FixedEcvrfDraw): EcvrfProof | null {
@@ -230,8 +270,18 @@ export async function readDrawWithProof(connection: Connection, ticket: string, 
 }
 
 /** The admission and the outcome of a finished open draw from its proof, which does without the claim. */
-export async function readDrawByProof(connection: Connection, ticket: string, purchase?: string) {
-  const proof = await readProof(connection, ticket, { purchase }, { closed: false, search: {} });
+export async function readDrawByProof(
+  connection: Connection,
+  ticket: string,
+  purchase?: string,
+  mayReadStatus?: () => boolean,
+) {
+  const proof = await readProof(
+    connection,
+    ticket,
+    { purchase },
+    { closed: false, search: {}, mayReadStatus },
+  );
   const { admission, outcome } = JSON.parse(proof.body) as EcvrfProof;
   return { admission, outcome, proof };
 }
@@ -241,20 +291,24 @@ export type ReadProofOptions = {
   closed: boolean;
   /** Where the earlier searches paused. */
   search: HistorySearch;
+  mayReadStatus?: () => boolean;
+  readStatus?: Connection['getSignatureStatuses'];
 };
 
-/** Make the proof of an earlier draw within `HISTORY_REQUESTS`, or throw `HistorySearchPaused`. */
+/** Search for an earlier draw within `HISTORY_REQUESTS`, then verify its proof. */
 export async function readProof(
   connection: Connection,
   ticket: string,
   known: KnownSignatures,
-  { closed, search }: ReadProofOptions,
+  { closed, search, mayReadStatus, readStatus }: ReadProofOptions,
 ): Promise<SavedProof> {
   const saved = Object.fromEntries(Object.entries(known).filter(([, signature]) => signature));
   const from: HistorySearch = { ...search, ...saved };
-  const { recorded, save, paused } = recorder(connection, ticket, {
+  const { recorded, save, paused, incomplete } = recorder(connection, ticket, {
     limit: HISTORY_REQUESTS,
     search: from,
+    mayReadStatus,
+    readStatus,
   });
   const read = closed ? restoreEcvrfProof : readEcvrfProof;
   try {
@@ -269,6 +323,7 @@ export async function readProof(
       known.purchase,
     );
   } catch (error) {
+    if (incomplete(error)) throw new ProofReadPending('Finalized history is incomplete');
     throw paused(error) ?? error;
   }
 }
