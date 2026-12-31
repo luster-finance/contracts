@@ -83,7 +83,7 @@ test('a ticket that somebody else closed ends with one request', async () => {
   expect(world.byMethod('return')).toEqual({ ...scan, getMultipleAccounts: 1 });
 });
 
-test('the proof of an old draw needs three more requests', async () => {
+test('the proof of an old draw stays within its request budget', async () => {
   world = await openPool({ PROOF_PUBLIC_URL: '' }, EVENING);
   await buy();
   await world.run(5 * MINUTE);
@@ -91,7 +91,13 @@ test('the proof of an old draw needs three more requests', async () => {
   world.host.sql.exec('DELETE FROM returns');
   await world.restart(all);
   expect(await world.run(5 * MINUTE, closed)).toBe(true);
-  expect(world.byMethod('return')).toEqual({ ...scan, ...oneReturn, getSlot: 1, getTransaction: 2 });
+  expect(world.byMethod('return')).toEqual({
+    ...scan,
+    ...oneReturn,
+    getSlot: 1,
+    getSignaturesForAddress: 1,
+    getTransaction: 2,
+  });
 });
 
 test('a draw that somebody closed before its proof was made gets the proof from the history', async () => {
@@ -108,6 +114,7 @@ test('a draw that somebody closed before its proof was made gets the proof from 
     ...scan,
     getMultipleAccounts: 1,
     getSlot: 1,
+    getSignaturesForAddress: 1,
     getTransaction: 2,
   });
 });
@@ -261,7 +268,11 @@ test('while returns are off, an old draw gets its proof from the requests that w
   const before = world.count('winner');
   await world.run(10 * MINUTE);
   expect(world.published.size).toBe(1);
-  expect(world.byMethod('winner', before)).toEqual({ getSlot: 1, getTransaction: 2 });
+  expect(world.byMethod('winner', before)).toEqual({
+    getSlot: 1,
+    getSignaturesForAddress: 1,
+    getTransaction: 2,
+  });
   expect(world.count('return')).toBe(0);
 });
 
@@ -274,7 +285,7 @@ async function withoutProof() {
 }
 
 test.each([
-  ['with the saved signatures', { getTransaction: 2 }],
+  ['with the saved signatures', { getSignaturesForAddress: 1, getTransaction: 2 }],
   ['without them', { getSignaturesForAddress: 1, getTransaction: 4 }],
 ])('while returns are off, a ticket that somebody closed gets its proof, %s', async (name, search) => {
   await withoutProof();

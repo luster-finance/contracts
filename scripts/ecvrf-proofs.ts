@@ -33,7 +33,11 @@ export const HISTORY_REQUESTS = 20;
  * How far the searches of a history have come, from the newest transaction to older ones. `before` is the last
  * one that was read, and the others are the draw's own transactions among those already passed.
  */
-export type HistorySearch = KnownSignatures & { close?: string; before?: string };
+export type HistorySearch = KnownSignatures & {
+  close?: string;
+  before?: string;
+  slots?: Record<string, number>;
+};
 
 /** The search used up its requests, or has to start again. The next one goes on from `search`. */
 export class HistorySearchPaused extends Error {
@@ -119,14 +123,15 @@ function ownKinds(transaction: VersionedTransactionResponse, ticket: string) {
 function recorder(
   connection: Connection,
   ticket: string,
-  { limit = Infinity, search = {} as HistorySearch } = {},
+  { limit = Infinity, search }: { limit?: number; search?: HistorySearch } = {},
 ) {
   const transactions = new Map<string, VersionedTransactionResponse | null>();
-  const { before: start, ...given } = search;
-  // The SDK reads these by their signature, not on its way through the history.
-  const direct = new Set(Object.values(given));
-  const reached: HistorySearch = { ...search };
-  let slot = 0;
+  const { before: start, slots, ...given } = search ?? {};
+  const positions = search && new Map(Object.entries(slots ?? {}));
+  const direct = new Set<string>();
+  const reached: Omit<HistorySearch, 'slots'> = start ? { before: start } : {};
+  let firstPage: Awaited<ReturnType<Connection['getSignaturesForAddress']>> | undefined;
+  let slot: number | undefined;
   let requests = 0;
   function count() {
     if (requests++ >= limit) throw new Error('No request is left');
@@ -141,6 +146,12 @@ function recorder(
           signature,
           options as never,
         )) as VersionedTransactionResponse | null;
+        if (
+          positions &&
+          transaction &&
+          (transaction.slot !== positions.get(signature) || transaction.slot > (slot ?? 0))
+        )
+          throw new Error('Inconsistent finalized history');
         transactions.set(signature, transaction);
         if (transaction?.meta?.err === null)
           for (const kind of ownKinds(transaction, ticket)) reached[kind] = signature;
@@ -151,22 +162,50 @@ function recorder(
       async value(...[address, options, commitment]: Parameters<Connection['getSignaturesForAddress']>) {
         // The SDK asks for older ones only behind everything it has listed. The last ones can have failed.
         const before = options?.before;
+        if (!before && firstPage) return firstPage;
         if (before) reached.before = before;
         count();
-        return connection.getSignaturesForAddress(
+        const page = await connection.getSignaturesForAddress(
           address,
           { ...options, before: before ?? start },
           commitment,
         );
+        if (positions) {
+          for (const entry of page) if (entry.err === null) positions.set(entry.signature, entry.slot);
+          if (!before) firstPage = page;
+        }
+        return page;
       },
     },
     getSlot: {
       async value(commitment: Parameters<Connection['getSlot']>[0]) {
+        if (slot !== undefined) return slot;
         count();
         return (slot = await connection.getSlot(commitment));
       },
     },
   });
+
+  async function hints(receipt: PublicKey) {
+    if (Object.values(given).some((signature) => !positions?.has(signature))) {
+      try {
+        const finalized = await recorded.getSlot('finalized');
+        await recorded.getSignaturesForAddress(receipt, { minContextSlot: finalized }, 'finalized');
+      } catch (cause) {
+        const code = (cause as { code?: unknown } | null)?.code;
+        const limited = code === 429 || (cause instanceof Error && /^429\b/.test(cause.message));
+        throw new EcvrfReadError(limited ? 'rateLimited' : 'rpcError', 'Finalized ECVRF RPC read failed', {
+          cause,
+        });
+      }
+    }
+    for (const [kind, signature] of Object.entries(given)) {
+      if (!positions?.has(signature)) continue;
+      direct.add(signature);
+      reached[kind as keyof typeof given] = signature;
+    }
+    return reached;
+  }
 
   /**
    * Verify with the SDK's own check, which reads no account. It is what buyers run on the public file. The
@@ -175,7 +214,7 @@ function recorder(
   async function save(
     proof: EcvrfProof,
     purchase = proof.admission.signature,
-    seenAt = slot,
+    seenAt = slot ?? 0,
   ): Promise<SavedProof> {
     const replayed = {
       getSlot: async () => seenAt,
@@ -198,14 +237,22 @@ function recorder(
    * and the outcome were found and are not enough.
    */
   function paused(error: unknown) {
-    if (requests > limit) return new HistorySearchPaused(reached);
+    if (requests > limit) {
+      const { before: _before, ...found } = reached;
+      const slots: Record<string, number> = {};
+      for (const signature of Object.values(found)) {
+        const position = positions?.get(signature);
+        if (position !== undefined) slots[signature] = position;
+      }
+      return new HistorySearchPaused(Object.keys(slots).length ? { ...reached, slots } : reached);
+    }
     if (!start) return null;
     if (isUnknownStart(error)) return new HistorySearchPaused({});
     if (!isAnswer(error)) return null;
     const complete = reached.purchase && (reached.settlement || reached.refund);
     return complete && error.code !== 'transactionNotFound' ? null : new HistorySearchPaused({});
   }
-  return { recorded, save, paused };
+  return { recorded, hints, save, paused };
 }
 
 function proofOf({ status, signature, updatedSlot: slot, ecvrf }: FixedEcvrfDraw): EcvrfProof | null {
@@ -251,20 +298,24 @@ export async function readProof(
   { closed, search }: ReadProofOptions,
 ): Promise<SavedProof> {
   const saved = Object.fromEntries(Object.entries(known).filter(([, signature]) => signature));
-  const from: HistorySearch = { ...search, ...saved };
-  const { recorded, save, paused } = recorder(connection, ticket, {
+  const { before, slots, ...found } = search;
+  const resume = Object.values(found).every((signature) => slots && Object.hasOwn(slots, signature));
+  const from: HistorySearch = { slots, ...found, ...saved, before: resume ? before : undefined };
+  const { recorded, hints, save, paused } = recorder(connection, ticket, {
     limit: HISTORY_REQUESTS,
     search: from,
   });
   const read = closed ? restoreEcvrfProof : readEcvrfProof;
   try {
+    const receipt = new PublicKey(ticket);
+    const { purchase, settlement, refund, close } = await hints(receipt);
     return await save(
       await read(recorded, {
-        ticket: new PublicKey(ticket),
-        purchaseSignature: from.purchase,
-        settlementSignature: from.settlement,
-        refundSignature: from.refund,
-        closeSignature: from.close,
+        ticket: receipt,
+        purchaseSignature: purchase,
+        settlementSignature: settlement,
+        refundSignature: refund,
+        closeSignature: close,
       }),
       known.purchase,
     );
