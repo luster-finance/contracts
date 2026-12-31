@@ -226,7 +226,7 @@ The program closes a ticket more than 256 slots after its deadline and after the
 | The worker looked before the ticket could be closed | 1 more for each look |
 | Closed by somebody else | 1 |
 | The transaction was lost once | 11 |
-| A draw without a saved proof, whose signatures are saved | 3 more |
+| A draw without a saved proof, whose signatures are saved | 4 more |
 | A draw without a saved proof or signature | 5 more, and up to 20 for each day of the search |
 | Scan for claimed tickets that no saved state knows | 1 a day |
 

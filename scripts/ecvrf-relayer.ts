@@ -39,6 +39,7 @@ import type { CheckChain, DrawOutcome, OutcomeState, ProgramChange } from './ecv
 import { proveEcvrfAdmission } from './ecvrf-prover';
 import {
   HistorySearchPaused,
+  ProofReadPending,
   instructionsOf,
   isAnswer,
   isMissingHistory,
@@ -76,6 +77,7 @@ type Options = {
     signTransaction(transaction: Transaction): Promise<Transaction>;
   };
   priorityFee: PriorityFee;
+  mayReadProofStatus?: () => boolean;
 };
 
 const LIMITED_MS = 3_000;
@@ -635,10 +637,12 @@ export function connectEcvrfChain(options: Options): RelayerChain {
         return { admission: data.ecvrf.admission, outcome: outcomeOf(data), proof };
       } catch (error) {
         if (!isNewerFailure(error)) throw error;
-        const read = readDrawByProof(connection, ticket, purchase).catch((failure) => {
-          // Only a request that failed can succeed soon. The rest needs an SDK that reads the version.
-          throw failure instanceof EcvrfReadError && !isAnswer(failure) ? failure : error;
-        });
+        const read = readDrawByProof(connection, ticket, purchase, options.mayReadProofStatus).catch(
+          (failure) => {
+            // Only a request that failed can succeed soon. The rest needs an SDK that reads the version.
+            throw failure instanceof EcvrfReadError && !isAnswer(failure) ? failure : error;
+          },
+        );
         const { admission, outcome, proof } = await rpc(read);
         const { status, signature, slot, settlement } = outcome;
         if (status === 'refunded') return { admission, outcome: { status, signature, slot }, proof };
@@ -650,7 +654,7 @@ export function connectEcvrfChain(options: Options): RelayerChain {
       try {
         return await readProof(connection, ticket, known, options);
       } catch (error) {
-        if (error instanceof HistorySearchPaused) throw error;
+        if (error instanceof HistorySearchPaused || error instanceof ProofReadPending) throw error;
         const reason = error instanceof ProofMismatch ? 'format' : rpcReason(error);
         // The outcome was finalized earlier, so any other answer about its transactions is missing history.
         throw new RpcFailure(isAnswer(error) ? 'history' : reason);

@@ -69,6 +69,7 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
       genesisHash,
       deployment,
       proverSeed,
+      mayReadProofStatus: () => store.requests(sources[0].name, utcDay(clock.now())) < config.dailyRequests,
       feePayer: {
         publicKey: feePayer.publicKey,
         async signTransaction(transaction) {

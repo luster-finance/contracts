@@ -95,7 +95,7 @@ test('the proof of an old draw stays within its request budget', async () => {
     ...scan,
     ...oneReturn,
     getSlot: 1,
-    getSignaturesForAddress: 1,
+    getSignatureStatuses: 1,
     getTransaction: 2,
   });
 });
@@ -114,7 +114,7 @@ test('a draw that somebody closed before its proof was made gets the proof from 
     ...scan,
     getMultipleAccounts: 1,
     getSlot: 1,
-    getSignaturesForAddress: 1,
+    getSignatureStatuses: 1,
     getTransaction: 2,
   });
 });
@@ -270,7 +270,7 @@ test('while returns are off, an old draw gets its proof from the requests that w
   expect(world.published.size).toBe(1);
   expect(world.byMethod('winner', before)).toEqual({
     getSlot: 1,
-    getSignaturesForAddress: 1,
+    getSignatureStatuses: 1,
     getTransaction: 2,
   });
   expect(world.count('return')).toBe(0);
@@ -285,7 +285,7 @@ async function withoutProof() {
 }
 
 test.each([
-  ['with the saved signatures', { getSignaturesForAddress: 1, getTransaction: 2 }],
+  ['with the saved signatures', { getSignatureStatuses: 1, getTransaction: 2 }],
   ['without them', { getSignaturesForAddress: 1, getTransaction: 4 }],
 ])('while returns are off, a ticket that somebody closed gets its proof, %s', async (name, search) => {
   await withoutProof();

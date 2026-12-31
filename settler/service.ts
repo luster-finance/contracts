@@ -911,7 +911,7 @@ export function createPoolService(ports: Ports) {
           // The next pass finds out whether the day's requests are used up.
           if (!blocked) report({ code: 'pass-failed', reason: failureReason(error) });
         } finally {
-          if (retryMs) retryAt(clock.now() + retryMs);
+          if (retryMs || blocked) retryAt(clock.now() + (retryMs || CLAIM_RETRY_MS));
           returning = false;
           await syncAlarm();
         }
