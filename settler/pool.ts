@@ -86,22 +86,36 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
     let winnerRun: WinnerRun | null = null;
     const primary = sources[0];
     /** A chain whose requests all count for one budget. `request` throws when the budget is used up. */
-    const budgeted = (request: () => void) =>
-      connectEcvrfChain({
+    const budgeted = (request: (confirmingProof: boolean) => void) => {
+      let confirmingProof = false;
+      const { connection } = connectRpc(primary.endpoint, {
+        timeoutMs: RPC_TIMEOUT_MS,
+        onRequest: () => request(confirmingProof),
+      });
+      const chain = connectEcvrfChain({
         ...chainOptions,
-        sources: [
-          {
-            name: primary.name,
-            connection: connectRpc(primary.endpoint, { timeoutMs: RPC_TIMEOUT_MS, onRequest: request })
-              .connection,
-          },
-        ],
+        sources: [{ name: primary.name, connection }],
         // Protect the daily priority-fee reserve for critical transactions.
         priorityFee: { ...priorityFee, unitPrice: 0 },
       });
-    const winnerChain = budgeted(() => {
+      const readProof = chain.readProof;
+      chain.readProof = (ticket, known, options) =>
+        readProof(ticket, known, {
+          ...options,
+          async readStatus(...args) {
+            confirmingProof = true;
+            try {
+              return await connection.getSignatureStatuses(...args);
+            } finally {
+              confirmingProof = false;
+            }
+          },
+        });
+      return chain;
+    };
+    const winnerChain = budgeted((confirmingProof) => {
       if (!winnerRun) throw new Error('No winner RPC budget');
-      winnerRun.request();
+      winnerRun.request(confirmingProof);
     });
     const sendWinner = winnerChain.send;
     winnerChain.send = async (attempt, options) => {
@@ -133,9 +147,9 @@ export class PoolSettler extends DurableObject<Env> implements SettlerApi {
     };
     const returner = createEcvrfReturner({
       ...returnPorts,
-      chain: budgeted(() => {
+      chain: budgeted((confirmingProof) => {
         if (!returnRun) throw new Error('No return RPC budget');
-        returnRun.request();
+        returnRun.request(confirmingProof);
       }),
     });
     async function withReturnBudget(run: ReturnRun, action: () => Promise<void>) {

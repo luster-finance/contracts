@@ -369,8 +369,8 @@ async function run({
         return chain.readStatuses(ids);
       },
       async readProof(id) {
-        // An old draw needs its slot, its purchase and its settlement.
-        for (let i = 0; i < 3; i++) request();
+        // Read the slot, purchase and settlement, then check the two signatures together.
+        for (let i = 0; i < 4; i++) request();
         return { purchase: id, body: '{}', slot: finalized() };
       },
       readPurchase: chain.readPurchase,

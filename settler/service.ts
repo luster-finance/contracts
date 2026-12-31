@@ -124,13 +124,13 @@ export type StateFile = {
 
 /** The budget of one pass of the returns. */
 export type ReturnRun = {
-  request(): void;
+  request(confirmingProof?: boolean): void;
   maySpend(balance: number): boolean;
   invalidateBalance(): void;
 };
 
 export type WinnerRun = {
-  request(): void;
+  request(confirmingProof?: boolean): void;
   maySend(balance: number, signature?: string): boolean;
   invalidateBalance(): void;
 };
@@ -769,13 +769,13 @@ export function createPoolService(ports: Ports) {
     let remaining = proof ? RETURN_REQUESTS_PER_PASS : WINNER_REQUESTS_PER_PASS;
     let blocked = false;
     let retryMs = CLAIM_RETRY_MS;
-    const fits = () =>
+    const fits = (requests = remaining) =>
       utcDay(clock.now()) === day &&
       !ports.limited() &&
       winnerRequestsFit(
         store.requests(source, day),
         store.winnerRequests(day),
-        remaining,
+        requests,
         config.dailyRequests,
         openPurchases().unfinished,
         clock.now(),
@@ -786,8 +786,8 @@ export function createPoolService(ports: Ports) {
       return;
     }
     const run: WinnerRun = {
-      request() {
-        if (!remaining || !fits()) {
+      request(confirmingProof = false) {
+        if (remaining < (confirmingProof ? 0 : 1) || !fits(confirmingProof ? 1 : remaining)) {
           blocked = true;
           throw new BudgetExhausted();
         }
@@ -878,9 +878,9 @@ export function createPoolService(ports: Ports) {
     let retryMs = 0;
     let blocked = false;
     const run: ReturnRun = {
-      request() {
+      request(confirmingProof = false) {
         const today = utcDay(clock.now());
-        if (!remaining || store.returnRequests(today) >= RETURN_REQUESTS_PER_DAY) {
+        if (remaining < (confirmingProof ? 0 : 1) || store.returnRequests(today) >= RETURN_REQUESTS_PER_DAY) {
           blocked = true;
           throw new BudgetExhausted();
         }
